@@ -77,6 +77,7 @@ static void cmakeFiles() {
     same(cmake("set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE \"w a\")\nset_target_properties(t PROPERTIES FOLDER f CXX_CLANG_TIDY tidy)\n"),
         "1 tool setting RULE_LAUNCH_COMPILE | \"w a\"\n2 tool setting CXX_CLANG_TIDY | tidy\n", "launchers through properties");
     same(cmake("install(CODE \"\n  execute_process(COMMAND a \\\"b\\\")\")\n"), "2 install(CODE) execute_process | a b\n", "install(CODE)");
+    same(cmake("file(WRITE ${s}\n \"execute_process(COMMAND a \\\"\\${B}\\\")\\n\")\nfile(WRITE f \"hello\")\n"), "2 file(WRITE) execute_process | a ${B}\n", "command in a script it writes");
     same(cmake("install(CODE \"message(hi)\")\ncmake_language(EVAL CODE \"set(a 1)\")\n"), "", "code that runs nothing");
     same(cmake("cmake_language(CALL execute_process COMMAND a)\ncmake_language(DEFER CALL execute_process COMMAND b)\n"), "1 execute_process | a\n2 execute_process | b\n", "called by name");
     same(cmake("cmake_language(CALL ${f} a)\ncmake_language(EVAL CODE \"${code}\")\n"), "1 cmake_language(CALL) | ${f} a | unknown\n2 cmake_language(EVAL) | ${code} | unknown\n", "name worked out later");
