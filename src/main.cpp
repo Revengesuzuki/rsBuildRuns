@@ -14,7 +14,7 @@
 #include <io.h>
 #endif
 
-#include "git.hpp"
+#include "check.hpp"
 #include "report.hpp"
 #include "text.hpp"
 
@@ -42,35 +42,6 @@ static std::string token() {
         s += b;
     }
     return s;
-}
-
-static Report check(Git& git, const std::string& from, const std::string& to) {
-    std::vector<FileChange> files;
-    std::vector<Unread> links;
-    std::vector<std::string> beyond;
-    bool any = false;
-    for (auto& c : git.changed(from, to)) {
-        any = any || fileType(c.newPath) != FileType::none;
-        if (c.deleted()) continue;
-        if (c.newMode == "160000") beyond.push_back(c.newPath + " is a submodule and now points at " + c.newId.substr(0, 12) + ", its files were not read");
-        const std::string l = lower(c.newPath);
-        if (endsWith(l, ".build.cs") || endsWith(l, ".target.cs")) beyond.push_back(c.newPath + " is C# that Unreal compiles and runs, it was not analysed");
-    }
-    if (any) for (auto& c : git.changed(from, to, buildFilePatterns())) {
-        const bool oldKind = !c.added() && fileType(c.oldPath) != FileType::none && startsWith(c.oldMode, "100");
-        const bool newKind = !c.deleted() && fileType(c.newPath) != FileType::none;
-        if (newKind && c.newMode == "120000") { links.push_back({c.newPath, 0, "a symbolic link, the file it points at was not followed"}); continue; }
-        if (!oldKind && !newKind) continue;
-        FileChange f;
-        if (oldKind) f.before = {c.oldPath, git.blob(c.oldId)};
-        if (newKind) f.after = {c.newPath, git.blob(c.newId)};
-        files.push_back(std::move(f));
-    }
-    Report r = compare(files);
-    r.buildFiles += static_cast<int>(links.size());
-    r.unread.insert(r.unread.end(), links.begin(), links.end());
-    r.beyond.insert(r.beyond.end(), beyond.begin(), beyond.end());
-    return r;
 }
 
 int main(int argc, char** argv) {
@@ -108,7 +79,8 @@ int main(int argc, char** argv) {
         Git git(dir);
         const std::string to = git.tree(revs[1]);
         const std::string from = git.tree(fork ? git.mergeBase(revs[0], revs[1]) : revs[0]);
-        const Report r = check(git, from, to);
+        ReadCache cache;
+        const Report r = check(git, from, to, cache);
         std::cout << (format == "json" ? asJson(r) : format == "github" ? asGithub(r, token(), reportOnly) : asText(r)) << std::flush;
         if (format == "github")
             if (const char* f = std::getenv("GITHUB_STEP_SUMMARY"); f && *f) std::ofstream(f, std::ios::app | std::ios::binary) << asMarkdown(r);

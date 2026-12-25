@@ -39,9 +39,9 @@ Extracted extract(const std::string& path, const std::string& raw) {
     if (!text) { out.error = "not a text file"; return out; }
     if (tidy(*text).empty()) return out;
     switch (fileType(path)) {
-        case FileType::msbuild: return extractMsbuild(path, *text);
+        case FileType::msbuild: return extractMsbuild(*text);
         case FileType::cmake: return extractCmake(path, *text);
-        case FileType::unreal: return extractUnreal(path, *text);
+        case FileType::unreal: return extractUnreal(*text);
         case FileType::none: break;
     }
     return out;
@@ -58,9 +58,11 @@ const std::vector<Value>* valuesOf(const Command& c, const std::string& name) {
     return it == c.values.end() ? nullptr : &it->second;
 }
 
+const std::string& shownText(const Command& c) { return c.matters.empty() ? c.text : c.matters; }
+
 // Two commands are the same when their text and every value behind it are
 std::string key(const Command& c) {
-    std::string k = c.kind + '\x1f' + c.text;
+    std::string k = c.kind + '\x1f' + shownText(c);
     for (auto& [name, v] : c.values)
         for (auto& t : texts(&v)) k += '\x1f' + name + '=' + t;
     return k;
@@ -75,10 +77,10 @@ std::vector<ValueChange> valueChanges(const Command& was, const Command& now) {
         auto *a = valuesOf(was, n), *b = valuesOf(now, n);
         const auto ta = texts(a), tb = texts(b);
         if (ta == tb) continue;
-        ValueChange c{b ? b->front().name : a->front().name, 0, "", ""};
+        ValueChange c{b ? b->front().name : a->front().name, "", 0, "", ""};
         for (auto& t : ta) if (!tb.count(t)) c.before += (c.before.empty() ? "" : " | ") + t;
         if (b) for (auto& x : *b) if (!ta.count(x.text)) {
-            if (!c.line) c.line = x.line;
+            if (!c.line) { c.line = x.line; c.file = x.file; }
             if ((" | " + c.after + " | ").find(" | " + x.text + " | ") == std::string::npos) c.after += (c.after.empty() ? "" : " | ") + x.text;
         }
         // one of several values went away, nothing new can run
@@ -101,101 +103,219 @@ double likeness(const std::string& a, const std::string& b) {
     return x.empty() && y.empty() ? 1 : 2.0 * static_cast<double>(both.size()) / static_cast<double>(x.size() + y.size());
 }
 
-std::string nameList(const std::vector<ValueChange>& v) {
-    std::string s;
-    for (auto& c : v) s += c.name + '\x1f';
-    return s;
-}
-
 // One changed variable can touch thirty commands. Say it once.
 void group(std::vector<Finding>& all) {
     std::map<std::string, size_t> first;
     std::vector<Finding> out;
     for (auto& f : all) {
         if (f.sameText) {
-            const std::string k = f.command.file + '\x1f' + (f.command.cls == Command::Class::download ? "d" : "r") + '\x1f' + nameList(f.changes);
+            std::string k = f.command.cls == Command::Class::download ? "d" : "r";
+            for (auto& c : f.changes) k += '\x1f' + c.name + '\x1f' + c.file + '\x1f' + c.before + '\x1f' + c.after;
             auto [it, fresh] = first.emplace(k, out.size());
-            if (!fresh) { out[it->second].alsoLines.push_back(f.command.line); continue; }
+            if (!fresh) { out[it->second].also.push_back({f.command.file, f.command.line}); continue; }
         }
         out.push_back(std::move(f));
     }
     all = std::move(out);
 }
+
+std::vector<std::string> words(const std::string& text) {
+    std::vector<std::string> out(1);
+    bool quoted = false;
+    for (char c : text) {
+        if (c == '"') { quoted = !quoted; continue; }
+        if (!quoted && (c == ' ' || c == '\n')) { if (!out.back().empty()) out.emplace_back(); continue; }
+        out.back() += c;
+    }
+    if (out.back().empty()) out.pop_back();
+    return out;
+}
+
+bool scriptName(const std::string& path) {
+    for (auto* e : {".py", ".sh", ".bash", ".ps1", ".psm1", ".bat", ".cmd", ".pl", ".rb", ".js", ".mjs", ".cjs", ".ts", ".lua", ".php", ".vbs", ".exe", ".dll", ".jar", ".tcl", ".awk"})
+        if (endsWith(path, e)) return true;
+    return false;
+}
+
+bool plainSetting(const std::string& v) {
+    static const std::set<std::string> flags{"", "ON", "OFF", "TRUE", "FALSE", "YES", "NO", "on", "off", "true", "false", "True", "False", "Debug", "Release"};
+    if (flags.count(v)) return true;
+    return v[0] >= '0' && v[0] <= '9' && v.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.+-_") == std::string::npos;
+}
+
+// A new version number handed to a program is not a new command. In a path, an address or the program's name it is.
+bool onlySetting(Project& p, int file, const Finding& f) {
+    if (f.command.cls != Command::Class::run) return false;
+    std::set<std::string> names;
+    for (auto& c : f.changes) {
+        if (!plainSetting(c.before) || !plainSetting(c.after)) return false;
+        names.insert(p.read(file).vars.key(c.name));
+    }
+    auto touches = [&](const std::string& t) {
+        for (auto& [n, v] : p.behind(file, t)) if (names.count(n)) return true;
+        return false;
+    };
+    if (touches(f.command.decides)) return false;
+    for (auto& w : words(f.command.text))
+        if (scriptName(lower(w)) && touches(w)) return false;
+    return true;
+}
+
+// Changed scripts by their last path part
+using Scripts = std::multimap<std::string, std::string>;
+
+void namedScripts(const Command& c, const Scripts& changed, std::map<std::string, Command>& hits) {
+    std::vector<std::string> todo = words(c.text);
+    for (auto& [n, vs] : c.values)
+        for (auto& v : vs) for (auto& w : words(v.text)) todo.push_back(w);
+    for (std::string w : todo) {
+        std::replace(w.begin(), w.end(), '\\', '/');
+        if (const size_t v = w.find_last_of("})"); v != std::string::npos) w = w.substr(v + 1);
+        while (startsWith(w, "/") || startsWith(w, "./") || startsWith(w, "../")) w = w.substr(w.find('/') + 1);
+        w = lower(w);
+        if (!scriptName(w)) continue;
+        auto [a, b] = changed.equal_range(w.substr(w.find_last_of('/') + 1));
+        std::vector<std::string> fit;
+        for (auto it = a; it != b; ++it) if (endsWith("/" + lower(it->second), "/" + w)) fit.push_back(it->second);
+        // the same name in several folders: only the one next to the build file is a safe guess
+        const std::string dir = c.file.substr(0, c.file.find_last_of('/') == std::string::npos ? 0 : c.file.find_last_of('/') + 1);
+        for (auto& f : fit) if (fit.size() == 1 || startsWith(f, dir)) hits.emplace(f, c);
+    }
+}
 }  // namespace
 
-Report compare(const std::vector<FileChange>& changes) {
+Report compare(const Snapshot& before, const Snapshot& after, const std::vector<FileChange>& changes, const std::vector<std::string>& others) {
     Report rep;
+    Snapshot good = after;
+    std::set<std::string> bad;
+    for (auto& ch : changes) {
+        ++rep.buildFiles;
+        if (ch.after.empty()) continue;
+        for (auto& f : good.files) {
+            if (f.path != ch.after || (f.read->error.empty() && !f.read->notScript)) continue;
+            bad.insert(f.path);
+            if (f.read->notScript) rep.beyond.push_back(f.path + " is a template for another kind of file, not a CMake script");
+            else rep.unread.push_back({f.path, f.read->errorLine, f.read->error});
+        }
+    }
+    Project was(before), now(good);
+
+    // Calls are judged by the functions of both versions, or a changed function would make every call of it look new
+    Wrappers wraps = now.wrappers();
+    for (auto& [n, v] : was.wrappers()) if (!wraps.count(n)) wraps[n] = v;
+
+    std::map<std::string, std::string> renamed;
+    std::set<int> touched;
+    std::set<std::string> touchedOld;
+    for (auto& ch : changes) {
+        if (!ch.before.empty()) touchedOld.insert(ch.before);
+        if (ch.after.empty()) continue;
+        renamed[ch.after] = ch.before;
+        touched.insert(now.find(ch.after));
+    }
+    Scripts scripts;
+    for (auto& o : others) if (scriptName(lower(o))) scripts.emplace(lower(o.substr(o.find_last_of('/') + 1)), o);
+
+    // Files to look at: the changed ones, and those that can see a changed one
     struct Pair {
+        int file = -1;
         std::vector<Command> was, now;
-        std::string oldPath;
     };
     std::vector<Pair> pairs;
-    for (auto& ch : changes) {
-        const bool oldKind = !ch.before.path.empty() && fileType(ch.before.path) != FileType::none;
-        const bool newKind = !ch.after.path.empty() && fileType(ch.after.path) != FileType::none;
-        if (!oldKind && !newKind) continue;
-        ++rep.buildFiles;
+    std::map<std::string, Command> hits;
+    for (int f = 0; f < static_cast<int>(now.size()); ++f) {
+        const std::string& path = now.path(f);
+        if (bad.count(path)) continue;
+        bool look = touched.count(f) > 0;
+        const bool any = !now.read(f).commands.empty() || !now.read(f).calls.empty();
+        if (!look && any && !changes.empty()) {
+            const auto& s = now.seen(f);
+            look = std::any_of(touched.begin(), touched.end(), [&](int t) { return s.count(t) > 0; });
+            if (!look && !touchedOld.empty())
+                if (const int o = was.find(path); o >= 0) {
+                    const auto& q = was.seen(o);
+                    look = std::any_of(touchedOld.begin(), touchedOld.end(), [&](const std::string& t) { return q.count(was.find(t)) > 0; });
+                }
+        }
+        if (!look && (!any || scripts.empty())) continue;
         Pair p;
-        p.oldPath = ch.before.path;
-        if (newKind) {
-            Extracted e = extract(ch.after.path, ch.after.content);
-            if (e.notScript) {
-                rep.beyond.push_back(ch.after.path + " is a template for another kind of file, not a CMake script");
-                continue;
-            }
-            if (!e.error.empty()) { rep.unread.push_back({ch.after.path, e.errorLine, e.error}); continue; }
-            p.now = std::move(e.commands);
+        p.file = f;
+        p.now = now.commands(f, wraps);
+        if (!scripts.empty()) for (auto& c : p.now) if (c.cls != Command::Class::files) namedScripts(c, scripts, hits);
+        if (!look) continue;
+        auto r = renamed.find(path);
+        const std::string old = r == renamed.end() ? path : r->second;
+        if (const int o = old.empty() ? -1 : was.find(old); o >= 0) {
+            if (!was.read(o).error.empty()) rep.beyond.push_back("the old version of " + path + " could not be read, so every command in it counts as new");
+            p.was = was.commands(o, wraps);
         }
-        if (oldKind) {
-            Extracted e = extract(ch.before.path, ch.before.content);
-            if (!e.error.empty() && newKind) rep.beyond.push_back("the old version of " + ch.after.path + " could not be read, so every command in it counts as new");
-            p.was = std::move(e.commands);
-        }
+        pairs.push_back(std::move(p));
+    }
+    // files that are gone, for what moved out of them
+    for (auto& ch : changes) {
+        if (!ch.after.empty() || ch.before.empty()) continue;
+        Pair p;
+        p.was = was.commands(was.find(ch.before), wraps);
         pairs.push_back(std::move(p));
     }
 
     // what disappeared anywhere in the change, to recognise a move
     std::map<std::string, std::vector<std::string>> gone;
     for (auto& p : pairs) {
-        std::set<std::string> now;
-        for (auto& c : p.now) now.insert(key(c));
-        for (auto& c : p.was) if (!now.count(key(c))) gone[key(c)].push_back(c.file);
+        std::set<std::string> here;
+        for (auto& c : p.now) here.insert(key(c));
+        for (auto& c : p.was) if (!here.count(key(c))) gone[key(c)].push_back(c.file);
     }
 
+    std::set<std::string> fresh;  // commands reported anyway
     for (auto& p : pairs) {
-        std::set<std::string> was, now, said;
-        for (auto& c : p.was) was.insert(key(c));
-        for (auto& c : p.now) now.insert(key(c));
+        std::map<std::string, std::set<std::string>> old;  // with the conditions around them
+        std::set<std::string> here, said;
+        for (auto& c : p.was) old[key(c)].insert(c.condition);
+        for (auto& c : p.now) here.insert(key(c));
         for (auto& c : p.now) {
             const std::string k = key(c);
-            if (was.count(k) || !said.insert(k).second) continue;
+            if (auto o = old.find(k); o != old.end()) {
+                if (!o->second.count(c.condition) && c.cls != Command::Class::files && said.insert(k + c.condition).second) {
+                    std::string b;
+                    for (auto& x : o->second) b += (b.empty() ? "" : " | ") + (x.empty() ? "always" : x);
+                    rep.conditions.push_back({c, b, c.condition.empty() ? "always" : c.condition});
+                }
+                continue;
+            }
+            if (!said.insert(k).second) continue;
             if (auto g = gone.find(k); g != gone.end() && !g->second.empty()) {
                 rep.moved.push_back({c, g->second.back()});
                 g->second.pop_back();
                 continue;
             }
             Finding f;
-            const Command* old = nullptr;
-            for (auto& o : p.was) if (o.kind == c.kind && o.text == c.text) old = &o;
-            if (old) {
+            const Command* same = nullptr;
+            for (auto& o : p.was) if (o.kind == c.kind && shownText(o) == shownText(c)) same = &o;
+            if (same) {
                 f.sameText = true;
-                f.changes = valueChanges(*old, c);
+                f.changes = valueChanges(*same, c);
                 if (f.changes.empty()) continue;
             } else {
                 double best = 0.5;
                 for (auto& o : p.was) {
-                    if (o.kind != c.kind || now.count(key(o))) continue;
+                    if (o.kind != c.kind || here.count(key(o))) continue;
                     if (const double l = likeness(o.text, c.text); l >= best) { best = l; f.was = o.text; }
                 }
             }
             f.command = c;
-            (c.cls == Command::Class::files ? rep.fileWork : rep.findings).push_back(std::move(f));
+            const bool setting = same && onlySetting(now, p.file, f);
+            if (!setting && c.cls != Command::Class::files) fresh.insert(c.file + ":" + std::to_string(c.line));
+            (c.cls == Command::Class::files ? rep.fileWork : setting ? rep.settings : rep.findings).push_back(std::move(f));
         }
     }
+    for (auto& [file, c] : hits)
+        if (!fresh.count(c.file + ":" + std::to_string(c.line))) rep.scripts.push_back({file, c});
+
     auto order = [](const Finding& a, const Finding& b) {
         return a.command.file != b.command.file ? a.command.file < b.command.file : a.command.line < b.command.line;
     };
-    for (auto* v : {&rep.findings, &rep.fileWork}) {
+    for (auto* v : {&rep.findings, &rep.fileWork, &rep.settings}) {
         std::stable_sort(v->begin(), v->end(), order);
         group(*v);
     }

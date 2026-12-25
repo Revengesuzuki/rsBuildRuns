@@ -3,11 +3,15 @@
 // Additional terms: see NOTICE
 
 #pragma once
-#include <map>
 #include <string>
 #include <vector>
 
 #include "vars.hpp"
+
+enum class FileType { none, msbuild, cmake, unreal };
+FileType fileType(const std::string& path);
+// The same names as git patterns
+std::vector<std::string> buildFilePatterns();
 
 struct Command {
     enum class Class {
@@ -15,29 +19,59 @@ struct Command {
         download,  // fetches something the build then uses
         files      // cmake -E copy and the like, plain file work
     };
-    std::string file;
+    // What has to be known before a reader can judge it
+    enum class Need { nothing, program, address, source };
+
+    std::string file = {};
     std::string kind;  // where it was found: PreBuildEvent, execute_process, ...
     std::string text;
     int line = 0;
     Class cls = Class::run;
-    bool unknown = false;  // the program or address cannot be worked out from this file
-    std::vector<std::string> notes;
-    std::map<std::string, std::vector<Value>> values;  // the variables it uses
+    Need need = Need::nothing;
+    std::string decides = {};    // the part of the text that need is about
+    std::string condition = {};  // the conditions around it
+    int function = -1;           // the CMake function it stands in
+    bool unknown = false;
+    std::vector<std::string> notes = {};
+    Values values = {};         // the variables it uses, filled in once all files are read
+    std::string matters = {};  // for a call of a wrapper: the arguments that end up in the command
 };
 
+// A CMake function or macro
+struct Function {
+    std::string name;
+    std::vector<std::string> params;
+    std::vector<std::string> prefixes;  // from cmake_parse_arguments
+    int line = 0;
+    bool macro = false;
+};
+struct Call {
+    std::string name;
+    std::vector<std::string> args;
+    int line = 0;
+    int function = -1;
+    std::string condition;
+};
+struct Link {
+    std::string target;  // what include() or Import names, variables and all
+};
+
+// One file on its own, before anything is looked up in other files
 struct Extracted {
-    std::vector<Command> commands;
-    std::string error;  // set when the file could not be read, so nothing in it was checked
+    std::vector<Command> commands = {};
+    Vars vars = {};
+    std::vector<Link> links = {};
+    std::vector<Function> functions = {};
+    std::vector<Call> calls = {};
+    std::string error = {};  // set when the file could not be read, so nothing in it was checked
     int errorLine = 0;
     bool notScript = false;  // a template such as config.h.cmake that CMake itself could not run
 };
 
-enum class FileType { none, msbuild, cmake, unreal };
-FileType fileType(const std::string& path);
-// The same names as git patterns
-std::vector<std::string> buildFilePatterns();
-
 Extracted extract(const std::string& path, const std::string& raw);
-Extracted extractMsbuild(const std::string& path, const std::string& text);
+Extracted extractMsbuild(const std::string& text);
 Extracted extractCmake(const std::string& path, const std::string& text);
-Extracted extractUnreal(const std::string& path, const std::string& text);
+Extracted extractUnreal(const std::string& text);
+
+// Could this word start something, or reach outside the project, when a shell sees it?
+bool shellWord(const std::string& t);

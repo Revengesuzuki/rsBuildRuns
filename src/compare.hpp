@@ -6,21 +6,21 @@
 #include <string>
 #include <vector>
 
-#include "command.hpp"
+#include "project.hpp"
 
-struct FileVersion {
-    std::string path;
-    std::string content;
-};
 struct FileChange {
-    // no path means the file is not there in that version
-    FileVersion before, after;
+    std::string before, after;  // paths, empty when the file is not there in that version
 };
 
 struct ValueChange {
     std::string name;
-    int line = 0;  // 0 when the file no longer sets it
+    std::string file;
+    int line = 0;  // 0 when nothing sets it any more
     std::string before, after;
+};
+struct Place {
+    std::string file;
+    int line = 0;
 };
 
 struct Finding {
@@ -28,11 +28,19 @@ struct Finding {
     bool sameText = false;  // the command reads the same, a variable in it changed
     std::string was;        // the command it seems to replace
     std::vector<ValueChange> changes;
-    std::vector<int> alsoLines;  // other commands changed by the same variable
+    std::vector<Place> also;  // other commands changed by the same variable
 };
 struct Moved {
     Command command;
     std::string fromFile;
+};
+struct Conditional {
+    Command command;
+    std::string before, after;
+};
+struct Script {
+    std::string file;  // changed, and named in a command that is not
+    Command command;
 };
 struct Unread {
     std::string file;
@@ -43,6 +51,10 @@ struct Unread {
 struct Report {
     int buildFiles = 0;  // changed files of a kind we read
     std::vector<Finding> findings;
+    // seen, but not counted
+    std::vector<Script> scripts;
+    std::vector<Conditional> conditions;
+    std::vector<Finding> settings;  // only a number or an on/off value in the arguments changed
     std::vector<Finding> fileWork;
     std::vector<Moved> moved;
     std::vector<Unread> unread;       // should have been read, so the result is not complete
@@ -50,4 +62,5 @@ struct Report {
     int exitCode() const { return !findings.empty() ? 1 : !unread.empty() ? 2 : 0; }
 };
 
-Report compare(const std::vector<FileChange>& changes);
+// changes: the build files that differ. others: every other file that differs, as it is called now.
+Report compare(const Snapshot& before, const Snapshot& after, const std::vector<FileChange>& changes, const std::vector<std::string>& others);

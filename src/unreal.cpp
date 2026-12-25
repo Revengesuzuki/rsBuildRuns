@@ -114,14 +114,13 @@ struct Json {
 };
 }  // namespace
 
-Extracted extractUnreal(const std::string& path, const std::string& text) {
+Extracted extractUnreal(const std::string& text) {
     Extracted out;
     Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
         for (size_t k = 0; k < at.size(); ++k) {
             const std::string n = lower(at[k]);
             if (n != "prebuildsteps" && n != "postbuildsteps") continue;
             Command c;
-            c.file = path;
             c.kind = at[k] + (k + 1 < at.size() && !at[k + 1].empty() ? " " + at[k + 1] : "");
             c.text = tidy(v);
             c.line = line;
