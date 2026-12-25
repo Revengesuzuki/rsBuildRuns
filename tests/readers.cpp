@@ -155,6 +155,7 @@ static void unreadable() {
     check(diff("a.pc.cmake.in", "", "prefix=@P@\n").unread.empty(), "a template of a template");
     check(diff("a.b.cmake", "", "prefix=1\n").unread.size() == 1, "a dot in the name is no excuse");
     same(found(diff("a.cmake.in", "", "@PACKAGE_INIT@\nexecute_process(COMMAND a)\n")), "2 execute_process | a\n", "template of a script");
+    same(found(diff("a.cmake", "", "if(x)\n  @add-code@\n  get_@PORT@_libs(a)\nendif()\nexecute_process(COMMAND a)\n")), "5 execute_process | a\n", "the same without .in in its name");
     std::string wide = "\xFF\xFE";
     for (char c : std::string("<Project><Target><Exec Command='echo a'/></Target></Project>")) { wide += c; wide += '\0'; }
     same(found(diff("a.vcxproj", "", wide)), "1 Exec | echo a\n", "UTF-16");
@@ -222,6 +223,13 @@ static void acrossFiles() {
     const std::string use = "add_custom_target(t COMMAND gen --v ${PROJECT_VERSION})\n", get = "file(DOWNLOAD https://example.invalid/${PROJECT_VERSION}.zip f)\n", path = "add_custom_target(t COMMAND powershell -File tools/${PROJECT_VERSION}/x.ps1)\n";
     r = diff("CMakeLists.txt", "project(a VERSION 1.2)\n" + use, "project(a VERSION 1.3)\n" + use);
     check(r.findings.empty() && r.settings.size() == 1 && r.exitCode() == 0, "version number as an argument");
+    // seen on a real project: a target that formats every source file
+    const std::string format = "add_custom_target(t COMMAND clang-format -i ${S})\n";
+    r = diff("CMakeLists.txt", "set(S a.cpp b.h)\n" + format, "set(S a.cpp\n ${CMAKE_SOURCE_DIR}/c.cpp b.h d.proto)\n" + format);
+    check(r.findings.empty() && r.settings.size() == 1, "one more source file as an argument");
+    for (auto* more : {"c.cpp&&run", "gen.py", "-load=x.cpp", "@x.cpp", "/tmp/x.cpp", "Makefile", "x.cmake"})
+        same(diff("CMakeLists.txt", "set(S a.cpp)\n" + format, "set(S a.cpp " + std::string(more) + ")\n" + format).findings.size(), 1u, "not a source file: " + std::string(more));
+    same(diff("CMakeLists.txt", "set(S a.cpp)\nadd_custom_target(t COMMAND ${S})\n", "set(S b.cpp)\nadd_custom_target(t COMMAND ${S})\n").findings.size(), 1u, "a source file as the program");
     same(diff("CMakeLists.txt", "project(a VERSION 1.2)\n" + get, "project(a VERSION 1.3)\n" + get).findings.size(), 1u, "version number in an address");
     same(diff("CMakeLists.txt", "project(a VERSION 1.2)\n" + path, "project(a VERSION 1.3)\n" + path).findings.size(), 1u, "version number in a path");
     same(diff("CMakeLists.txt", "set(W 1)\n" + std::string("add_custom_target(t COMMAND gen ${W})\n"), "set(W \"1; run\")\nadd_custom_target(t COMMAND gen ${W})\n").findings.size(), 1u, "more than a number");
@@ -270,7 +278,73 @@ static void scriptsAndConditions() {
     check(r.conditions.size() == 1 && r.conditions[0].before == "false", "condition in MSBuild");
 }
 
+static void folders() {
+    auto run = [](const std::string& where) { return "execute_process(COMMAND python gen.py\n  WORKING_DIRECTORY " + where + ")\n"; };
+    Report r = diff("CMakeLists.txt", run("tools"), run("other"));
+    check(r.findings.size() == 1 && r.exitCode() == 1 && r.findings[0].changes.size() == 1 && r.findings[0].changes[0].line == 2, "the same command in another folder");
+    check(asText(r).find("execute_process, runs in another folder\n    python gen.py\n  WORKING_DIRECTORY, line 2: tools  ->  other\n") != std::string::npos, "says which folder");
+    check(asGithub(r, "T").find("::error file=CMakeLists.txt,line=2,title=execute_process%2C runs in another folder::") != std::string::npos, "annotation on the folder's line");
+    check(asJson(r).find("\"change\":\"folder\"") != std::string::npos && asJson(r).find("\"folder\":\"other\"") != std::string::npos, "folder in json");
+    r = diff("CMakeLists.txt", "execute_process(COMMAND a)\n", "execute_process(COMMAND a WORKING_DIRECTORY x)\n");
+    check(r.findings.size() == 1 && !r.findings[0].sameFolder, "a folder where there was none");
+    r = diff("CMakeLists.txt", "execute_process(COMMAND a WORKING_DIRECTORY x)\n", "execute_process(COMMAND a)\n");
+    check(r.findings.size() == 1 && asText(r).find("WORKING_DIRECTORY, was x") != std::string::npos, "the folder taken away");
+    r = diff("CMakeLists.txt", "set(D one)\n" + run("${D}"), "set(D two)\n" + run("${D}"));
+    check(r.findings.size() == 1 && r.findings[0].sameFolder && r.findings[0].changes[0].name == "D", "a variable in the folder");
+    r = diff("CMakeLists.txt", "set(A one)\nset(B two)\n" + run("${A}"), "set(A one)\nset(B two)\n" + run("${B}"));
+    check(r.findings.size() == 1 && r.findings[0].changes.size() == 1, "another variable is one change");
+    r = diff("CMakeLists.txt", run("a"), run("a") + run("b"));
+    check(r.findings.size() == 1 && !r.findings[0].sameText && asText(r).find("  runs in b\n") != std::string::npos, "a second one elsewhere is new, not moved");
+    r = diff("CMakeLists.txt", "add_custom_target(t COMMAND a COMMAND b WORKING_DIRECTORY x)\n", "add_custom_target(t COMMAND a COMMAND b WORKING_DIRECTORY y)\n");
+    check(r.findings.size() == 1 && r.findings[0].also.size() == 1, "one folder for two commands");
+    r = diff("CMakeLists.txt", "add_custom_target(t COMMAND ${CMAKE_COMMAND} -E touch a WORKING_DIRECTORY /x)\n", "add_custom_target(t COMMAND ${CMAKE_COMMAND} -E touch a WORKING_DIRECTORY /y)\n");
+    check(r.findings.empty() && r.fileWork.size() == 1, "file work in another folder");
+    r = diff("a.csproj", "<Project><Target><Exec Command='make.cmd' WorkingDirectory='a'/></Target></Project>", "<Project><Target><Exec Command='make.cmd'\n WorkingDirectory='b'/></Target></Project>");
+    check(r.findings.size() == 1 && r.findings[0].changes[0].name == "WorkingDirectory" && r.findings[0].changes[0].line == 2, "folder of an Exec");
+}
+
+static void presets() {
+    auto one = [](const std::string& fields) { return "{\"version\": 6, \"configurePresets\": [{\"name\": \"a\",\n" + fields + "}]}"; };
+    auto seen = [&](const std::string& fields) { return found(diff("CMakePresets.json", one("\"generator\": \"Ninja\""), one(fields))); };
+    same(seen("\"cacheVariables\": {\"CMAKE_CXX_COMPILER_LAUNCHER\": \"w\",\n \"CMAKE_C_COMPILER\": {\"type\": \"FILEPATH\", \"value\": \"c\"}, \"FOO\": \"x\", \"BAR\": true}"),
+        "2 preset setting CMAKE_CXX_COMPILER_LAUNCHER | w\n3 preset setting CMAKE_C_COMPILER | c\n", "cache variables that name a program");
+    same(seen("\"toolchainFile\": \"t.cmake\", \"cmakeExecutable\": \"c\""), "2 preset toolchainFile | t.cmake\n2 preset cmakeExecutable | c\n", "toolchain and another cmake");
+    same(seen("\"environment\": {\"CXX\": \"c\", \"HOME\": \"h\", \"PATH\": \"${sourceDir}/bin:$penv{PATH}\"}"), "2 preset environment CXX | c\n2 preset environment PATH | ${sourceDir}/bin:$penv{PATH}\n", "environment");
+    same(seen("\"cacheVariables\": {\"CMAKE_PROJECT_TOP_LEVEL_INCLUDES\": \"x.cmake\", \"CMAKE_BUILD_TYPE\": \"Debug\", \"USE_CLANG_TIDY\": \"ON\"}"), "2 preset setting CMAKE_PROJECT_TOP_LEVEL_INCLUDES | x.cmake\n", "CMake code brought in by a preset");
+    same(seen("\"vendor\": {\"toolchainFile\": \"x\"}, \"description\": \"CMAKE_C_COMPILER\""), "", "what CMake does not read");
+    same(found(diff("CMakePresets.json", "{}", "{\"buildPresets\": [{\"nativeToolOptions\": [\"-k\", \"/p:CLToolExe=x\"]}], \"testPresets\": [{\"environment\": {\"CC\": \"x\"}}]}")), "1 preset nativeToolOptions | /p:CLToolExe=x\n", "build presets, but no tests");
+    Report r = diff("CMakePresets.json", one("\"environment\": {\"T\": \"a\"},\n\"cacheVariables\": {\"CMAKE_C_COMPILER\": \"$env{T}\"}"), one("\"environment\": {\"T\": \"b\"},\n\"cacheVariables\": {\"CMAKE_C_COMPILER\": \"$env{T}\"}"));
+    check(r.findings.size() == 1 && r.findings[0].sameText && r.findings[0].changes[0].name == "T" && r.findings[0].changes[0].line == 2, "through the environment of the preset");
+    Files a{{"CMakePresets.json", "{\"include\": [\"cmake/presets/base.json\"], \"configurePresets\": [{\"toolchainFile\": \"$env{T}/x\"}]}"}, {"cmake/presets/base.json", one("\"environment\": {\"T\": \"a\"}")}}, b = a;
+    b["cmake/presets/base.json"] = one("\"environment\": {\"T\": \"b\"}");
+    r = two(a, b);
+    check(r.findings.size() == 1 && r.findings[0].changes[0].file == "cmake/presets/base.json", "through an included file");
+    same(found(diff("CMakePresets.json", "{}", "{\"include\": [\"more-presets.json\",\n\"linux.json\"]}")), "2 include | linux.json\n", "include under another name");
+    r = diff("CMakePresets.json", "", "{\"configurePresets\": [}");
+    check(r.unread.size() == 1 && r.exitCode() == 2, "broken presets are not clean");
+    r = diff("sound/presets/a.json", "", "[1, 2");
+    check(r.unread.empty() && r.buildFiles == 0 && r.exitCode() == 0, "another kind of preset");
+}
+
+static void packages() {
+    auto project = [](const std::string& items) { return "<Project><ItemGroup>\n" + items + "</ItemGroup></Project>"; };
+    const std::string a = "<PackageReference Include='A' Version='1'/>";
+    Report r = diff("x.csproj", project(a), project(a + "\n<PackageReference Include='Some.Thing'><Version>2.1</Version></PackageReference>"));
+    check(r.findings.empty() && r.exitCode() == 0 && r.packages.size() == 1 && r.packages[0].package.name == "Some.Thing" && r.packages[0].package.version == "2.1" && r.packages[0].package.line == 3, "new package");
+    check(asText(r).find("  x.csproj:3  Some.Thing 2.1\n") != std::string::npos && asGithub(r, "T").find("::notice file=x.csproj,line=3,title=New NuGet package::Some.Thing 2.1") != std::string::npos &&
+        asJson(r).find("\"name\":\"Some.Thing\"") != std::string::npos, "named in every format");
+    check(diff("x.csproj", project(a), project("<PackageReference Include='a' Version='2'/>")).packages.empty(), "another version of a known one");
+    check(two({{"x.csproj", project(a)}}, {{"x.csproj", project(a)}, {"y.csproj", project(a)}}).packages.empty(), "a package another project already has");
+    check(diff("x.csproj", project(a), project(a + "<PackageReference Update='B' Version='2'/><PackageVersion Include='C' Version='1'/>")).packages.empty(), "lines that bring nothing");
+    same(diff("Directory.Packages.props", "", project("<GlobalPackageReference Include='G;H' Version='1'/>")).packages.size(), 2u, "packages for every project");
+    r = diff("packages.config", "<packages/>", "<?xml version='1.0'?>\n<packages>\n<package id='N' version='3' targetFramework='native'/></packages>");
+    check(r.packages.size() == 1 && r.packages[0].package.name == "N" && r.packages[0].package.line == 3, "packages.config");
+}
+
 int main() {
+    folders();
+    presets();
+    packages();
     acrossFiles();
     wrappers();
     scriptsAndConditions();
