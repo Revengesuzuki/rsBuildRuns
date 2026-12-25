@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.6.0, 25 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.7.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -34,7 +34,19 @@ For whoever picks this up next. The README says what the program does, this says
 - A .NET tool counts when a command in a build file names it, together with `dotnet`, `dnx` or `tool run`. Its place in the folders is not looked at, so a tool list that the command would not reach counts as well. `dotnet tool restore` alone starts nothing.
 - A new version of a package is listed when no build file named that version before. One project that catches up with the others is no news. It is not counted, for the same reason a new package is not.
 - For `add_subdirectory`, `include` and `Import` the path is followed through its variables. It leads outside when it is absolute, comes from the environment, or has more `..` than folders above it. In a `.cmake` file nobody knows what a relative path starts from, so there a file in the repository with that path is taken to be the one that is meant.
-- The build folder counts as outside, since nothing in it can be read here.
+- The build folder counts as outside, since nothing in it can be read here. For an external project it does not, because superbuilds hand it to every one of them in `CMAKE_PREFIX_PATH`.
+- A folder where packages are looked up counts when it is outside. `/usr`, `/opt/homebrew` and `/opt/local` do not, CMake looks there anyway. Neither does the environment variable of the same name.
+- `<name>_DIR` and `<name>_ROOT` only count when some `find_package` asks for `<name>`. Projects have many other variables that end like this.
+- A folder for programs, such as `CMAKE_PROGRAM_PATH`, counts wherever it leads, like `PATH`.
+- What `string()`, `list()`, `cmake_path()` and `file(READ)` do to a value is kept as text behind it, "x with GET 1". Nothing is calculated, a change in either part is enough.
+- `set(${name}_x ...)` is filled in with the values the same file gives to `name`. A function that sets the variable it is given a name for (`set(${out} ... PARENT_SCOPE)`) counts as setting it for the caller.
+- `$ENV{X}` is followed when a file sets it, but never taken as known, since it can come from outside all the same.
+- CMake code that is written to a file is only looked at when the name of that file is one CMake code has. Functions and variables inside it stay there.
+- The value of a variable from another file starts in the folder of that file, `${//folder}` in `project.cpp`.
+- `-B`, `@file` and the like are only read as options where the text is for the compiler or linker for sure. `set(ARGS -S . -Bbuild)` is not.
+- A `;` in flags counts when a word without `-` follows. `"/W4;/EHsc"` is a common mistake and starts nothing.
+- An item list is followed when a command starts with it. As an argument it is mostly a list of files.
+- `BaseIntermediateOutputPath` counts when it leads outside, because MSBuild imports `*.targets` from there.
 - A variable that nothing sets any more is only a change when the command, its folder or one of its values still names it.
 - `cmake -E ${op}` is file work when every value of `op` is a file operation.
 - nuget.org as a package source is not mentioned, it is the default.
@@ -68,7 +80,7 @@ While the repository is private, the release page answers 404 without a token an
 
 Commits that touch no build file only cost time. `git log` with the file names after `--` leaves them out, and the counts stay the same.
 
-Use a full clone, or fetch the build files first (`git clone --filter=blob:none --shallow-since=...`, then `git fetch --stdin` with their ids). Without them every commit fails, which is intended.
+Use a full clone, or fetch the build files first (`git clone --filter=blob:none --shallow-since=...`, then `git fetch --stdin` with their ids, and those of `.gitattributes` in a bare clone). Without them every commit fails, which is intended.
 
 What it finds in other people's projects stays out of this repository until they have been told.
 
@@ -78,7 +90,10 @@ For what is missed there is `misses`. Without arguments it runs with the tests: 
 
     build/tests/misses <clone> 8 > result.tsv
 
+A new way for that list should be tried with CMake or `dotnet build` first. Several ideas for the fifth one ran nothing and were left out.
+
 ## Ideas that are left
 
-- `CMAKE_MODULE_PATH` and `CMAKE_PREFIX_PATH` with a folder outside the repository.
+- Properties of a target that `get_target_property` puts into a command.
+- Programs that lie in a folder of the repository which `CMAKE_PREFIX_PATH` names.
 - A comment on the pull request is not planned, the annotations do the job without a token.
