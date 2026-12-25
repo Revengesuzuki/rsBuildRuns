@@ -1,0 +1,116 @@
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms: see NOTICE
+
+// Runs the finished program on small repositories made on the spot.
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include "check.hpp"
+namespace fs = std::filesystem;
+
+static std::string tool;
+static fs::path root;
+#ifdef _WIN32
+static const char* const quiet = " > NUL 2>&1";
+#else
+static const char* const quiet = " > /dev/null 2>&1";
+#endif
+
+static int shell(const std::string& c) {
+#ifdef _WIN32
+    return std::system(("\"" + c + "\"").c_str());  // cmd strips one pair of quotes
+#else
+    const int r = std::system(c.c_str());
+    return r < 0 ? r : (r >> 8) & 255;
+#endif
+}
+static void put(const fs::path& p, const std::string& text) {
+    fs::create_directories((root / p).parent_path());
+    std::ofstream(root / p, std::ios::binary) << text;
+}
+static void git(const std::string& args) {
+    const std::string c = "git -C \"" + root.string() + "\" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c core.autocrlf=false " + args + quiet;
+    check(shell(c) == 0, "git " + args);
+}
+static void commit(const std::string& tag) {
+    git("add -A");
+    git("commit --allow-empty -m " + tag);
+    git("tag " + tag);
+}
+static std::string out;
+static int run(const std::string& args, const fs::path& dir) {
+    const fs::path f = root.parent_path() / "out.txt";
+    const int code = shell("\"" + tool + "\" -C \"" + dir.string() + "\" " + args + " > \"" + f.string() + "\" 2>&1");
+    std::ostringstream s;
+    s << std::ifstream(f, std::ios::binary).rdbuf();
+    out = s.str();
+    return code;
+}
+static bool says(const std::string& t) {
+    if (out.find(t) != std::string::npos) return true;
+    std::cout << "--- output was:\n" << out << "---\n";
+    return false;
+}
+
+int main(int argc, char** argv) {
+    if (argc < 3) return 2;
+    tool = argv[1];
+    std::error_code ec;
+    fs::remove_all(argv[2], ec);
+    root = fs::path(argv[2]) / "a repo";
+    fs::create_directories(root);
+    git("init -b main");
+    put("CMakeLists.txt", "project(x)\nset(V 1)\nfile(DOWNLOAD https://example.invalid/${V} f)\n");
+    put("src/a.cpp", "int main() {}\n");
+    put("old/tool.cmake", "execute_process(COMMAND echo same)\nset(A 1)\nset(B 2)\nset(C 3)\n");
+    commit("one");
+    git("checkout -b work");
+    put("src/a.cpp", "int main() { return 0; }\n");
+    commit("two");
+    put("app/App.vcxproj", "<Project>\n  <ItemDefinitionGroup>\n    <PreBuildEvent><Command>echo hi</Command></PreBuildEvent>\n  </ItemDefinitionGroup>\n</Project>\n");
+    put("CMakeLists.txt", "project(x)\nset(V 2)\nfile(DOWNLOAD https://example.invalid/${V} f)\n");
+    commit("three");
+    git("mv old/tool.cmake new.cmake");
+    commit("four");
+    put("broken.props", "<Project>");
+    put("M.Build.cs", "class M {}\n");
+    commit("five");
+    git("checkout main");
+    put("late.cmake", "execute_process(COMMAND echo late)\n");
+    commit("main2");
+
+    same(run("one two", root), 0, "no build file");
+    check(says("touches no build file"), "says there was nothing to read");
+    same(run("two three", root), 1, "new commands");
+    check(says("app/App.vcxproj:3  PreBuildEvent, new\n    echo hi\n"), "event with its line");
+    check(says("V, line 2: 1  ->  2"), "variable behind the download");
+    check(says("2 new or changed commands, 1 of them a download, in 2 build files"), "count");
+    same(run("--report-only two three", root), 0, "report only");
+    same(run("three four", root), 0, "renamed file");
+    same(run("four five", root), 2, "file that cannot be read");
+    check(says("broken.props") && says("M.Build.cs is C#"), "names what was not checked");
+    same(run("--report-only four five", root), 2, "report only does not hide that");
+    same(run("two main2", root), 1, "two commits, compared as they are");
+    same(run("main2...two", root), 0, "from where they went apart");
+    same(run("--format json two three", root), 1, "json");
+    check(says("\"change\":\"variable\""), "json content");
+    same(run("--format github two three", root), 1, "github");
+    check(says("::error file=CMakeLists.txt,line=2,"), "annotation sits on the changed line");
+    same(run("one nothing", root), 2, "unknown commit");
+    check(says("does not know 'nothing'"), "says which");
+    same(run("one", root), 2, "one commit only");
+    same(run("--output=x one two", root), 2, "unknown option");
+    same(run("one two", root.parent_path() / "missing"), 2, "no such folder");
+
+    // a clone without the history it needs must not look clean
+    const fs::path shallow = root.parent_path() / "shallow";
+    const std::string url = "file://" + std::string(root.generic_string()[0] == '/' ? "" : "/") + root.generic_string();
+    check(shell("git clone --depth 1 --branch work \"" + url + "\" \"" + shallow.string() + "\"" + quiet) == 0, "shallow clone");
+    same(run("HEAD~1 HEAD", shallow), 2, "shallow clone");
+    check(says("fetch more history"), "says what to do");
+    return done();
+}
