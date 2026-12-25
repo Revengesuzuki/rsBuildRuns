@@ -35,7 +35,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@main
+      - uses: Revengesuzuki/rsBuildRuns@v0.1.0
 ```
 
 New commands show up on the changed lines and in the job summary, and the step fails so that somebody looks. With `report-only: true` it lists them and passes. On events other than `pull_request`, set `base` and `head` yourself.
@@ -66,7 +66,7 @@ A file that cannot be read never counts as clean.
 
 **MSBuild** (`.vcxproj`, `.csproj`, `.vbproj`, `.fsproj`, `.props`, `.targets`, `.proj`, `.vcxitems`, `.projitems`, `.shproj`): build events, `Exec`, custom build steps, NMake command lines, `DownloadFile`, inline tasks, task assemblies, SDK packages that are not Microsoft's, and properties that swap the compiler or another tool.
 
-**CMake** (`CMakeLists.txt`, `.cmake`, `.cmake.in`): `execute_process`, `add_custom_command`, `add_custom_target`, `try_run`, `file(DOWNLOAD)`, `FetchContent`, `ExternalProject`, CPM, `install(CODE)`, `cmake_language`, and compiler launchers. It says so when a download has no hash or follows a branch.
+**CMake** (`CMakeLists.txt`, `.cmake`, `.cmake.in`): `execute_process`, `add_custom_command`, `add_custom_target`, `try_run`, `file(DOWNLOAD)`, `FetchContent`, `ExternalProject`, CPM, `install(CODE)`, `cmake_language`, CMake code written with `file(WRITE)`, and compiler launchers. It says so when a download has no hash or follows a branch.
 
 **Unreal** (`.uproject`, `.uplugin`): `PreBuildSteps` and `PostBuildSteps`.
 
@@ -81,6 +81,7 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - If the command stays the same and the script it runs changes, nothing is reported.
 - A command that was there before is not reported when only the condition around it changes.
 - Commands that come with a NuGet package, a fetched project or a submodule are not read.
+- Shell or Python scripts that the build writes and then runs are not read. The command that runs them is.
 - `Build.cs` and `Target.cs` are named when they change, not analysed. Makefiles, Gradle, Meson, Bazel and package manager scripts are not read at all.
 - `add_test` is left out. It runs with the tests, not with the build.
 
@@ -92,13 +93,13 @@ The numbers are from December 2026, on about one year of history of 27 public C+
 |---|---|
 | Commits that touch a build file | 4,381 |
 | Of those, commits with a new or changed command | 237 (5.4%) |
-| Findings | 515, one per commit at the median |
+| Findings | 516, one per commit at the median |
 | Downloads among them | 95 |
 | Downloads where only a variable changed | 42 |
 | Marked `cannot tell` | 35 |
 | Files that did not parse | 2, and CMake rejects both too |
 
-A second script compared each of the 515 with the raw diff. Every one had a changed line behind it, either in the command or in a variable it uses. So the commands did change. That says nothing about whether anyone would have minded.
+A second script compared each of the 516 with the raw diff. Every one had a changed line behind it, either in the command or in a variable it uses. So the commands did change. That says nothing about whether anyone would have minded.
 
 The tests pass on Linux, Windows and macOS. The numbers above come from Linux, and the action has only been tried on an Ubuntu runner. That is enough for Windows projects too, because the files are read and never built.
 
