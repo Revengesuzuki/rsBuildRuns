@@ -4,12 +4,12 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.4.0, 25 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.5.0, 25 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
 1. `git.cpp` lists what changed and reads files as git objects. Nothing is checked out.
-2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp` and `unreal.cpp` read one file each and know nothing about other files.
+2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp` and `unreal.cpp` read one file each and know nothing about other files.
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
 
@@ -23,6 +23,12 @@ For whoever picks this up next. The README says what the program does, this says
 - Any `.json` file with "preset" in its path is opened, because `CMakePresets.json` can include files of any name. Those that hold no CMake presets are ignored, even when they are broken.
 - Environment variables of test presets are left out, like `add_test`.
 - A cache variable from a preset is one more value of that variable in the CMake files, unless a plain `set()` hides it.
+- What decides whether an unchanged command runs is listed and not counted. The command was a finding when it came in. Counting it would also fail every pull request that changes the default of an option.
+- In such a condition a changed path, version or address is left out. With them, about twice as many lines were printed for 27 projects.
+- Targets and functions that somebody names are kept as variables called `target x` and `function x`, so that a first use is found by the code that compares variables.
+- `if(NOT X) return() endif()` is read as a condition for all that follows in the file or function.
+- Ten findings are the limit for the block of a new folder. Below that, the detail of each is worth its lines.
+- `global.json` is only read as such when it has `sdk` or `msbuild-sdks` in it. Web projects have files of that name with translations.
 - nuget.org as a package source is not mentioned, it is the default.
 - Variables set in a CMake function or loop are not visible to other files.
 - A call of a project's own function counts when its arguments decide the program, the script, the address or the folder, or when an option (a word that starts with `-`) reaches the command. A file name for a program that stays the same does not count. Before this, functions that add a sample and list its files were the largest group of findings nobody needs.
@@ -64,8 +70,8 @@ For what is missed there is `misses`. Without arguments it runs with the tests: 
 
 ## Ideas that are left
 
-- A property or cache variable that switches a target or an `if` on. The command is there before and after, only its condition has another value.
 - `add_subdirectory` of a folder outside the repository.
-- `global.json`, which can pick another version of an SDK package.
-- One change that brings a copy of another project into the repository gives hundreds of findings. They could be put together by folder.
+- `.config/dotnet-tools.json`, which picks the version of a program that `dotnet tool run` starts.
+- The same edit in thirty project files gives thirty findings. They could be said once.
+- A new version of a NuGet package in `Directory.Packages.props`.
 - A comment on the pull request is not planned, the annotations do the job without a token.
