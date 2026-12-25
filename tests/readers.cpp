@@ -557,6 +557,106 @@ static void outsideFolders() {
     check(r.findings.empty(), "one that was there before");
 }
 
+static void searchFolders() {
+    const Files inside{{"CMakeLists.txt", "project(x)\nfind_package(Foo)\n"}, {"src/app/CMakeLists.txt", "project(y)\n"}, {"src/app/a.csproj", "<Project/>"}, {"src/lib/b.csproj", "<Project/>"}, {"CMakePresets.json", "{}"}};
+    auto in = [&](const std::string& file, const std::string& text) { Files b = inside; b[file] = text; return found(two(inside, b)); };
+    for (auto* ok : {"list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)", "list(APPEND CMAKE_MODULE_PATH ../../cmake cmake)", "set(CMAKE_PREFIX_PATH ${CMAKE_PREFIX_PATH} ${QT_DIR})", "list(APPEND CMAKE_PREFIX_PATH $ENV{CMAKE_PREFIX_PATH})",
+             "list(APPEND CMAKE_PREFIX_PATH /usr/local /opt/homebrew/opt/qt)", "set(Bar_DIR /opt/bar)", "set(Foo_SOURCE_DIR /opt/foo)", "find_package(Foo HINTS ${CMAKE_SOURCE_DIR}/lib $ENV{Foo_ROOT} NO_DEFAULT_PATH)", "find_path(P a.h PATHS /opt/x)",
+             "ExternalProject_Add(a SOURCE_DIR a CMAKE_ARGS -DCMAKE_PREFIX_PATH=${CMAKE_BINARY_DIR}/i)", "list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)"})
+        same(in("src/app/CMakeLists.txt", ok), "", std::string("nothing new to look up: ") + ok);
+    same(in("src/app/CMakeLists.txt", "list(APPEND CMAKE_MODULE_PATH cmake\n  \"${CMAKE_SOURCE_DIR}/../x\")"), "1 search folder CMAKE_MODULE_PATH | cmake ${CMAKE_SOURCE_DIR}/../x\n", "one of two folders is outside");
+    same(in("src/app/CMakeLists.txt", "set(CMAKE_PREFIX_PATH \"a;/opt/x\" CACHE STRING \"\")"), "1 search folder CMAKE_PREFIX_PATH | \"a;/opt/x\"\n", "a list in quotes");
+    same(in("src/app/CMakeLists.txt", "set(ENV{CMAKE_PREFIX_PATH} \"a:C:/x:$ENV{CMAKE_PREFIX_PATH}\")"), "1 search folder ENV{CMAKE_PREFIX_PATH} | a:C:/x:$ENV{CMAKE_PREFIX_PATH}\n", "a list for the environment");
+    same(in("src/app/CMakeLists.txt", "set(FOO_ROOT /opt/x)"), "1 search folder FOO_ROOT | /opt/x\n", "another file asks for the package");
+    same(in("src/app/CMakeLists.txt", "find_package(Foo REQUIRED\n HINTS lib $ENV{X} PATH_SUFFIXES b)"), "2 find_package | Foo HINTS lib $ENV{X}\n", "find_package with a folder from the environment");
+    same(in("src/app/CMakeLists.txt", "ExternalProject_Add(a SOURCE_DIR a CMAKE_ARGS -DCMAKE_PREFIX_PATH:PATH=/opt/x)"), "1 ExternalProject_Add setting CMAKE_PREFIX_PATH | -DCMAKE_PREFIX_PATH:PATH=/opt/x\n", "handed to another project");
+    auto preset = [&](const std::string& fields) { return in("CMakePresets.json", "{\"configurePresets\": [{" + fields + "}]}"); };
+    same(preset("\"cacheVariables\": {\"CMAKE_PREFIX_PATH\": \"${sourceDir}/lib;$penv{CMAKE_PREFIX_PATH}\", \"CMAKE_MODULE_PATH\": \"${sourceDir}/cmake\"}, \"toolset\": {\"value\": \"v143,host=x64\"}"), "", "a preset that stays inside");
+    same(preset("\"cacheVariables\": {\"CMAKE_PREFIX_PATH\": \"$env{QT}\"}"), "1 preset setting CMAKE_PREFIX_PATH | $env{QT}\n", "a preset with a folder from the environment");
+    same(preset("\"environment\": {\"QT\": \"${sourceDir}/qt\", \"CMAKE_PREFIX_PATH\": \"$env{QT}\"}"), "", "but the preset says itself what that is");
+    same(preset("\"toolset\": {\"value\": \"v143,VCTargetsPath=x\"}"), "1 preset toolset | v143,VCTargetsPath=x\n", "toolset with targets of its own");
+
+    auto refers = [&](const std::string& to) { return in("src/app/a.csproj", "<Project><ItemGroup><ProjectReference Include='" + to + "'/></ItemGroup></Project>"); };
+    same(refers("..\\lib\\b.csproj"), "", "a project next to it");
+    same(refers("..\\..\\..\\b\\b.csproj"), "1 ProjectReference | ..\\..\\..\\b\\b.csproj\n", "a project outside");
+    for (auto* ok : {"obj\\x\\", "$(MSBuildThisFileDirectory)..\\..\\artifacts\\obj\\", "$(SolutionDir)..\\obj"})
+        same(in("src/app/a.csproj", "<Project><PropertyGroup><BaseIntermediateOutputPath>" + std::string(ok) + "</BaseIntermediateOutputPath></PropertyGroup></Project>"), "", std::string("generated targets inside: ") + ok);
+}
+
+static void foldersOfOtherFiles() {
+    Files a{{"CMakeLists.txt", "project(x)\nadd_subdirectory(src/app)"}, {"src/app/standalone.cmake", "get_filename_component(ROOT ${CMAKE_CURRENT_LIST_DIR}/../.. ABSOLUTE)\nset(UP ${CMAKE_CURRENT_LIST_DIR}/../../..)"}, {"src/app/CMakeLists.txt", "include(standalone.cmake)"}, {"CMakePresets.json", "{}"}}, b = a;
+    a["one.cmake"] = "include(src/app/standalone.cmake)\n";
+    b["one.cmake"] = "include(src/app/standalone.cmake)\ninclude(${ROOT}/cmake/x.cmake)";
+    same(found(two(a, b)), "", "starts in the folder of the file that sets it");
+    b["one.cmake"] = "include(src/app/standalone.cmake)\ninclude(${UP}/x.cmake)";
+    same(found(two(a, b)), "2 include | ${UP}/x.cmake\n", "and leaves the repository from there");
+}
+
+static void moreWaysToFill() {
+    auto runs = [](const std::string& fill) { return found(diff("CMakeLists.txt", "set(k a b)\n" + fill + "\nexecute_process(COMMAND ${l})", "set(k added b)\n" + fill + "\nexecute_process(COMMAND ${l})")); };
+    for (auto* fill : {"string(TOLOWER ${k} l)", "string(STRIP \"${k}\" l)", "string(SUBSTRING \"${k}\" 0 3 l)", "string(REGEX MATCH \"^[a-z]+\" l ${k})", "string(JSON l GET ${k} x)", "string(REPEAT ${k} 1 l)", "list(GET k 0 l)", "list(SUBLIST k 0 1 l)",
+             "list(JOIN k \" \" l)", "list(POP_FRONT k l)", "list(TRANSFORM k STRIP OUTPUT_VARIABLE l)", "separate_arguments(l NATIVE_COMMAND PROGRAM ${k})", "get_filename_component(l ${k} PROGRAM)", "cmake_path(SET l NORMALIZE ${k})", "cmake_path(APPEND k x OUTPUT_VARIABLE l)",
+             "file(TO_CMAKE_PATH ${k} l)", "file(REAL_PATH ${k} l)", "file(READ ${k} l)", "set_property(GLOBAL PROPERTY p ${k})\nget_property(l GLOBAL PROPERTY p)", "set(n l)\nset(${n} ${k})", "foreach(n l m)\nset(${n} ${k})\nendforeach()",
+             "function(f out)\nset(r ${k})\nset(${out} ${r} PARENT_SCOPE)\nendfunction()\nf(l)"})
+        check(runs(fill).find("execute_process | ${l} | variable") != std::string::npos, std::string("followed through ") + fill);
+    same(cmake("execute_process(COMMAND $ENV{T})", "project(x)"), "1 execute_process | $ENV{T}\n", "the environment is not called unknown");
+    Files a{{"a.cmake", "set_property(GLOBAL PROPERTY p a)"}, {"b/CMakeLists.txt", "get_property(l GLOBAL PROPERTY p)\nexecute_process(COMMAND ${l})"}}, b = a;
+    b["a.cmake"] = "set_property(GLOBAL PROPERTY p b)";
+    same(found(two(a, b)), "", "a file that nobody includes is not looked at");
+    b["b/CMakeLists.txt"] = a["b/CMakeLists.txt"] = "include(../a.cmake)\nget_property(l GLOBAL PROPERTY p)\nexecute_process(COMMAND ${l})";
+    same(found(two(a, b)), "3 execute_process | ${l} | variable\n", "a global property set in another file");
+    // CMake code that is written first and run later
+    same(cmake("file(WRITE ${CMAKE_BINARY_DIR}/v.cmake \"set(V ${V})\")\nfile(APPEND ${CMAKE_BINARY_DIR}/v.cmake \"set(W 1)\")"), "", "a file with settings");
+    same(cmake("set(c \"execute_process(COMMAND a)\")\nfile(WRITE x.txt \"${c}\")"), "", "not a file for CMake");
+
+    // seen on a real project: the code brings its own function
+    auto fetch = [](const std::string& url) { return "file(WRITE x.cmake [=[\nfunction(f url)\nfile(DOWNLOAD ${url} a EXPECTED_HASH SHA256=1)\nendfunction()\nf(" + url + ")\n]=])\n"; };
+    same(cmake(fetch("https://example.invalid/b"), fetch("https://example.invalid/a")), "5 f() | https://example.invalid/b\n", "a function inside code that is written to a file");
+    same(cmake("file(WRITE x.cmake [=[\nset(P b)\nexecute_process(COMMAND ${P})]=])", "file(WRITE x.cmake [=[\nset(P a)\nexecute_process(COMMAND ${P})]=])"), "3 file(WRITE) execute_process | ${P} | variable\n", "a variable in there");
+
+    // the list a command starts with, not the ones it is given
+    auto items = [](const std::string& command, const std::string& value) { return "<Project><ItemGroup><A Include='" + value + "'/></ItemGroup><Target Name='T'>\n<Exec Command='" + command + "'/></Target></Project>"; };
+    same(proj(items("@(A)", "b"), items("@(A)", "a")), "2 Exec | @(A) | variable | unknown\n", "another program in the list");
+    same(proj(items("%(A.Identity) x", "b"), items("%(A.Identity) x", "a")), "2 Exec | %(A.Identity) x | variable | unknown\n", "one by one");
+    same(proj(items("c @(A)", "b"), items("c @(A)", "a")), "", "a list of files for a program");
+    Files p{{"a.csproj", "<Project/>"}, {"a.csproj.user", "<Project/>"}, {"b.csproj", "<Project/>"}}, q = p;
+    q["a.csproj.user"] = "<Project><PropertyGroup><LocalDebuggerCommand>x</LocalDebuggerCommand><ShowAllFiles>true</ShowAllFiles></PropertyGroup></Project>";
+    same(found(two(p, q)), "", "ordinary settings of a user");
+    p["a.csproj"] = q["a.csproj"] = "<Project><Target Name='T'><Exec Command='$(P)'/></Target></Project>";
+    q["a.csproj.user"] = "<Project><PropertyGroup><P>b</P></PropertyGroup></Project>";
+    same(found(two(p, q)), "1 Exec | $(P) | variable\n", "a property from the user file");
+}
+
+static void seventhGroup() {
+    Report r = diff("CMakeLists.txt", "set(S a.cc)\nadd_custom_target(sort COMMAND sort.sh ${S})", "set(S a.cc)\nset(S ${S} b.cc)\nadd_custom_target(sort COMMAND sort.sh ${S})");
+    check(r.findings.empty() && r.settings.size() == 1, "one more source file, put behind the list it was in");
+    r = diff("CMakeLists.txt", "set(S a.cc)\nadd_custom_target(sort COMMAND sort.sh ${S})", "set(S a.cc)\nset(S ${S} --run)\nadd_custom_target(sort COMMAND sort.sh ${S})");
+    check(r.findings.size() == 1, "but an option is not a source file");
+}
+
+static void compilerParts() {
+    for (auto* ok : {"add_link_options(-Wl,-Bsymbolic -Bstatic --specs=nosys.specs -Wl,-plugin-opt=O2)", "set_target_properties(t PROPERTIES INSTALL_RPATH @rpath INSTALL_NAME_DIR @rpath)", "target_link_options(t PRIVATE @loader_path/x)", "set(ARGS -S . -Bbuild)", "set(PLUGINS --plugin a)",
+             "set(CMAKE_C_FLAGS \"/W4;/EHsc;-O2\")", "set(CMAKE_C_FLAGS ${CMAKE_C_FLAGS} -Wall)", "set(CMAKE_C_FLAGS \"-I$(VCInstallDir)\")", "set(CMAKE_JAVA_COMPILE_FLAGS -source 1.8)"})
+        same(cmake(ok), "", std::string("ordinary flags: ") + ok);
+    same(cmake("target_compile_options(t PRIVATE -Wall\n $<$<CONFIG:Debug>:-Bparts>)"), "2 compiler option | $<$<CONFIG:Debug>:-Bparts>\n", "inside a generator expression");
+    same(cmake("add_compile_options(\"SHELL:-Xclang -load -Xclang a.so\")"), "1 compiler option | -load -Xclang a.so\n", "behind SHELL:");
+    same(cmake("target_link_options(t PRIVATE LINKER:-plugin,a.so)"), "1 compiler option | LINKER:-plugin,a.so\n", "behind LINKER:");
+    same(cmake("set(CMAKE_C_FLAGS -Wall added)"), "1 shell command in CMAKE_C_FLAGS | -Wall added\n", "a list becomes several commands");
+    same(cmake("set(CMAKE_C_FLAGS \"$(pkg-config --cflags x)\")"), "1 shell command in CMAKE_C_FLAGS | \"$(pkg-config --cflags x)\"\n", "$() for the shell");
+    same(cmake("set_target_properties(t PROPERTIES COMPILE_FLAGS \"-Wall `a`\")"), "1 shell command in COMPILE_FLAGS | \"-Wall `a`\"\n", "the same for one target");
+    same(cmake("set(CMAKE_XCODE_ATTRIBUTE_CC[variant=Debug] a)"), "1 tool setting CMAKE_XCODE_ATTRIBUTE_CC[variant=Debug] | a\n", "Xcode, for one configuration");
+    same(cmake("set(CMAKE_XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH YES)\nset_target_properties(t PROPERTIES VS_GLOBAL_KEYWORD x)"), "", "settings that name no program");
+}
+
+static void visualStudioSettings() {
+    auto in = [](const std::string& fields) { return found(diff("CMakeSettings.json", "{}", "{\"environments\": [{\"environment\": \"a\", \"CXX\": \"c\", \"HOME\": \"h\"}],\n\"configurations\": [{\"name\": \"x\", \"generator\": \"Ninja\",\n" + fields + "}]}")); };
+    const std::string first = "1 setting environment CXX | c\n";
+    same(in("\"cmakeCommandArgs\": \"-DA=1\", \"buildCommandArgs\": \"-v\""), first, "ordinary settings");
+    same(in("\"cmakeCommandArgs\": \"-DCMAKE_C_COMPILER=c\""), first + "3 setting cmakeCommandArgs | -DCMAKE_C_COMPILER=c\n", "compiler in the arguments");
+    same(in("\"variables\": [{\"name\": \"A\", \"value\": \"1\"}, {\"name\": \"CMAKE_CXX_COMPILER_LAUNCHER\", \"value\": \"l\"}]"), first + "3 setting CMAKE_CXX_COMPILER_LAUNCHER | l\n", "cache variables");
+    same(in("\"remotePrebuildCommand\": \"r\""), first + "3 setting remotePrebuildCommand | r\n", "a command on another computer");
+}
+
 static void versions() {
     auto central = [](const std::string& v) { return "<Project><ItemGroup>\n<PackageVersion Include='A' Version='" + v + "'/></ItemGroup></Project>"; };
     const std::string use = "<Project><ItemGroup>\n<PackageReference Include='A'/></ItemGroup></Project>", props = "Directory.Packages.props";
@@ -680,6 +780,12 @@ int main() {
     manyFiles();
     dotnetTools();
     outsideFolders();
+    searchFolders();
+    foldersOfOtherFiles();
+    moreWaysToFill();
+    seventhGroup();
+    compilerParts();
+    visualStudioSettings();
     sixthGroup();
     acrossFiles();
     wrappers();

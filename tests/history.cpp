@@ -46,7 +46,7 @@ int main(int argc, char** argv) {
                 downloads += c.cls == Command::Class::download;
                 variable += f.sameText;
                 elsewhere += f.sameText && other;
-                calls += !c.matters.empty();
+                calls += endsWith(c.kind, "()");
                 unknown += c.unknown;
                 wide += !f.same.empty();
                 more += f.same.size();
