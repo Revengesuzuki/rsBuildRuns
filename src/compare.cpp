@@ -17,7 +17,10 @@ static const struct {
     FileType type;
 } known[] = {{".vcxproj", FileType::msbuild}, {".csproj", FileType::msbuild}, {".vbproj", FileType::msbuild}, {".fsproj", FileType::msbuild},
     {".props", FileType::msbuild}, {".targets", FileType::msbuild}, {".proj", FileType::msbuild}, {".vcxitems", FileType::msbuild},
-    {".projitems", FileType::msbuild}, {".shproj", FileType::msbuild}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
+    {".projitems", FileType::msbuild}, {".shproj", FileType::msbuild}, {".wixproj", FileType::msbuild}, {".sqlproj", FileType::msbuild},
+    {".wapproj", FileType::msbuild}, {".esproj", FileType::msbuild}, {".ilproj", FileType::msbuild}, {".msbuildproj", FileType::msbuild},
+    {".dcproj", FileType::msbuild}, {".njsproj", FileType::msbuild}, {".pyproj", FileType::msbuild}, {".androidproj", FileType::msbuild},
+    {"proj.user", FileType::msbuild}, {".pubxml", FileType::msbuild}, {"cmakesettings.json", FileType::presets}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
     {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {"dotnet-tools.json", FileType::tools}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal}};
 
 FileType fileType(const std::string& path) {
@@ -222,8 +225,9 @@ bool plainChange(const ValueChange& c) {
     if (plainSetting(c.before) && plainSetting(c.after)) return true;
     const auto before = words(c.before), after = words(c.after);
     const std::set<std::string> a(before.begin(), before.end()), b(after.begin(), after.end());
-    auto fine = [](const std::set<std::string>& x, const std::set<std::string>& y) {
-        return std::all_of(x.begin(), x.end(), [&](const std::string& w) { return w == "|" || y.count(w) || sourceFile(w); });
+    auto fine = [&](const std::set<std::string>& x, const std::set<std::string>& y) {
+        // set(LIST ${LIST} one_more.cpp) names itself
+        return std::all_of(x.begin(), x.end(), [&](const std::string& w) { return w == "|" || y.count(w) || sourceFile(w) || w == "${" + c.name + "}" || w == "$(" + c.name + ")"; });
     };
     return fine(a, b) && fine(b, a);
 }
