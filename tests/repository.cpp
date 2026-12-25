@@ -100,6 +100,8 @@ int main(int argc, char** argv) {
     check(says("\"change\":\"variable\""), "json content");
     same(run("--format github two three", root), 1, "github");
     check(says("::error file=CMakeLists.txt,line=2,"), "annotation sits on the changed line");
+    same(run("--report-only --format github two three", root), 0, "github, report only");
+    check(says("::warning file=CMakeLists.txt,line=2,"), "a warning when the step passes");
     same(run("one nothing", root), 2, "unknown commit");
     check(says("does not know 'nothing'"), "says which");
     same(run("one", root), 2, "one commit only");
