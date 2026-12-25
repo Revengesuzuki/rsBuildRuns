@@ -15,6 +15,9 @@ bool endsWith(std::string_view s, std::string_view tail);
 // Trims each line and folds blanks inside it. Line breaks stay, a shell sees them.
 std::string tidy(std::string_view s);
 
+// Words as a command line has them. Quotes keep blanks together and are dropped.
+std::vector<std::string> words(std::string_view text);
+
 // Longest run of blanks with something after it. Padding pushes a command out of view.
 size_t longestPadding(std::string_view s);
 

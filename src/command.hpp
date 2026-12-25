@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #pragma once
+#include <climits>
 #include <string>
 #include <vector>
 
@@ -20,7 +21,7 @@ struct Command {
         files      // cmake -E copy and the like, plain file work
     };
     // What has to be known before a reader can judge it
-    enum class Need { nothing, program, address, source };
+    enum class Need { nothing, program, address, source, list };  // list: is there a COMMAND in the variable?
 
     std::string file = {};
     std::string kind;  // where it was found: PreBuildEvent, execute_process, ...
@@ -41,10 +42,16 @@ struct Command {
 
 // A CMake function or macro
 struct Function {
+    // cmake_parse_arguments(<prefix> <options> <one> <multi> <arguments>), as written
+    struct Parse {
+        std::string prefix, options, one, multi;
+        size_t from = 0;  // the first argument it looks at
+        int line = 0;
+    };
     std::string name;
     std::vector<std::string> params;
-    std::vector<std::string> prefixes;  // from cmake_parse_arguments
-    int line = 0;
+    std::vector<Parse> parses;
+    int line = 0, end = INT_MAX;
     bool macro = false;
 };
 struct Call {
@@ -67,6 +74,7 @@ struct Link {
 struct Extracted {
     std::vector<Command> commands = {};
     Vars vars = {};
+    std::vector<Value> cache = {};  // cache variables a preset gives to the CMake files
     std::vector<Link> links = {};
     std::vector<Function> functions = {};
     std::vector<Call> calls = {};
@@ -85,5 +93,12 @@ Extracted extractUnreal(const std::string& text);
 
 // Could this word start something, or reach outside the project, when a shell sees it?
 bool shellWord(const std::string& t);
+// The words of a command line that say what runs: the program, the one behind "cmake -E env", the script of an interpreter
+std::vector<std::string> deciding(const std::vector<std::string>& line);
 // CMake variables and properties that name a compiler, a launcher or a checker run next to it
 bool toolName(const std::string& variable);
+// The same, and what brings in more CMake code or other sources
+bool buildSetting(const std::string& variable);
+bool environmentSetting(const std::string& variable);
+// The options in a text that load a plugin into the compiler or pick another linker
+std::vector<std::string> loadingOptions(const std::string& text);

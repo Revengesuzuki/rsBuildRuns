@@ -12,3 +12,7 @@ add_test(NAME repository COMMAND repository $<TARGET_FILE:rsbuildruns> ${CMAKE_C
 
 add_executable(history EXCLUDE_FROM_ALL history.cpp)
 target_link_libraries(history PRIVATE buildruns)
+
+add_executable(misses misses.cpp)
+target_link_libraries(misses PRIVATE buildruns)
+add_test(NAME misses COMMAND misses)

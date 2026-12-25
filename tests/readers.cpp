@@ -124,6 +124,7 @@ static void cmakeFiles() {
     same(cmake("option(W \"Words\" ON)\nadd_custom_target(t COMMAND run -D${W})\n", "option(W \"Words\" OFF)\nadd_custom_target(t COMMAND run -D${W})\n"), "", "an on/off value handed to a program");
     same(cmake("set(T a)\nexecute_process(COMMAND ${T})\n", "set(T a)\nset(T b)\nexecute_process(COMMAND ${T})\n"), "", "one of two values removed");
     same(cmake("execute_process(COMMAND ${T})\n", "set(T b)\nexecute_process(COMMAND ${T})\n"), "1 execute_process | ${T} | variable | unknown\n", "the only value removed");
+    same(cmake("find_program(T NAMES a REQUIRED)\nexecute_process(COMMAND ${T})\n", "find_program(T NAMES a)\nexecute_process(COMMAND ${T})\n"), "", "a program that has to be there now");
     same(cmake("find_program(T NAMES a b DOC \"x\")\nexecute_process(COMMAND ${T} 1)\n"), "2 execute_process | ${T} 1\n", "find_program");
 
     // cmake -E
@@ -341,7 +342,83 @@ static void packages() {
     check(r.packages.size() == 1 && r.packages[0].package.name == "N" && r.packages[0].package.line == 3, "packages.config");
 }
 
+// Functions with named arguments: what does not reach the command is not a finding, what does is one
+static void namedArguments() {
+    const Files base{{"f.cmake", "function(sample name)\n"
+                                 "  set(one AUTHOR TOOL)\n"
+                                 "  cmake_parse_arguments(S \"QUIET\" \"${one}\" \"FILES;FLAGS;LIBS\" ${ARGN})\n"
+                                 "  add_executable(${name} ${S_FILES} ${S_UNPARSED_ARGUMENTS})\n"
+                                 "  if(S_TOOL)\n    set(run ${S_TOOL})\n  else()\n    set(run pack)\n  endif()\n"
+                                 "  foreach(f ${S_FILES})\n    add_custom_command(OUTPUT ${f}.o COMMAND ${run} ${S_FLAGS} ${f})\n  endforeach()\n"
+                                 "endfunction()\n"
+                                 "function(outer name)\n  cmake_parse_arguments(PARSE_ARGV 1 O \"\" \"WITH;TITLE\" \"\")\n  sample(${name} TOOL ${O_WITH} AUTHOR ${O_TITLE})\nendfunction()\n"
+                                 "function(env_run)\n  execute_process(COMMAND ${CMAKE_COMMAND} -E env A=1 ${ARGN})\nendfunction()\n"
+                                 "function(script file mode)\n  execute_process(COMMAND python -u ${file} ${mode})\nendfunction()\n"
+                                 "function(appended)\n  list(APPEND cmd ${ARGV0})\n  list(APPEND cmd x)\n  execute_process(COMMAND ${cmd})\nendfunction()\n"
+                                 "function(strange)\n  cmake_parse_arguments(T \"${given}\" \"\" \"\" ${ARGN})\n  execute_process(COMMAND ${T_RUN})\nendfunction()\n"},
+        {"CMakeLists.txt", "include(f.cmake)\n"}};
+    auto with = [&](const std::string& line) { Files b = base; b["CMakeLists.txt"] += line + "\n"; return b; };
+    auto added = [&](const std::string& line) { return two(base, with(line)).findings.size(); };
+    auto changed = [&](const std::string& from, const std::string& to) { return two(with(from), with(to)).findings.size(); };
+
+    same(added("sample(a FILES a.cpp LIBS b AUTHOR me)"), 0u, "a sample that brings no command of its own");
+    same(changed("sample(a FILES a.cpp LIBS b)", "sample(a FILES a.cpp b.cpp LIBS c QUIET)"), 0u, "a longer list of files");
+    same(changed("sample(a AUTHOR me TOOL x FILES a.cpp)", "sample(b AUTHOR you TOOL x FILES a.cpp)"), 0u, "a name and an author");
+    same(added("outer(a TITLE x)"), 0u, "the same through a second function");
+
+    same(added("sample(a FILES a.cpp TOOL other)"), 1u, "a program under its keyword");
+    same(added("sample(a TOOL other FILES a.cpp)"), 1u, "in another order");
+    same(changed("sample(a TOOL x FILES a.cpp)", "sample(a TOOL y FILES a.cpp)"), 1u, "another program");
+    same(added("sample(a FILES a.cpp FLAGS -load=x)"), 1u, "an option for a program that stays the same");
+    same(added("sample(a FILES a.cpp ${more})"), 0u, "a variable inside a list");
+    same(added("set(more b.cpp TOOL other)\nsample(a FILES a.cpp ${more})"), 1u, "unless it brings the program along");
+    same(added("sample(a ${more})"), 1u, "a variable that may hold a program");
+    same(added("outer(a WITH other)"), 1u, "a program through two functions");
+    same(added("env_run(other a)"), 1u, "a program behind cmake -E env");
+    same(added("script(gen.py fast)"), 1u, "a script for an interpreter");
+    same(changed("script(gen.py fast)", "script(gen.py slow)"), 1u, "an argument next to it");
+    same(added("appended(other)"), 1u, "a command put together with list(APPEND)");
+    same(added("strange(RUN other)"), 1u, "keywords that cannot be told");
+    Files v = with("set(X x-1)\nsample(a TOOL ${X} FILES a.cpp)"), w = with("set(X x-2)\nsample(a TOOL ${X} FILES a.cpp)");
+    same(two(v, w).findings.size(), 1u, "a variable in the program");
+    v = with("set(P 1)\nsample(a TOOL x-${P} FILES a.cpp)"), w = with("set(P 2)\nsample(a TOOL x-${P} FILES a.cpp)");
+    same(two(v, w).findings.size(), 1u, "a number in the program's name");
+    v = with("set(T one)\nsample(a TOOL x AUTHOR ${T})"), w = with("set(T two)\nsample(a TOOL x AUTHOR ${T})");
+    same(two(v, w).findings.size(), 0u, "a variable that does not get there");
+
+    Report r = diff("CMakeLists.txt", "add_custom_target(t COMMAND fmt -i a.cpp 1)\n", "add_custom_target(t COMMAND fmt -i a.cpp b.cpp 2)\n");
+    check(r.findings.empty() && r.settings.size() == 1 && asText(r).find("    before: fmt -i a.cpp 1\n") != std::string::npos, "a source file more in the text itself");
+    for (auto* to : {"fmt -i a.cpp -x", "-i fmt a.cpp", "fmt2 -i a.cpp", "fmt -i a.cpp b.py", "fmt -i a.cpp && run"})
+        same(diff("CMakeLists.txt", "add_custom_target(t COMMAND fmt -i a.cpp)\n", "add_custom_target(t COMMAND " + std::string(to) + ")\n").findings.size(), 1u, "more than that: " + std::string(to));
+}
+
+// What the readers for less common places must leave alone. What they must find is in misses.cpp.
+static void quiet() {
+    same(cmake("set(ENV{LANG} C)\nset(USE_CLANG_TIDY ON)\nset(Python3_EXECUTABLE ${x})\n"), "", "settings that pick no tool");
+    same(cmake("file(GENERATE OUTPUT a.txt CONTENT \"$<CONFIG>\")\nfile(CONFIGURE OUTPUT a.h CONTENT \"#define A\")\n"), "", "files without a command in them");
+    same(cmake("add_compile_options(-Wall -fno-plt)\nset(CMAKE_CXX_FLAGS \"${CMAKE_CXX_FLAGS} -O2\")\ncheck_cxx_compiler_flag(-fuse-ld=x ok)\n"), "", "ordinary options, and one that is only tried");
+    same(cmake("add_custom_command(OUTPUT ${out} DEPENDS ${in} COMMAND a)\nset(in b.c)\nset(out b.o)\n"), "1 add_custom_command | a\n", "lists of files next to a command");
+    same(cmake("ExternalProject_Add(a URL https://example.invalid/a URL_HASH SHA256=1 CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER})\n"),
+        "1 ExternalProject_Add | URL https://example.invalid/a URL_HASH SHA256=1\n", "the own compiler passed on");
+    same(proj("<Project><PropertyGroup><PreBuildEventUseInBuild>true</PreBuildEventUseInBuild></PropertyGroup><Target Name='T' BeforeTargets='Build'><MSBuild Projects='a.csproj;b.sln'/><WriteLinesToFile File='a.txt' Lines='x'/></Target></Project>"), "", "targets that run nothing");
+    same(found(diff("nuget.config", "<configuration/>", "<configuration><packageSources><add key='n' value='https://api.nuget.org/v3/index.json'/></packageSources></configuration>")), "", "the usual package source");
+
+    const std::string f = "function(f d)\n  execute_process(COMMAND git describe WORKING_DIRECTORY ${d})\nendfunction()\n";
+    same(cmake(f + "f(b)\n", f + "f(a)\n"), "", "a function that asks git about a folder");
+
+    // a preset gives values to the CMake files
+    auto preset = [](const std::string& v) { return "{\"configurePresets\": [{\"cacheVariables\": {\"T\": \"" + v + "\"}}]}"; };
+    auto both = [&](const std::string& script, const std::string& a, const std::string& b) { return two({{"CMakeLists.txt", script}, {"CMakePresets.json", preset(a)}}, {{"CMakeLists.txt", script}, {"CMakePresets.json", preset(b)}}); };
+    Report r = both("set(T x CACHE STRING \"\")\nexecute_process(COMMAND ${T})\n", "a", "b");
+    check(r.findings.size() == 1 && r.findings[0].changes.size() == 1 && r.findings[0].changes[0].file == "CMakePresets.json" && !r.findings[0].command.unknown, "a preset over a cache entry");
+    check(both("set(T x)\nexecute_process(COMMAND ${T})\n", "a", "b").findings.empty(), "a plain set() wins over the preset");
+    r = both("execute_process(COMMAND gen ${T})\n", "1", "2");
+    check(r.findings.empty() && r.settings.size() == 1, "a number from a preset");
+}
+
 int main() {
+    quiet();
+    namedArguments();
     folders();
     presets();
     packages();

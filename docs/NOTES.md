@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.3.0, 25 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.4.0, 25 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -22,8 +22,13 @@ For whoever picks this up next. The README says what the program does, this says
 - A new NuGet package is listed but not counted. Most of them bring nothing, and the package itself is not read. `Update` and `PackageVersion` lines are left out, they add no package.
 - Any `.json` file with "preset" in its path is opened, because `CMakePresets.json` can include files of any name. Those that hold no CMake presets are ignored, even when they are broken.
 - Environment variables of test presets are left out, like `add_test`.
+- A cache variable from a preset is one more value of that variable in the CMake files, unless a plain `set()` hides it.
+- nuget.org as a package source is not mentioned, it is the default.
 - Variables set in a CMake function or loop are not visible to other files.
-- For a function that takes named arguments, all arguments count. For positional ones only those that reach the command.
+- A call of a project's own function counts when its arguments decide the program, the script, the address or the folder, or when an option (a word that starts with `-`) reaches the command. A file name for a program that stays the same does not count. Before this, functions that add a sample and list its files were the largest group of findings nobody needs.
+- The arguments of such a function are followed one by one, also through `cmake_parse_arguments`. Where the keywords cannot be told, all arguments count.
+- A function that runs git in a folder it is given does not count for the folder.
+- Every option that loads a plugin into the compiler or picks another linker is a finding, wherever it is set.
 - A file that does not parse gives exit code 2. `config.h.cmake` and its kind are listed but do not, since CMake could not run them either.
 - The action needs the merge commit with both parents. It stops when it does not have it, because a wrong base would hide commits.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
@@ -51,17 +56,16 @@ Use a full clone, or fetch the build files first. Without them every commit fail
 
 What it finds in other people's projects stays out of this repository until they have been told.
 
-Used while developing, so no good for a fair measurement any more: PowerToys, terminal, winget-cli, notepad-plus-plus, dolphin, mgba, mpc-hc, rainmeter, ShareX, wpf, msbuild, cesium-unreal, sentry-unreal, PixelStreamingInfrastructure, imgui, SDL, curl, obs-studio, duckdb, opencv, grpc, fmt, VTK, carla, GameNetworkingSockets, opentelemetry-cpp, llama.cpp.
+`tests/measured.txt` lists the projects that were used, as hashes. A project is good for a fair measurement once. After that it can still show what a change to the program does.
 
-Used once for 0.2.0: winmerge, Files, PowerShell, ScreenToGif, x64dbg, Cemu, pcsx2, rpcs3, ppsspp, duckstation, assimp, googletest, benchmark, abseil-cpp, spdlog, libzmq, Sunshine, qBittorrent, arrow, folly, rive-unreal, SocketIOClient-Unreal, jellyfin, Vulkan-ValidationLayers, TortoiseGit, Pixelorama, bitwarden server.
+For what is missed there is `misses`. Without arguments it runs with the tests: a list of ways to bring in a command unseen. With a clone it makes single changes to that project's build files in memory, and every one that is not found is printed:
 
-Read for 0.3.0 before its last rules were written, so no good any more either: ladybird, azerothcore-wotlk, tdesktop, keepassxc, audacity, MuseScore, OpenRCT2, shadPS4, azahar, json, Catch2, raylib, JoltPhysics, ITK, onnxruntime, whisper.cpp, Cataclysm-DDA, PrismLauncher, slang, STL, DirectXTex, sumatrapdf, Avalonia, Flow.Launcher, LibreHardwareMonitor, MonoGame, Radarr.
-
-Used once for 0.3.0: wxWidgets, glfw, bullet3, simdjson, faiss, stable-diffusion.cpp, fish-shell, openmw, entt, flecs, flameshot, mumble, Vita3K, thrift, protobuf, Vulkan-Samples, glslang, vcpkg-tool, DirectXTK, WindowsAppSDK, HandyControl, mRemoteNG, efcore, ImageSharp, Sonarr, DirectX-Graphics-Samples, openvr.
+    build/tests/misses <clone> 8 > result.tsv
 
 ## Ideas that are left
 
-- Calls of a CMake function with named arguments count with all their arguments. That is the largest group of findings nobody needs, for example functions that add a sample and list its files.
-- Values that a preset gives to variables of the CMake files.
-- A CMake function that takes the working directory as an argument.
+- A property or cache variable that switches a target or an `if` on. The command is there before and after, only its condition has another value.
+- `add_subdirectory` of a folder outside the repository.
+- `global.json`, which can pick another version of an SDK package.
+- One change that brings a copy of another project into the repository gives hundreds of findings. They could be put together by folder.
 - A comment on the pull request is not planned, the annotations do the job without a token.
