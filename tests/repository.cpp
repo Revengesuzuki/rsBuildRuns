@@ -9,7 +9,7 @@
 #include <fstream>
 #include <sstream>
 
-#include "check.hpp"
+#include "expect.hpp"
 namespace fs = std::filesystem;
 
 static std::string tool;

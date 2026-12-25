@@ -2,17 +2,42 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
-#include "check.hpp"
+#include <algorithm>
+#include <map>
+#include <memory>
+
+#include "expect.hpp"
 #include "report.hpp"
 #include "text.hpp"
 
 // Every command in here is harmless, and none of them is ever run.
 
+// path to content, for both versions
+using Files = std::map<std::string, std::string>;
+static Report two(const Files& before, const Files& after, const std::vector<std::string>& others = {}) {
+    Snapshot a, b;
+    std::vector<FileChange> ch;
+    for (auto& [p, t] : before) a.files.push_back({p, std::make_shared<Extracted>(extract(p, t))});
+    for (auto& [p, t] : after) {
+        b.files.push_back({p, std::make_shared<Extracted>(extract(p, t))});
+        auto old = before.find(p);
+        if (old == before.end()) ch.push_back({"", p});
+        else if (old->second != t) ch.push_back({p, p});
+    }
+    for (auto& [p, t] : before) if (!after.count(p)) ch.push_back({p, ""});
+    return compare(a, b, ch, others);
+}
 static Report diff(const std::string& path, const std::string& before, const std::string& after) {
-    FileChange c;
-    if (!before.empty()) c.before = {path, before};
-    if (!after.empty()) c.after = {path, after};
-    return compare({c});
+    Files a, b;
+    if (!before.empty()) a[path] = before;
+    if (!after.empty()) b[path] = after;
+    return two(a, b);
+}
+static Report renamed(const std::string& from, const std::string& to, const std::string& text) {
+    Snapshot a, b;
+    a.files.push_back({from, std::make_shared<Extracted>(extract(from, text))});
+    b.files.push_back({to, std::make_shared<Extracted>(extract(to, text))});
+    return compare(a, b, {{from, to}}, {});
 }
 static std::string found(const Report& r) {
     std::string s;
@@ -60,7 +85,8 @@ static void cmakeFiles() {
     same(cmake("add_custom_command(TARGET x POST_BUILD ${cmds})\n"), "1 add_custom_command | TARGET x POST_BUILD ${cmds} | unknown\n", "command in a variable");
     same(cmake("add_custom_command(OUTPUT x APPEND DEPENDS ${files})\n"), "", "only dependencies");
     same(cmake("add_custom_target(t ALL\n  run it DEPENDS y)\n"), "2 add_custom_target | run it\n", "target without COMMAND");
-    same(cmake("add_custom_target(t DEPENDS y)\n"), "", "target that runs nothing");
+    same(cmake("add_custom_target(t DEPENDS y)\nadd_custom_target(${t} ALL DEPENDS ${y})\n"), "", "target that runs nothing");
+    same(cmake("file(DOWNLOAD ${CMAKE_MATCH_1} f)\n"), "1 file(DOWNLOAD) | ${CMAKE_MATCH_1} | unknown\n", "address taken from a match");
     same(cmake("# execute_process(COMMAND a)\n#[[ execute_process(COMMAND b)\n]]\nmessage([=[execute_process(COMMAND c)]=])\n"), "", "comments and text");
     same(cmake("add_test(NAME t COMMAND a)\n"), "", "tests are not part of the build");
     same(cmake("add_custom_command(OUTPUT x COMMAND $(MAKE) all)\n"), "1 add_custom_command | $(MAKE) all\n", "make's own variable");
@@ -91,11 +117,11 @@ static void cmakeFiles() {
     r = diff("CMakeLists.txt", "", "set(ARGS URL https://example.invalid/a.zip)\n" + use);
     check(r.findings.size() == 1 && !r.findings[0].command.unknown && asText(r).find("with ARGS, line 1: URL https://example.invalid/a.zip") != std::string::npos, "a new command comes with its values");
     r = diff("CMakeLists.txt", "set(T a)\nexecute_process(COMMAND ${T} 1)\nexecute_process(COMMAND ${T} 2)\n", "set(T b)\nexecute_process(COMMAND ${T} 1)\nexecute_process(COMMAND ${T} 2)\n");
-    check(r.findings.size() == 1 && r.findings[0].alsoLines == std::vector<int>{3}, "one variable, one finding");
+    check(r.findings.size() == 1 && r.findings[0].also.size() == 1 && r.findings[0].also[0].line == 3, "one variable, one finding");
     // seen on a real project: only the help text of a cache entry changed
     same(cmake("set(W ON CACHE BOOL \"New words\")\nadd_custom_target(t COMMAND run -D${W})\n", "set(W ON CACHE BOOL \"Old words\")\nadd_custom_target(t COMMAND run -D${W})\n"), "", "help text of a cache entry");
     same(cmake("option(W \"New words\" ON)\nadd_custom_target(t COMMAND run -D${W})\n", "option(W \"Old words\" ON)\nadd_custom_target(t COMMAND run -D${W})\n"), "", "help text of an option");
-    same(cmake("option(W \"Words\" ON)\nadd_custom_target(t COMMAND run -D${W})\n", "option(W \"Words\" OFF)\nadd_custom_target(t COMMAND run -D${W})\n"), "2 add_custom_target | run -D${W} | variable\n", "the option itself");
+    same(cmake("option(W \"Words\" ON)\nadd_custom_target(t COMMAND run -D${W})\n", "option(W \"Words\" OFF)\nadd_custom_target(t COMMAND run -D${W})\n"), "", "an on/off value handed to a program");
     same(cmake("set(T a)\nexecute_process(COMMAND ${T})\n", "set(T a)\nset(T b)\nexecute_process(COMMAND ${T})\n"), "", "one of two values removed");
     same(cmake("execute_process(COMMAND ${T})\n", "set(T b)\nexecute_process(COMMAND ${T})\n"), "1 execute_process | ${T} | variable | unknown\n", "the only value removed");
     same(cmake("find_program(T NAMES a b DOC \"x\")\nexecute_process(COMMAND ${T} 1)\n"), "2 execute_process | ${T} 1\n", "find_program");
@@ -137,13 +163,13 @@ static void unreadable() {
 
 static void moves() {
     const std::string c = "execute_process(COMMAND a)\n";
-    Report r = compare({{{"a/CMakeLists.txt", c}, {"a/CMakeLists.txt", "x()\n"}}, {{}, {"b.cmake", "\n" + c}}});
+    Report r = two({{"a/CMakeLists.txt", c}}, {{"a/CMakeLists.txt", "x()\n"}, {"b.cmake", "\n" + c}});
     check(r.findings.empty() && r.moved.size() == 1 && r.moved[0].fromFile == "a/CMakeLists.txt" && r.moved[0].command.line == 2, "moved to another file");
-    r = compare({{{"a.cmake", c}, {"b.cmake", c}}});
+    r = renamed("a.cmake", "b.cmake", c);
     check(r.findings.empty() && r.moved.empty() && r.exitCode() == 0, "file renamed");
-    r = compare({{{"notes.txt", ""}, {"a.cmake", c}}});
+    r = two({}, {{"a.cmake", c}});
     check(r.findings.size() == 1, "file renamed into a build file");
-    r = compare({{{"a.cmake", c}, {}}});
+    r = two({{"a.cmake", c}}, {});
     check(r.findings.empty() && r.exitCode() == 0, "file deleted");
     r = diff("a.cmake", "execute_process(COMMAND python gen.py --fast)\n", "execute_process(COMMAND python gen.py --slow)\n");
     check(r.findings.size() == 1 && r.findings[0].was == "python gen.py --fast", "says what it was before");
@@ -158,11 +184,96 @@ static void output() {
     check(after.find("::error file=a.cmake,line=1,") == 0 && after.find("\n::set-env") == std::string::npos, "annotation stays on one line");
     check(asJson(r).find("\\\\x1B") != std::string::npos, "json");
     check(asMarkdown(diff("a.cmake", "", "execute_process(COMMAND a \"````\")\n")).find("`````text") != std::string::npos, "fence is longer than the text's own");
-    const Report none = compare({});
+    const Report none = two({}, {});
     check(asText(none).find("touches no build file") != std::string::npos && none.exitCode() == 0, "nothing to look at");
 }
 
+static void acrossFiles() {
+    // a version kept in the top folder, the download in a sub folder
+    Files a{{"CMakeLists.txt", "set(V 1)\nadd_subdirectory(x)\n"}, {"x/CMakeLists.txt", "file(DOWNLOAD https://example.invalid/${V} f)\n"}, {"y/CMakeLists.txt", "set(V 5)\n"}};
+    Files b = a;
+    b["CMakeLists.txt"] = "set(V 2)\nadd_subdirectory(x)\n";
+    Report r = two(a, b);
+    check(r.findings.size() == 1 && r.findings[0].command.file == "x/CMakeLists.txt" && r.findings[0].changes.size() == 1 && r.findings[0].changes[0].file == "CMakeLists.txt" &&
+        r.findings[0].changes[0].line == 1, "variable of the parent folder");
+    check(asGithub(r, "T").find("::error file=CMakeLists.txt,line=1,") != std::string::npos, "annotation sits in the file that changed");
+    b = a;
+    b["y/CMakeLists.txt"] = "set(V 6)\n";
+    check(two(a, b).findings.empty(), "variable of a neighbour that cannot be seen from here");
+
+    a = {{"CMakeLists.txt", "include(cmake/Versions.cmake)\ninclude(Tools)\nexecute_process(COMMAND ${GEN} a)\n"}, {"cmake/Versions.cmake", "set(GEN one)\n"}, {"cmake/Tools.cmake", "set(OTHER one)\n"}};
+    b = a;
+    b["cmake/Versions.cmake"] = "set(GEN two)\n";
+    r = two(a, b);
+    check(r.findings.size() == 1 && r.findings[0].changes[0].file == "cmake/Versions.cmake" && !r.findings[0].command.unknown, "variable of an included file");
+
+    a = {{"Directory.Build.props", "<Project><PropertyGroup><Tool>one</Tool></PropertyGroup></Project>"}, {"a/b/x.csproj", "<Project><Target><Exec Command='$(Tool) a'/></Target></Project>"}};
+    b = a;
+    b["Directory.Build.props"] = "<Project><PropertyGroup><Tool>two</Tool></PropertyGroup></Project>";
+    r = two(a, b);
+    check(r.findings.size() == 1 && r.findings[0].command.file == "a/b/x.csproj" && !r.findings[0].command.unknown, "Directory.Build.props");
+    a = {{"build/run.targets", "<Project><Target><Exec Command='$(Tool) a'/></Target></Project>"}, {"x.vcxproj", "<Project><PropertyGroup><Tool>one</Tool></PropertyGroup><Import Project='$(SolutionDir)build\\run.targets'/></Project>"}};
+    b = a;
+    b["x.vcxproj"] = "<Project><PropertyGroup><Tool>two</Tool></PropertyGroup><Import Project='$(SolutionDir)build\\run.targets'/></Project>";
+    r = two(a, b);
+    check(r.findings.size() == 1 && r.findings[0].command.file == "build/run.targets" && r.findings[0].changes[0].file == "x.vcxproj", "a project that sets the program of a shared target");
+
+    // numbers handed to a program are not commands, the same number in an address is
+    const std::string use = "add_custom_target(t COMMAND gen --v ${PROJECT_VERSION})\n", get = "file(DOWNLOAD https://example.invalid/${PROJECT_VERSION}.zip f)\n", path = "add_custom_target(t COMMAND powershell -File tools/${PROJECT_VERSION}/x.ps1)\n";
+    r = diff("CMakeLists.txt", "project(a VERSION 1.2)\n" + use, "project(a VERSION 1.3)\n" + use);
+    check(r.findings.empty() && r.settings.size() == 1 && r.exitCode() == 0, "version number as an argument");
+    same(diff("CMakeLists.txt", "project(a VERSION 1.2)\n" + get, "project(a VERSION 1.3)\n" + get).findings.size(), 1u, "version number in an address");
+    same(diff("CMakeLists.txt", "project(a VERSION 1.2)\n" + path, "project(a VERSION 1.3)\n" + path).findings.size(), 1u, "version number in a path");
+    same(diff("CMakeLists.txt", "set(W 1)\n" + std::string("add_custom_target(t COMMAND gen ${W})\n"), "set(W \"1; run\")\nadd_custom_target(t COMMAND gen ${W})\n").findings.size(), 1u, "more than a number");
+}
+
+static void wrappers() {
+    const Files base{{"cmake/run.cmake", "function(run_tool name)\n  execute_process(COMMAND ${ARGN})\nendfunction()\nfunction(show text)\n  execute_process(COMMAND echo ${text})\nendfunction()\n"
+                                         "function(fetch url)\n  file(DOWNLOAD ${url} f)\nendfunction()\nmacro(run_both)\n  cmake_parse_arguments(A \"\" \"PROGRAM\" \"\" ${ARGN})\n  run_tool(x ${A_PROGRAM})\nendmacro()\n"},
+        {"CMakeLists.txt", "include(cmake/run.cmake)\n"}};
+    auto with = [&](const std::string& line) { Files b = base; b["CMakeLists.txt"] += line; return b; };
+    same(found(two(base, with("run_tool(a prog 1)\n"))), "2 run_tool() | a prog 1\n", "call of a function that runs its arguments");
+    same(found(two(base, with("show(a)\n"))), "", "a function that only passes words on");
+    Report r = two(base, with("fetch(https://example.invalid/a)\n"));
+    check(r.findings.size() == 1 && r.findings[0].command.cls == Command::Class::download && r.findings[0].command.notes[0].find("cmake/run.cmake:8") != std::string::npos, "a function that downloads");
+    Files where{{"CMakeLists.txt", "function(get who)\n  FetchContent_Declare(a GIT_REPOSITORY https://example.invalid/${who}/a GIT_TAG 1)\nendfunction()\n"}}, there = where;
+    there["CMakeLists.txt"] += "get(them)\n";
+    same(found(two(where, there)), "4 get() | them\n", "part of an address as an argument");
+    where = {{"CMakeLists.txt", "include(f.cmake)\nadd_custom_target(t COMMAND gen ${name})\n"}, {"f.cmake", "function(x)\n set(name a.b)\nendfunction()\nforeach(name c.d)\nendforeach()\n"}};
+    there = where;
+    there["f.cmake"] = "function(x)\n set(name e.f)\nendfunction()\nforeach(name g.h)\nendforeach()\n";
+    same(found(two(where, there)), "", "variables of a function or loop elsewhere");
+    same(found(two(base, with("run_both(PROGRAM prog)\n"))), "2 run_both() | PROGRAM prog\n", "through two functions and named arguments");
+    same(found(two(with("run_tool(a prog 1)\n"), with("run_tool(b prog 1)\n"))), "", "an argument that does not reach the command");
+    same(found(two(with("run_tool(a prog 1)\n"), with("run_tool(a prog 2)\n"))), "2 run_tool() | a prog 2\n", "one that does");
+    Files plain = with("run_tool(a prog 1)\n"), changed = plain;
+    plain["cmake/run.cmake"] = "function(run_tool name)\n  message(${ARGN})\nendfunction()\n";
+    r = two(plain, changed);
+    check(std::none_of(r.findings.begin(), r.findings.end(), [](const Finding& f) { return f.command.file == "CMakeLists.txt"; }), "old calls stay old when the function changes");
+    r = two({}, base);
+    check(std::none_of(r.findings.begin(), r.findings.end(), [](const Finding& f) { return f.command.unknown; }), "inside the function its arguments are not a riddle");
+}
+
+static void scriptsAndConditions() {
+    const Files a{{"CMakeLists.txt", "add_custom_target(t COMMAND python ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen.py x)\n"}, {"x/a.vcxproj", "<Project><Target><Exec Command='tools\\make.cmd'/></Target></Project>"}};
+    Report r = two(a, a, {"tools/gen.py", "tools/other.py", "x/tools/make.cmd", "docs/gen.py"});
+    check(r.scripts.size() == 2 && r.scripts[0].file == "tools/gen.py" && r.scripts[1].file == "x/tools/make.cmd" && r.exitCode() == 0, "changed scripts of unchanged commands");
+    Files b = a;
+    b["CMakeLists.txt"] = "add_custom_target(t COMMAND python ${CMAKE_CURRENT_SOURCE_DIR}/tools/gen.py y)\n";
+    check(two(a, b, {"tools/gen.py"}).scripts.empty(), "said once when the command is new anyway");
+
+    r = diff("CMakeLists.txt", "if(OFF)\n execute_process(COMMAND a)\nendif()\n", "if(WIN32)\n execute_process(COMMAND a)\nendif()\n");
+    check(r.findings.empty() && r.conditions.size() == 1 && r.conditions[0].before == "OFF" && r.conditions[0].after == "WIN32", "condition in CMake");
+    r = diff("CMakeLists.txt", "if(A)\nelse()\n execute_process(COMMAND a)\nendif()\n", "execute_process(COMMAND a)\n");
+    check(r.conditions.size() == 1 && r.conditions[0].before == "not (A)" && r.conditions[0].after == "always", "condition removed");
+    r = diff("a.vcxproj", "<Project><Target Condition='false'><Exec Command='echo a'/></Target></Project>", "<Project><Target><Exec Condition=\"'$(OS)'=='x'\" Command='echo a'/></Target></Project>");
+    check(r.conditions.size() == 1 && r.conditions[0].before == "false", "condition in MSBuild");
+}
+
 int main() {
+    acrossFiles();
+    wrappers();
+    scriptsAndConditions();
     msbuild();
     cmakeFiles();
     unreal();
