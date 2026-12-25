@@ -25,7 +25,8 @@ std::string count(size_t n, const char* one, const char* many) { return std::to_
 std::string at(const std::string& file, int line, const std::string& here) {
     return file.empty() || file == here ? "line " + std::to_string(line) : place(file, line);
 }
-const char* change(const Finding& f) { return f.sameText ? "a variable in it changed" : f.was.empty() ? "new" : "changed"; }
+std::string packageName(const Package& p) { return oneLine(p.name + (p.version.empty() ? "" : " " + p.version), 200); }
+const char* change(const Finding& f) { return !f.sameFolder ? "runs in another folder" : f.sameText ? "a variable in it changed" : f.was.empty() ? "new" : "changed"; }
 
 void one(std::string& o, const Finding& f) {
     const Command& c = f.command;
@@ -33,6 +34,7 @@ void one(std::string& o, const Finding& f) {
     std::string text = printable(clip(c.text, 2000), true);
     for (size_t p = 0; (p = text.find('\n', p)) != std::string::npos; p += 5) text.replace(p, 1, "\n    ");
     o += "    " + text + "\n";
+    if (!f.sameText && !c.folder.empty()) o += "  runs in " + oneLine(c.folder, 300) + "\n";
     if (!f.was.empty()) o += "  before: " + oneLine(f.was, 500) + "\n";
     for (auto& v : f.changes) {
         o += "  " + printable(v.name);
@@ -122,7 +124,7 @@ std::string asText(const Report& r) {
         o += "\n";
     }
     if (!r.settings.empty()) {
-        o += "Only a number or an on/off value in the arguments changed, not counted:\n";
+        o += "Only a number, an on/off value or names of source files in the arguments changed, not counted:\n";
         for (auto& f : r.settings) {
             o += "  " + place(f.command.file, f.command.line) + "  " + oneLine(f.command.text, 120) + "\n";
             for (auto& v : f.changes) o += "    " + printable(v.name) + ": " + oneLine(v.before, 80) + "  ->  " + oneLine(v.after, 80) + "\n";
@@ -143,6 +145,11 @@ std::string asText(const Report& r) {
         }
         o += "\n";
     }
+    if (!r.packages.empty()) {
+        o += "New NuGet packages, which can bring build commands of their own, not counted:\n";
+        for (auto& p : r.packages) o += "  " + place(p.file, p.package.line) + "  " + packageName(p.package) + "\n";
+        o += "\n";
+    }
     if (!r.beyond.empty()) {
         o += "Not looked into:\n";
         for (auto& b : r.beyond) o += "  " + printable(b) + "\n";
@@ -155,8 +162,9 @@ std::string asJson(const Report& r) {
     auto finding = [](const Finding& f) {
         const Command& c = f.command;
         std::string o = "{\"file\":" + quote(c.file) + ",\"line\":" + std::to_string(c.line) + ",\"where\":" + quote(c.kind) +
-            ",\"change\":\"" + (f.sameText ? "variable" : f.was.empty() ? "new" : "changed") + "\",\"download\":" +
+            ",\"change\":\"" + (!f.sameFolder ? "folder" : f.sameText ? "variable" : f.was.empty() ? "new" : "changed") + "\",\"download\":" +
             (c.cls == Command::Class::download ? "true" : "false") + ",\"unknown\":" + (c.unknown ? "true" : "false") + ",\"command\":" + quote(c.text);
+        if (!c.folder.empty()) o += ",\"folder\":" + quote(c.folder);
         if (!f.was.empty()) o += ",\"before\":" + quote(f.was);
         o += ",\"variables\":[";
         for (size_t i = 0; i < f.changes.size(); ++i) {
@@ -187,6 +195,9 @@ std::string asJson(const Report& r) {
     o += ",\n \"moved\":" + list(r.moved, [](const Moved& m) {
         return "{\"file\":" + quote(m.command.file) + ",\"line\":" + std::to_string(m.command.line) + ",\"from\":" + quote(m.fromFile) + ",\"command\":" + quote(m.command.text) + "}";
     });
+    o += ",\n \"packages\":" + list(r.packages, [](const NewPackage& p) {
+        return "{\"file\":" + quote(p.file) + ",\"line\":" + std::to_string(p.package.line) + ",\"name\":" + quote(p.package.name) + ",\"version\":" + quote(p.package.version) + "}";
+    });
     o += ",\n \"unread\":" + list(r.unread, [](const Unread& u) {
         return "{\"file\":" + quote(u.file) + ",\"line\":" + std::to_string(u.line) + ",\"why\":" + quote(u.why) + "}";
     });
@@ -211,6 +222,8 @@ std::string asGithub(const Report& r, const std::string& token, bool reportOnly)
     }
     for (auto& s : r.scripts)
         o += "::notice file=" + escapeProperty(printable(s.file)) + ",line=1,title=Part of the build::" + escapeData("Named by the command at " + place(s.command.file, s.command.line) + "\n" + oneLine(s.command.text, 300)) + "\n";
+    for (auto& p : r.packages)
+        o += "::notice file=" + escapeProperty(printable(p.file)) + ",line=" + std::to_string(p.package.line) + ",title=New NuGet package::" + escapeData(packageName(p.package) + " can bring build commands of its own") + "\n";
     for (auto& u : r.unread)
         o += "::error file=" + escapeProperty(printable(u.file)) + (u.line ? ",line=" + std::to_string(u.line) : "") + ",title=Not checked::" + escapeData(printable(u.why)) + "\n";
     return o;

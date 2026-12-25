@@ -25,8 +25,8 @@ using Values = std::map<std::string, std::vector<Value>>;
 // Every value one file gives a variable. Which one wins depends on conditions we do not evaluate.
 class Vars {
 public:
-    // MSBuild writes $(Name) and ignores case, CMake writes ${Name} and does not.
-    enum class Style { msbuild, cmake };
+    // MSBuild writes $(Name) and ignores case, CMake writes ${Name} and does not. A preset reads its environment with $env{Name}.
+    enum class Style { msbuild, cmake, presets };
     Vars() = default;
     explicit Vars(Style s) : style(s) {}
 

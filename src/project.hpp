@@ -64,7 +64,7 @@ private:
     std::unordered_map<std::string, std::vector<int>> byName;  // last part of the path, lower case
     std::vector<std::vector<int>> includes, users;             // users: who includes it, or its parent folder
     std::vector<std::unique_ptr<std::set<int>>> seenCache, belowCache;
-    std::unordered_map<std::string, std::vector<int>> cmakeSets, msbuildSets;  // variable to the files that set it
+    std::map<FileType, std::unordered_map<std::string, std::vector<int>>> sets;  // variable to the files that set it
     std::unordered_map<std::string, std::vector<Value>> cache;
     std::vector<std::unordered_map<std::string, std::vector<Value>>> looked;
 };

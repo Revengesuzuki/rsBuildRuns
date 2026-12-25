@@ -26,9 +26,10 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Build rsBuildRuns
+    - name: Get rsBuildRuns
       shell: bash
       run: |
+        if bash "$GITHUB_ACTION_PATH/tools/fetch.sh" "$RUNNER_TEMP/rsbuildruns"; then exit 0; fi
         cmake -S "$GITHUB_ACTION_PATH" -B "$RUNNER_TEMP/rsbuildruns" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
         cmake --build "$RUNNER_TEMP/rsbuildruns" --config Release -j2
     - name: List new build commands

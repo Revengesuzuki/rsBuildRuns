@@ -26,6 +26,7 @@ struct Place {
 struct Finding {
     Command command;
     bool sameText = false;  // the command reads the same, a variable in it changed
+    bool sameFolder = true;  // otherwise the folder it runs in did
     std::string was;        // the command it seems to replace
     std::vector<ValueChange> changes;
     std::vector<Place> also;  // other commands changed by the same variable
@@ -42,6 +43,10 @@ struct Script {
     std::string file;  // changed, and named in a command that is not
     Command command;
 };
+struct NewPackage {
+    std::string file;
+    Package package;
+};
 struct Unread {
     std::string file;
     int line = 0;
@@ -54,9 +59,10 @@ struct Report {
     // seen, but not counted
     std::vector<Script> scripts;
     std::vector<Conditional> conditions;
-    std::vector<Finding> settings;  // only a number or an on/off value in the arguments changed
+    std::vector<Finding> settings;  // only a number, an on/off value or names of source files in the arguments changed
     std::vector<Finding> fileWork;
     std::vector<Moved> moved;
+    std::vector<NewPackage> packages;
     std::vector<Unread> unread;       // should have been read, so the result is not complete
     std::vector<std::string> beyond;  // things that can change a build and are not looked into
     int exitCode() const { return !findings.empty() ? 1 : !unread.empty() ? 2 : 0; }

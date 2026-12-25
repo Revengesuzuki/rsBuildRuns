@@ -72,9 +72,29 @@ private:
             c->notes.push_back("the program comes from an item list");
         }
     }
+    void tool(const std::string& kind, const std::string& raw, int line) {
+        if (Command* c = add(kind, raw, line)) c->decides = c->text;
+    }
     static int lineOf(const XmlNode& n) { return n.textLine ? n.textLine : n.line; }
 
+    void package(const XmlNode& n) {
+        const bool old = n.is("package");  // packages.config
+        auto* name = n.attr(old ? "id" : "Include");
+        if (!name) return;
+        std::string version;
+        if (auto* v = n.attr("Version")) version = tidy(v->value);
+        else for (auto& k : n.kids) if (k.is("Version")) version = tidy(k.text);
+        const std::string list = name->value;
+        for (size_t from = 0; from <= list.size();) {
+            const size_t e = std::min(list.find(';', from), list.size());
+            const std::string one = tidy(list.substr(from, e - from));
+            if (!one.empty()) out.packages.push_back({one, version, name->line});
+            from = e + 1;
+        }
+    }
+
     void item(const XmlNode& n) {
+        if (anyOf(n, {"PackageReference", "GlobalPackageReference"})) package(n);
         if (auto* a = n.attr("Command")) addShell(n.name, a->value, a->line);
         const std::string mine = condition;
         for (auto& k : n.kids) {
@@ -90,7 +110,7 @@ private:
         if (l == "prebuildevent" || l == "prelinkevent" || l == "postbuildevent" || (startsWith(l, "nmake") && endsWith(l, "commandline")))
             addShell(n.name, n.text, lineOf(n));
         else if (endsWith(l, "toolexe") || endsWith(l, "toolpath"))
-            add("tool setting " + n.name, n.text, lineOf(n));
+            tool("tool setting " + n.name, n.text, lineOf(n));
     }
 
     const XmlNode* code(const XmlNode& n) {
@@ -137,7 +157,12 @@ private:
 
     void inTarget(const XmlNode& n) {
         if (n.is("Exec")) {
+            const size_t first = out.commands.size();
             if (auto* a = n.attr("Command")) addShell("Exec", a->value, a->line);
+            if (auto* d = n.attr("WorkingDirectory"); d && out.commands.size() > first) {
+                out.commands.back().folder = tidy(d->value);
+                out.commands.back().folderLine = d->line;
+            }
         } else if (n.is("DownloadFile")) {
             if (auto* a = n.attr("SourceUrl")) {
                 Command* c = add("DownloadFile", a->value, a->line, Command::Class::download);
@@ -148,7 +173,7 @@ private:
             }
         }
         for (auto* name : {"ToolExe", "ToolPath"})
-            if (auto* a = n.attr(name)) add(n.name + " " + name, a->value, a->line);
+            if (auto* a = n.attr(name)) tool(n.name + " " + name, a->value, a->line);
     }
 
     void walk(const XmlNode& n, const XmlNode* parent, bool target, const std::string& around) {
@@ -158,6 +183,7 @@ private:
         if (parent && parent->is("PropertyGroup")) property(n);
         else if (parent && anyOf(*parent, {"ItemGroup", "ItemDefinitionGroup"})) item(n);
         else if (n.is("UsingTask")) usingTask(n);
+        else if (parent && parent->is("packages") && n.is("package")) package(n);
         else if (n.is("Import")) import(n);
         else if (n.is("Sdk")) { if (auto* s = n.attr("Name")) sdk(s->value, s->line); }
         else if (n.is("Project")) { if (auto* s = n.attr("Sdk")) sdk(s->value, s->line); }
