@@ -35,7 +35,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v0.1.0
+      - uses: Revengesuzuki/rsBuildRuns@v0.2.0
 ```
 
 New commands show up on the changed lines and in the job summary, and the step fails so that somebody looks. With `report-only: true` it lists them and passes. On events other than `pull_request`, set `base` and `head` yourself.
@@ -70,16 +70,24 @@ A file that cannot be read never counts as clean.
 
 **Unreal** (`.uproject`, `.uplugin`): `PreBuildSteps` and `PostBuildSteps`.
 
-Three things are listed below the findings and do not fail the check: file work such as `cmake -E copy`, commands that moved without a change, and things it saw but did not look into, such as an updated submodule.
+To follow a variable it reads the other build files too: parent folders, included files, `Directory.Build.props` and the projects that import a `.targets` file. When your project wraps `execute_process` or a download in its own CMake function, a new call of that function is reported like the command itself.
+
+Some things are listed below the findings and do not fail the check:
+
+- a changed script that an unchanged command names
+- the same command under a different condition
+- a version number or an on/off value handed to a program
+- file work such as `cmake -E copy`, and commands that only moved
+- what it saw but did not look into, such as an updated submodule
 
 ## Where it does not
 
 CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns reads the files and does not run them, so some of it stays out of sight.
 
-- Variables are followed inside one file. When the program or address comes from a variable set in another file, a new command is marked `cannot tell`. A change made only in that other file is not connected to the command.
-- A command behind your own CMake function or macro shows up where the function is written, not where it is called.
-- If the command stays the same and the script it runs changes, nothing is reported.
-- A command that was there before is not reported when only the condition around it changes.
+- When the program or address depends on something only known while the build runs, the command is marked `cannot tell`.
+- It does not work out which branch of an `if` is taken. A variable set in three places has three possible values, and a change to any of them is reported.
+- A second copy of a command that is already in the same file is not reported.
+- A changed script is only noticed when the command names it. What the script itself starts is not followed.
 - Commands that come with a NuGet package, a fetched project or a submodule are not read.
 - Shell or Python scripts that the build writes and then runs are not read. The command that runs them is.
 - `Build.cs` and `Target.cs` are named when they change, not analysed. Makefiles, Gradle, Meson, Bazel and package manager scripts are not read at all.
@@ -87,19 +95,20 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 
 ## Tried on
 
-The numbers are from December 2026, on about one year of history of 27 public C++ and C# projects. Nothing was built, only read.
+The numbers are from December 2026, on about one year of history of 54 public C++ and C# projects. Half of them were set aside and only used once the program was finished. Nothing was built, only read.
 
-| | |
-|---|---|
-| Commits that touch a build file | 4,381 |
-| Of those, commits with a new or changed command | 237 (5.4%) |
-| Findings | 516, one per commit at the median |
-| Downloads among them | 95 |
-| Downloads where only a variable changed | 42 |
-| Marked `cannot tell` | 35 |
-| Files that did not parse | 2, and CMake rejects both too |
+| | First 27 | Set aside 27 |
+|---|---|---|
+| Commits that touch a build file | 4,381 | 2,583 |
+| Of those, commits with a new or changed command | 397 (9.1%) | 151 (5.8%) |
+| Findings | 879 | 375 |
+| Downloads among them | 423 | 90 |
+| Findings where only a variable changed | 126 | 55 |
+| Marked `cannot tell` | 62 | 64 |
 
-A second script compared each of the 516 with the raw diff. Every one had a changed line behind it, either in the command or in a variable it uses. So the commands did change. That says nothing about whether anyone would have minded.
+One project in the first group updates its extensions through its own download function and makes up a third of those findings.
+
+From the second group, 50 findings picked at random were read by hand. One was wrong, a target name taken for a command, and that is fixed. The other 49 were commands or downloads that had changed. That says nothing about whether anyone would have minded.
 
 The tests pass on Linux, Windows and macOS. The numbers above come from Linux, and the action has only been tried on an Ubuntu runner. That is enough for Windows projects too, because the files are read and never built.
 
