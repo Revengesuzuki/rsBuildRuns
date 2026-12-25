@@ -4,12 +4,12 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.5.0, 25 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.6.0, 25 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
 1. `git.cpp` lists what changed and reads files as git objects. Nothing is checked out.
-2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp` and `unreal.cpp` read one file each and know nothing about other files.
+2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp` and `unreal.cpp` read one file each and know nothing about other files.
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
 
@@ -29,6 +29,14 @@ For whoever picks this up next. The README says what the program does, this says
 - `if(NOT X) return() endif()` is read as a condition for all that follows in the file or function.
 - Ten findings are the limit for the block of a new folder. Below that, the detail of each is worth its lines.
 - `global.json` is only read as such when it has `sdk` or `msbuild-sdks` in it. Web projects have files of that name with translations.
+- The same edit in many files is one finding with a list of places. What has to match is in `group()`: kind, text, folder, values, the text before, the notes and the changes of variables. A variable that every file sets for itself is compared by its values, one that is set elsewhere by its place. A relative path counts as the same text, although it can lead to another script in each folder. That is why all places are printed, up to 50.
+- A finding that is also made outside a new folder stays out of the block of that folder.
+- A .NET tool counts when a command in a build file names it, together with `dotnet`, `dnx` or `tool run`. Its place in the folders is not looked at, so a tool list that the command would not reach counts as well. `dotnet tool restore` alone starts nothing.
+- A new version of a package is listed when no build file named that version before. One project that catches up with the others is no news. It is not counted, for the same reason a new package is not.
+- For `add_subdirectory`, `include` and `Import` the path is followed through its variables. It leads outside when it is absolute, comes from the environment, or has more `..` than folders above it. In a `.cmake` file nobody knows what a relative path starts from, so there a file in the repository with that path is taken to be the one that is meant.
+- The build folder counts as outside, since nothing in it can be read here.
+- A variable that nothing sets any more is only a change when the command, its folder or one of its values still names it.
+- `cmake -E ${op}` is file work when every value of `op` is a file operation.
 - nuget.org as a package source is not mentioned, it is the default.
 - Variables set in a CMake function or loop are not visible to other files.
 - A call of a project's own function counts when its arguments decide the program, the script, the address or the folder, or when an option (a word that starts with `-`) reaches the command. A file name for a program that stays the same does not count. Before this, functions that add a sample and list its files were the largest group of findings nobody needs.
@@ -58,7 +66,9 @@ While the repository is private, the release page answers 404 without a token an
     cmake --build build --target history
     git -C <clone> log --first-parent --min-parents=1 --format=%H | build/tests/history <clone> > findings.tsv
 
-Use a full clone, or fetch the build files first. Without them every commit fails, which is intended.
+Commits that touch no build file only cost time. `git log` with the file names after `--` leaves them out, and the counts stay the same.
+
+Use a full clone, or fetch the build files first (`git clone --filter=blob:none --shallow-since=...`, then `git fetch --stdin` with their ids). Without them every commit fails, which is intended.
 
 What it finds in other people's projects stays out of this repository until they have been told.
 
@@ -70,8 +80,5 @@ For what is missed there is `misses`. Without arguments it runs with the tests: 
 
 ## Ideas that are left
 
-- `add_subdirectory` of a folder outside the repository.
-- `.config/dotnet-tools.json`, which picks the version of a program that `dotnet tool run` starts.
-- The same edit in thirty project files gives thirty findings. They could be said once.
-- A new version of a NuGet package in `Directory.Packages.props`.
+- `CMAKE_MODULE_PATH` and `CMAKE_PREFIX_PATH` with a folder outside the repository.
 - A comment on the pull request is not planned, the annotations do the job without a token.

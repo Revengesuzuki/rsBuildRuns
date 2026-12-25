@@ -268,10 +268,7 @@ private:
 
     // cmake -E copy and its relatives, with nothing in them that could start something else
     static bool fileWork(const std::vector<Arg>& a, size_t from, size_t to) {
-        static const Words ops{"copy", "copy_if_different", "copy_if_newer", "copy_directory", "copy_directory_if_different", "copy_directory_if_newer",
-            "make_directory", "echo", "echo_append", "touch", "touch_nocreate", "rm", "remove", "remove_directory", "rename", "create_symlink",
-            "create_hardlink", "compare_files", "cat", "sleep", "true", "false", "tar", "md5sum", "sha256sum"};
-        if (to < from + 3 || (a[from].t != "${CMAKE_COMMAND}" && a[from].t != "cmake") || a[from + 1].t != "-E" || !ops.count(a[from + 2].t)) return false;
+        if (to < from + 3 || (a[from].t != "${CMAKE_COMMAND}" && a[from].t != "cmake") || a[from + 1].t != "-E" || !(fileOperation(a[from + 2].t) || wholeVar(a[from + 2]))) return false;
         // the values of the variables are checked later, when all files are known
         for (size_t i = from + 3; i < to; ++i)
             if (shellWord(a[i].t)) return false;
@@ -440,6 +437,11 @@ private:
         --depth;
     }
 
+    // Whether it leaves the repository is known once all files are read
+    void path(const std::string& kind, const std::string& to, int line) {
+        if (Command* c = add(kind, to, line)) { c->need = Command::Need::outside; c->decides = c->text; }
+    }
+
     void setting(const std::string& name, const std::vector<Arg>& a, size_t from) {
         size_t e = from;
         while (e < a.size() && a[e].t != "CACHE" && a[e].t != "PARENT_SCOPE") ++e;
@@ -471,7 +473,10 @@ private:
             needs(c, customTargetWords);
         }
         else if (n == "add_dependencies") for (size_t i = 1; i < a.size(); ++i) use("target " + a[i].t, "add_dependencies of " + a[0].t, a[i].line);
-        else if (n == "add_subdirectory" && !a.empty()) out.links.push_back({a[0].t, c.line, condition(), true});
+        else if (n == "add_subdirectory" && !a.empty()) {
+            out.links.push_back({a[0].t, c.line, condition(), true});
+            path(n, a[0].t, c.line);
+        }
         else if (n == "externalproject_add_step") commands(c, stepWords, 0);
         else if (n == "exec_program") command(n, a, 0, a.size(), c.line);
         else if (n == "try_run") add(n, join(a, 0, a.size()), c.line);
@@ -514,7 +519,8 @@ private:
             const std::string l = lower(a[0].t);
             const size_t slash = l.find_last_of('/'), dot = l.rfind('.');
             if (dot != std::string::npos && (slash == std::string::npos || dot > slash) && !endsWith(l, "}") && fileType(l) != FileType::cmake)
-                if (Command* f = add("include", a[0].t, c.line)) f->notes.push_back("included as CMake code, but its name is not one rsBuildRuns reads");
+                if (Command* f = add("include", a[0].t, c.line)) { f->notes.push_back("included as CMake code, but its name is not one rsBuildRuns reads"); return; }
+            path(n, a[0].t, c.line);
         } else if (n == "set" && a.size() > 1 && buildSetting(a[0].t)) setting(a[0].t, a, 1);
         else if (n == "set" && a.size() > 1 && startsWith(a[0].t, "ENV{") && endsWith(a[0].t, "}") && environmentSetting(a[0].t.substr(4, a[0].t.size() - 5))) setting(a[0].t, a, 1);
         else if (n == "variable_watch" && a.size() > 1) add(n, a[1].t, a[1].line);
@@ -617,6 +623,13 @@ static bool interpreter(const std::string& p) {
     for (auto* w : {"python", "bash", "perl", "ruby", "node", "powershell", "pwsh"})
         if (p.find(w) != std::string::npos) return true;
     return p == "sh" || p == "zsh" || p == "dash";
+}
+
+bool fileOperation(const std::string& word) {
+    static const Words ops{"copy", "copy_if_different", "copy_if_newer", "copy_directory", "copy_directory_if_different", "copy_directory_if_newer",
+        "make_directory", "echo", "echo_append", "touch", "touch_nocreate", "rm", "remove", "remove_directory", "rename", "create_symlink",
+        "create_hardlink", "compare_files", "cat", "sleep", "true", "false", "tar", "md5sum", "sha256sum"};
+    return ops.count(word) > 0;
 }
 
 std::vector<std::string> deciding(const std::vector<std::string>& line) {

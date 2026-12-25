@@ -169,5 +169,34 @@ f5422fe026
 e0bd123caf
 c275a5f467
 bb2a0b4a81
-# another name of one of them
+# set aside for 0.6.0
+0506d267cc
+2a7066c2cc
+2b16c1f4ca
+3fdfae03fb
+3fe023618a
+4176c6c71a
+4ec90cb5a1
+5faa29581e
+5fb4ddd00f
+6775d81c7a
+6ba08ec430
+6bb7e06744
+7755d70c29
+ab3c0769e8
+ac32589051
+b5d54c39e6
+bc16a468bd
+c629695bba
+c8c3d2e4ed
+d8f3c4be13
+e2ca6aec52
+e3c82e6c6b
+ec4cce69ec
+f539492a31
+f6cddac089
+f92e086c5c
+fae1007b64
+# other names of two of them
 1f56074543
+f4fcc0e722

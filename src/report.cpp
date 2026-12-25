@@ -28,6 +28,10 @@ std::string at(const std::string& file, int line, const std::string& here) {
     return file.empty() || file == here ? "line " + std::to_string(line) : place(file, line);
 }
 std::string packageName(const Package& p) { return oneLine(p.name + (p.version.empty() ? "" : " " + p.version), 200); }
+std::string moreFiles(const std::vector<Place>& same) { return same.empty() ? "" : "and the same in " + count(same.size(), "more file", "more files"); }
+std::string versionLine(const NewVersion& v) {
+    return place(v.file, v.package.line) + "  " + oneLine(v.package.name, 200) + (v.before.empty() ? " is new, " : " " + oneLine(v.before, 200) + "  ->  ") + oneLine(v.package.version, 200) + (v.same.empty() ? "" : ", " + moreFiles(v.same));
+}
 const char* change(const Finding& f) { return !f.sameFolder ? "runs in another folder" : f.sameText ? "a variable in it changed" : f.was.empty() ? "new" : "changed"; }
 
 void one(std::string& o, const Finding& f) {
@@ -57,6 +61,9 @@ void one(std::string& o, const Finding& f) {
     for (size_t i = 0; i < f.also.size() && i < 4; ++i) o += std::string(i ? "" : "  also changes the command at ") + (i ? ", " : "") + at(f.also[i].file, f.also[i].line, c.file);
     if (f.also.size() > 4) o += " and " + std::to_string(f.also.size() - 4) + " more";
     if (!f.also.empty()) o += "\n";
+    if (!f.same.empty()) o += "  the same edit in " + count(f.same.size(), "more file", "more files") + ":\n";
+    for (size_t i = 0; i < f.same.size() && i < 50; ++i) o += "    " + place(f.same[i].file, f.same[i].line) + "\n";
+    if (f.same.size() > 50) o += "    and " + std::to_string(f.same.size() - 50) + " more\n";
     for (auto& n : c.notes) o += "  " + std::string(c.unknown && &n == &c.notes.front() ? "cannot tell: " : "note: ") + printable(n) + "\n";
 }
 
@@ -66,6 +73,7 @@ void many(std::string& o, const std::vector<const Finding*>& all, size_t width) 
     size_t down = 0;
     for (auto* f : all) {
         files.insert(f->command.file);
+        for (auto& p : f->same) files.insert(p.file);
         down += f->command.cls == Command::Class::download;
     }
     const std::string& folder = all.front()->brought;
@@ -75,7 +83,7 @@ void many(std::string& o, const std::vector<const Finding*>& all, size_t width) 
     for (auto* f : all) {
         const Command& c = f->command;
         if (c.file != last) o += "  " + printable(last = c.file) + "\n";
-        o += "    line " + std::to_string(c.line) + "  " + printable(c.kind) + (c.unknown ? " (cannot tell)" : "") + "  " + oneLine(c.text, width) + (c.folder.empty() ? "" : "  runs in " + oneLine(c.folder, 100)) + "\n";
+        o += "    line " + std::to_string(c.line) + "  " + printable(c.kind) + (c.unknown ? " (cannot tell)" : "") + "  " + oneLine(c.text, width) + (c.folder.empty() ? "" : "  runs in " + oneLine(c.folder, 100)) + (f->same.empty() ? "" : ", " + moreFiles(f->same)) + "\n";
     }
 }
 std::map<std::string, std::vector<const Finding*>> brought(const Report& r) {
@@ -88,10 +96,14 @@ std::string summary(const Report& r) {
     const std::string files = count(static_cast<size_t>(r.buildFiles), "build file", "build files");
     std::string s;
     if (!r.findings.empty()) {
-        size_t down = 0;
-        for (auto& f : r.findings) down += f.command.cls == Command::Class::download;
+        size_t down = 0, wide = 0;
+        for (auto& f : r.findings) {
+            down += f.command.cls == Command::Class::download;
+            wide += !f.same.empty();
+        }
         s = count(r.findings.size(), "new or changed command", "new or changed commands");
         if (down) s += ", " + count(down, "of them a download", "of them downloads");
+        if (wide) s += ", " + std::to_string(wide) + " of them in more than one file";
         s += ", in " + files + " that changed.";
         for (auto& [folder, all] : brought(r)) s += " " + std::to_string(all.size()) + " of them came with " + printable(folder) + "/.";
     } else if (r.buildFiles == 0) s = "This change touches no build file that rsBuildRuns reads.";
@@ -166,6 +178,7 @@ std::string asText(const Report& r) {
             const std::string dots = skip ? "... " : "";
             o += "  " + place(x.command.file, x.command.line) + "  " + oneLine(x.command.text, 120) + "\n    when " + dots + oneLine(x.after.substr(skip), 200) + "\n    before " + dots + oneLine(x.before.substr(skip), 200) + "\n";
             if (!x.also.empty()) o += "    and the same for " + count(x.also.size(), "more command", "more commands") + " in this file\n";
+            if (!x.same.empty()) o += "    " + moreFiles(x.same) + "\n";
         }
         o += "\n";
     }
@@ -185,12 +198,13 @@ std::string asText(const Report& r) {
             o += "  " + place(f.command.file, f.command.line) + "  " + oneLine(f.command.text, 120) + "\n";
             if (!f.was.empty()) o += "    before: " + oneLine(f.was, 120) + "\n";
             for (auto& v : f.changes) o += "    " + printable(v.name) + ": " + oneLine(v.before, 80) + "  ->  " + oneLine(v.after, 80) + "\n";
+            if (!f.same.empty()) o += "    " + moreFiles(f.same) + "\n";
         }
         o += "\n";
     }
     if (!r.fileWork.empty()) {
         o += "Plain file work by cmake -E, not counted:\n";
-        for (auto& f : r.fileWork) o += "  " + place(f.command.file, f.command.line) + "  " + oneLine(f.command.text, 160) + "\n";
+        for (auto& f : r.fileWork) o += "  " + place(f.command.file, f.command.line) + "  " + oneLine(f.command.text, 160) + (f.same.empty() ? "" : ", " + moreFiles(f.same)) + "\n";
         o += "\n";
     }
     if (!r.moved.empty()) {
@@ -205,6 +219,16 @@ std::string asText(const Report& r) {
     if (!r.packages.empty()) {
         o += "New NuGet packages, which can bring build commands of their own, not counted:\n";
         for (auto& p : r.packages) o += "  " + place(p.file, p.package.line) + "  " + packageName(p.package) + "\n";
+        o += "\n";
+    }
+    if (!r.versions.empty()) {
+        o += "NuGet packages in a version that is new here, not counted:\n";
+        for (auto& v : r.versions) o += "  " + versionLine(v) + "\n";
+        o += "\n";
+    }
+    if (!r.tools.empty()) {
+        o += ".NET tools in a version that is new here, no build file starts them, not counted:\n";
+        for (auto& v : r.tools) o += "  " + versionLine(v) + "\n";
         o += "\n";
     }
     if (!r.beyond.empty()) {
@@ -230,6 +254,8 @@ std::string asJson(const Report& r) {
         }
         o += "],\"also\":[";
         for (size_t i = 0; i < f.also.size(); ++i) o += std::string(i ? "," : "") + "{\"file\":" + quote(f.also[i].file) + ",\"line\":" + std::to_string(f.also[i].line) + "}";
+        o += "],\"same\":[";
+        for (size_t i = 0; i < f.same.size(); ++i) o += std::string(i ? "," : "") + "{\"file\":" + quote(f.same[i].file) + ",\"line\":" + std::to_string(f.same[i].line) + "}";
         o += "],\"notes\":[";
         for (size_t i = 0; i < c.notes.size(); ++i) o += (i ? "," : "") + quote(c.notes[i]);
         o += "]";
@@ -252,7 +278,7 @@ std::string asJson(const Report& r) {
         return "{\"script\":" + quote(s.file) + ",\"file\":" + quote(s.command.file) + ",\"line\":" + std::to_string(s.command.line) + ",\"command\":" + quote(s.command.text) + "}";
     });
     o += ",\n \"conditions\":" + list(r.conditions, [&](const Conditional& c) {
-        return "{\"file\":" + quote(c.command.file) + ",\"line\":" + std::to_string(c.command.line) + ",\"command\":" + quote(c.command.text) + ",\"before\":" + quote(c.before) + ",\"after\":" + quote(c.after) + ",\"also\":" + places(c.also) + "}";
+        return "{\"file\":" + quote(c.command.file) + ",\"line\":" + std::to_string(c.command.line) + ",\"command\":" + quote(c.command.text) + ",\"before\":" + quote(c.before) + ",\"after\":" + quote(c.after) + ",\"also\":" + places(c.also) + ",\"same\":" + places(c.same) + "}";
     });
     o += ",\n \"switched\":" + list(r.switched, [](const Switched& s) {
         auto& v = s.change;
@@ -269,6 +295,11 @@ std::string asJson(const Report& r) {
     o += ",\n \"packages\":" + list(r.packages, [](const NewPackage& p) {
         return "{\"file\":" + quote(p.file) + ",\"line\":" + std::to_string(p.package.line) + ",\"name\":" + quote(p.package.name) + ",\"version\":" + quote(p.package.version) + "}";
     });
+    auto version = [&](const NewVersion& v) {
+        return "{\"file\":" + quote(v.file) + ",\"line\":" + std::to_string(v.package.line) + ",\"name\":" + quote(v.package.name) + ",\"before\":" + quote(v.before) + ",\"after\":" + quote(v.package.version) + ",\"same\":" + places(v.same) + "}";
+    };
+    o += ",\n \"versions\":" + list(r.versions, version);
+    o += ",\n \"tools\":" + list(r.tools, version);
     o += ",\n \"unread\":" + list(r.unread, [](const Unread& u) {
         return "{\"file\":" + quote(u.file) + ",\"line\":" + std::to_string(u.line) + ",\"why\":" + quote(u.why) + "}";
     });

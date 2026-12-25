@@ -455,6 +455,131 @@ static void packages() {
     check(r.packages.size() == 1 && r.packages[0].package.name == "N" && r.packages[0].package.line == 3, "packages.config");
 }
 
+// Said once, but only when it is the same edit
+static void manyFiles() {
+    auto exec = [](const std::string& c, const std::string& more = "") { return "<Project>\n" + more + "<Target Name='T'><Exec Command='" + c + "'/></Target></Project>"; };
+    Files a, b;
+    for (auto* n : {"a", "b", "c"}) { a[std::string(n) + "/x.csproj"] = "<Project/>"; b[std::string(n) + "/x.csproj"] = exec("run it"); }
+    Report r = two(a, b);
+    check(r.findings.size() == 1 && r.findings[0].same.size() == 2, "a new command in three files");
+    const std::string t = asText(r);
+    check(t.find("a/x.csproj:2  Exec, new\n    run it\n  the same edit in 2 more files:\n    b/x.csproj:2\n    c/x.csproj:2\n") != std::string::npos, "all places are named");
+    check(t.find("1 new or changed command, 1 of them in more than one file, in 3 build files that changed.") != std::string::npos, "counted once, and said so");
+    check(asJson(r).find("\"same\":[{\"file\":\"b/x.csproj\",\"line\":2},{\"file\":\"c/x.csproj\",\"line\":2}]") != std::string::npos, "in json");
+    const std::string g = asGithub(r, "T");
+    check(g.find("::error ") == g.rfind("::error "), "one annotation");
+
+    b["c/x.csproj"] = exec("run  it now");
+    r = two(a, b);
+    check(r.findings.size() == 2 && r.findings[0].same.size() == 1, "another text stands by itself");
+    b["c/x.csproj"] = exec("run it\xE2\x80\x8B");
+    same(two(a, b).findings.size(), 2u, "also when the difference cannot be seen");
+    a["a/x.csproj"] = exec("run it"), b["a/x.csproj"] = exec("run it"), a["b/x.csproj"] = exec("run it before"), b["c/x.csproj"] = exec("run it");
+    same(two(a, b).findings.size(), 2u, "new here, changed there");
+
+    // the variable is set in every file
+    auto with = [&](const std::string& v) { return exec("$(Tool) a", "<PropertyGroup><Tool>" + v + "</Tool></PropertyGroup>\n"); };
+    a = {{"a.csproj", with("one")}, {"b.csproj", "\n" + with("one")}};
+    b = {{"a.csproj", with("two")}, {"b.csproj", "\n" + with("two")}};
+    r = two(a, b);
+    check(r.findings.size() == 1 && r.findings[0].same.size() == 1 && r.findings[0].sameText, "the same new value in two files");
+    b["b.csproj"] = with("three");
+    same(two(a, b).findings.size(), 2u, "another value");
+    a["b.csproj"] = with("zero"), b["b.csproj"] = with("two");
+    same(two(a, b).findings.size(), 2u, "another value before");
+
+    // one variable changes two commands in each file, one of them is not the same
+    auto pair = [](const std::string& v, const std::string& last) { return "set(V " + v + ")\nfile(DOWNLOAD https://example.invalid/${V} a)\nfile(DOWNLOAD https://example.invalid/" + last + "/${V} a)\n"; };
+    r = two({{"a/CMakeLists.txt", pair("1", "x")}, {"b/CMakeLists.txt", pair("1", "x")}}, {{"a/CMakeLists.txt", pair("2", "x")}, {"b/CMakeLists.txt", pair("2", "x")}});
+    check(r.findings.size() == 1 && r.findings[0].also.size() == 1 && r.findings[0].same.size() == 1, "two commands behind one variable, in two files");
+    r = two({{"a/CMakeLists.txt", pair("1", "x")}, {"b/CMakeLists.txt", pair("1", "y")}}, {{"a/CMakeLists.txt", pair("2", "x")}, {"b/CMakeLists.txt", pair("2", "y")}});
+    same(r.findings.size(), 2u, "the second one differs");
+
+    // what is only listed
+    a = {{"a.csproj", exec("a")}, {"b.csproj", exec("a")}};
+    b = a;
+    for (auto& [p, x] : b) x.replace(x.find("<Target"), 7, "<Target Condition=\"'$(X)' == ''\"");
+    r = two(a, b);
+    check(r.conditions.size() == 1 && r.conditions[0].same.size() == 1 && asText(r).find("    and the same in 1 more file\n") != std::string::npos, "a condition in two files");
+
+    // a new folder and one that was there
+    a = {{"old/x.csproj", "<Project/>"}};
+    b.clear();
+    for (int i = 0; i < 12; ++i) b["lib/p" + std::to_string(i) + "/x.csproj"] = exec("run " + std::to_string(i));
+    b["old/x.csproj"] = exec("run 3");
+    r = two(a, b);
+    size_t block = 0;
+    for (auto& f : r.findings) block += !f.brought.empty();
+    check(r.findings.size() == 12 && block == 11, "one that is also elsewhere stays out of the block");
+}
+
+static void dotnetTools() {
+    auto list = [](const std::string& v, const std::string& id = "Some.Gen") { return "{\n\"version\": 1, \"isRoot\": true,\n\"tools\": {\n\"" + id + "\": {\n\"version\": \"" + v + "\",\n\"commands\": [\"gen\"], \"rollForward\": false}}}"; };
+    const std::string path = ".config/dotnet-tools.json";
+    auto exec = [](const std::string& c) { return "<Project>\n<Target Name='T'><Exec Command='" + c + "'/></Target></Project>"; };
+    Report r = two({{path, list("1.0")}, {"a.csproj", exec("dotnet tool run gen -- a")}}, {{path, list("1.1")}, {"a.csproj", exec("dotnet tool run gen -- a")}});
+    same(asText(r), std::string(".config/dotnet-tools.json:5  .NET tool, changed\n    Some.Gen/1.1\n  before: Some.Gen/1.0\n  note: started by the command at a.csproj:2\n\n"
+        "1 new or changed command, 1 of them a download, in 1 build file that changed.\n"), "a tool the build starts");
+    for (auto* c : {"dotnet tool restore", "generate dotnet", "dotnet build gen.csproj", "gen a"}) {
+        r = two({{path, list("1.0")}, {"a.csproj", exec(c)}}, {{path, list("1.1")}, {"a.csproj", exec(c)}});
+        check(r.findings.empty() && r.exitCode() == 0 && r.tools.size() == 1 && r.tools[0].before == "1.0" && r.tools[0].package.version == "1.1" && r.tools[0].package.line == 5, std::string("not started by: ") + c);
+    }
+    check(asText(r).find("  .config/dotnet-tools.json:5  Some.Gen 1.0  ->  1.1\n") != std::string::npos && asJson(r).find("\"tools\":[\n  {\"file\":\".config/dotnet-tools.json\",\"line\":5,\"name\":\"Some.Gen\",\"before\":\"1.0\",\"after\":\"1.1\"") != std::string::npos, "listed");
+    r = diff(path, "", list("1.0"));
+    check(r.findings.empty() && r.tools.size() == 1 && asText(r).find("Some.Gen is new, 1.0\n") != std::string::npos, "a new tool");
+    check(diff(path, list("1.0"), list("1.0", "some.gen")).tools.empty(), "the name in another case");
+    check(two({{path, list("1.0")}}, {{path, list("1.0")}, {"b/.config/dotnet-tools.json", list("1.0")}}).tools.empty(), "a second list with the same version");
+    same(diff(path, list("1.0"), "{\"tools\": [").exitCode(), 2, "a list that does not parse");
+    r = two({{path, list("1.0")}, {"a.csproj", exec("a")}}, {{path, list("1.0")}, {"a.csproj", exec("dotnet gen")}});
+    check(r.findings.size() == 1 && r.tools.empty(), "a new command for a known tool");
+}
+
+static void outsideFolders() {
+    const Files inside{{"CMakeLists.txt", "project(x)\n"}, {"src/app/CMakeLists.txt", "project(y)\n"}, {"src/lib/CMakeLists.txt", "project(z)\n"}, {"cmake/a.cmake", "set(A 1)\n"}, {"src/x.props", "<Project/>"}, {"src/app/a.vcxproj", "<Project/>"}};
+    auto in = [&](const std::string& file, const std::string& text) { Files b = inside; b[file] = text; return found(two(inside, b)); };
+    for (auto* ok : {"add_subdirectory(../lib b)", "add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../src/lib b)", "add_subdirectory(${CMAKE_SOURCE_DIR}/src/lib)", "add_subdirectory(${PROJECT_SOURCE_DIR}/../../src/lib b)",
+             "add_subdirectory(third_party/x)", "add_subdirectory(${x_SOURCE_DIR} ${x_BINARY_DIR})", "add_subdirectory(${NOT_SET}/../../..)", "set(D ../lib)\nadd_subdirectory(${D} b)", "set(D \"\" CACHE PATH \"\")\nadd_subdirectory(${D}/x b)",
+             "include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/a.cmake)", "include(GNUInstallDirs)", "include(${CMAKE_ROOT}/Modules/x.cmake)"})
+        same(in("src/app/CMakeLists.txt", ok), "", std::string("stays inside: ") + ok);
+    const std::string end = " b)";
+    for (auto* out : {"../../../lib", "${CMAKE_CURRENT_SOURCE_DIR}/../../../x", "${CMAKE_CURRENT_LIST_DIR}/x/../../../../y", "../../..", "/usr/src/gtest", "C:/x", "$ENV{HOME}/x", "${CMAKE_SOURCE_DIR}/../x", "${CMAKE_BINARY_DIR}/x"})
+        same(in("src/app/CMakeLists.txt", "add_subdirectory(" + (out + end)), "1 add_subdirectory | " + std::string(out) + "\n", std::string("leaves it: ") + out);
+    same(in("cmake/a.cmake", "include(../../x.cmake)\n"), "1 include | ../../x.cmake\n", "a script that includes from outside");
+    same(in("cmake/a.cmake", "add_subdirectory(../../src/lib b)\n"), "", "relative to a folder nobody knows, but there is one like it");
+    for (auto* ok : {"..\\x.props", "$(MSBuildThisFileDirectory)..\\..\\src\\x.props", "$(VCTargetsPath)\\x.props", "$(SolutionDir)..\\..\\..\\x.props", "$([MSBuild]::GetPathOfFileAbove(x.props))"})
+        same(in("src/app/a.vcxproj", "<Project><Import Project='" + std::string(ok) + "'/></Project>"), "", std::string("import inside: ") + ok);
+    for (auto* out : {"..\\..\\..\\x.props", "$(MSBuildThisFileDirectory)..\\..\\..\\x.props", "D:\\x.props", "/opt/x.props"})
+        same(in("src/app/a.vcxproj", "<Project><Import Project='" + std::string(out) + "'/></Project>"), "1 Import | " + std::string(out) + "\n", std::string("import from outside: ") + out);
+
+    Report r = diff("CMakeLists.txt", "set(D a)\nadd_subdirectory(${D} b)\n", "set(D ../a)\nadd_subdirectory(${D} b)\n");
+    check(r.findings.size() == 1 && r.findings[0].command.line == 2 && asText(r).find("note: the CMake code there is run, and it is not in this repository") != std::string::npos, "a variable that leads outside now");
+    r = diff("CMakeLists.txt", "add_subdirectory(../a b)\n", "add_subdirectory(../a b)\nproject(x)\n");
+    check(r.findings.empty(), "one that was there before");
+}
+
+static void versions() {
+    auto central = [](const std::string& v) { return "<Project><ItemGroup>\n<PackageVersion Include='A' Version='" + v + "'/></ItemGroup></Project>"; };
+    const std::string use = "<Project><ItemGroup>\n<PackageReference Include='A'/></ItemGroup></Project>", props = "Directory.Packages.props";
+    Report r = two({{props, central("1")}, {"a.csproj", use}}, {{props, central("2")}, {"a.csproj", use}});
+    check(r.exitCode() == 0 && r.packages.empty() && r.versions.size() == 1 && asText(r).find("  Directory.Packages.props:2  A 1  ->  2\n") != std::string::npos && asJson(r).find("\"name\":\"A\",\"before\":\"1\",\"after\":\"2\"") != std::string::npos, "a new version in the central file");
+    r = two({{"a.csproj", "<Project/>"}}, {{props, central("2")}, {"a.csproj", use}});
+    check(r.versions.empty() && r.packages.size() == 1 && r.packages[0].package.version == "2", "a new package gets its version from there");
+    r = two({{"a.csproj", "<Project><ItemGroup><PackageReference Include='A' Version='1'/></ItemGroup></Project>"}}, {{props, central("1")}, {"a.csproj", use}});
+    check(r.versions.empty() && r.packages.empty(), "only moved to the central file");
+
+    const std::string old = "<Project><ItemGroup><PackageReference Include='A' Version='1'/></ItemGroup></Project>";
+    auto set = [&](const std::string& v) { std::string s = old; return s.replace(s.find("'1'"), 3, "'" + v + "'"); };
+    r = two({{"a.csproj", old}, {"b.csproj", old}, {"c.csproj", old}}, {{"a.csproj", set("2")}, {"b.csproj", set("2")}, {"c.csproj", set("3")}});
+    check(r.versions.size() == 2 && r.versions[0].same.size() == 1 && asText(r).find("  a.csproj:1  A 1  ->  2, and the same in 1 more file\n") != std::string::npos, "in several projects");
+    r = two({{"a.csproj", old}, {"b.csproj", set("2")}}, {{"a.csproj", set("2")}, {"b.csproj", set("2")}});
+    check(r.versions.empty(), "a version that another project has");
+
+    const std::string by = "<Project><ItemGroup><PackageReference Include='A' Version='[$(V)]'/><PackageReference Include='B' Version='5'/></ItemGroup></Project>";
+    auto prop = [](const std::string& v) { return "<Project><PropertyGroup>\n\n<V>" + v + "</V></PropertyGroup></Project>"; };
+    r = two({{"Directory.Build.props", prop("1")}, {"a.csproj", by}, {"b.csproj", by}}, {{"Directory.Build.props", prop("2")}, {"a.csproj", by}, {"b.csproj", by}});
+    check(r.versions.size() == 1 && r.versions[0].package.version == "[2]" && r.versions[0].before == "[1]", "a version in a property");
+}
+
 // Functions with named arguments: what does not reach the command is not a finding, what does is one
 static void namedArguments() {
     const Files base{{"f.cmake", "function(sample name)\n"
@@ -505,6 +630,22 @@ static void namedArguments() {
         same(diff("CMakeLists.txt", "add_custom_target(t COMMAND fmt -i a.cpp)\n", "add_custom_target(t COMMAND " + std::string(to) + ")\n").findings.size(), 1u, "more than that: " + std::string(to));
 }
 
+// Seen in the projects of the sixth group
+static void sixthGroup() {
+    const std::string copy = "add_custom_command(OUTPUT x COMMAND ${CMAKE_COMMAND} -E ${op} a b)\n";
+    Report r = diff("CMakeLists.txt", "set(op copy_if_different)\n" + copy, "set(op copy_if_different)\nif(D)\nset(op copy_directory)\nendif()\n" + copy);
+    check(r.findings.empty() && r.fileWork.size() == 1, "a copy whose kind is in a variable");
+    for (auto* op : {"env", "chdir", "\"copy;a;b;COMMAND;run\"", "${NOT_SET}", "$ENV{X}"})
+        same(diff("CMakeLists.txt", "set(op copy_if_different)\n" + copy, "set(op " + std::string(op) + ")\n" + copy).findings.size(), 1u, std::string("something else in it: ") + op);
+    same(cmake("add_custom_command(OUTPUT x COMMAND ${CMAKE_COMMAND} -E ${op} a b)\n"), "1 add_custom_command | ${CMAKE_COMMAND} -E ${op} a b\n", "nothing sets it");
+
+    auto run = [](const std::string& props) { return "<Project><PropertyGroup>" + props + "</PropertyGroup><Target Name='T'><Exec Command='$(Tool) a'/></Target></Project>"; };
+    const std::string plain = "<Tool>one</Tool>", more = "<Boot>two</Boot><Tool Condition='x'>$(Boot)</Tool>";
+    same(diff("a.csproj", run(more + plain), run(plain)).findings.size(), 0u, "a way to find the program is gone, and its variable with it");
+    r = diff("a.csproj", run(more + plain), run("<Tool Condition='x'>$(Boot)</Tool>" + plain));
+    check(r.findings.size() == 1 && r.findings[0].changes.size() == 1 && r.findings[0].changes[0].line == 0, "only the variable is gone");
+}
+
 // What the readers for less common places must leave alone. What they must find is in misses.cpp.
 static void quiet() {
     same(cmake("set(ENV{LANG} C)\nset(USE_CLANG_TIDY ON)\nset(Python3_EXECUTABLE ${x})\n"), "", "settings that pick no tool");
@@ -535,6 +676,11 @@ int main() {
     folders();
     presets();
     packages();
+    versions();
+    manyFiles();
+    dotnetTools();
+    outsideFolders();
+    sixthGroup();
     acrossFiles();
     wrappers();
     scriptsAndConditions();

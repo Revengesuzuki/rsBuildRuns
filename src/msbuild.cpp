@@ -99,22 +99,27 @@ private:
     void package(const XmlNode& n) {
         const bool old = n.is("package");  // packages.config
         auto* name = n.attr(old ? "id" : "Include");
+        const bool adds = name && !n.is("PackageVersion");
+        if (!name) name = n.attr("Update");
         if (!name) return;
         std::string version;
-        if (auto* v = n.attr("Version")) version = tidy(v->value);
-        else for (auto& k : n.kids) if (k.is("Version")) version = tidy(k.text);
+        int line = name->line;
+        for (auto* which : {"Version", "VersionOverride"}) {
+            if (auto* v = n.attr(which)) { version = tidy(v->value); line = v->line; }
+            for (auto& k : n.kids) if (k.is(which)) { version = tidy(k.text); line = lineOf(k); }
+        }
         const std::string list = name->value;
         for (size_t from = 0; from <= list.size();) {
             const size_t e = std::min(list.find(';', from), list.size());
             const std::string one = tidy(list.substr(from, e - from));
-            if (!one.empty()) out.packages.push_back({one, version, name->line});
+            if (!one.empty()) out.packages.push_back({one, version, line, adds});
             from = e + 1;
         }
     }
 
     void item(const XmlNode& n) {
         if (n.is("Analyzer")) { if (auto* a = n.attr("Include")) if (Command* c = add("Analyzer", a->value, a->line)) c->notes.push_back("loaded into the compiler"); }
-        if (anyOf(n, {"PackageReference", "GlobalPackageReference"})) package(n);
+        if (anyOf(n, {"PackageReference", "GlobalPackageReference", "PackageVersion"})) package(n);
         if (auto* a = n.attr("Command")) addShell(n.name, a->value, a->line);
         const std::string mine = condition;
         for (auto& k : n.kids) {
@@ -180,7 +185,11 @@ private:
             add("Import", p->value, p->line, Command::Class::download);
             return;
         }
-        if (!hidden(p->value)) return;
+        if (!hidden(p->value)) {
+            // whether the path leaves the repository is known once all files are read
+            if (Command* c = add("Import", p->value, p->line)) { c->need = Command::Need::outside; c->decides = c->text; }
+            return;
+        }
         if (Command* c = add("Import", p->value, p->line)) c->notes.push_back("imported as build code, but its name is not one rsBuildRuns reads");
     }
 

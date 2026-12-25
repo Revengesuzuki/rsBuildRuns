@@ -18,7 +18,7 @@ static const struct {
 } known[] = {{".vcxproj", FileType::msbuild}, {".csproj", FileType::msbuild}, {".vbproj", FileType::msbuild}, {".fsproj", FileType::msbuild},
     {".props", FileType::msbuild}, {".targets", FileType::msbuild}, {".proj", FileType::msbuild}, {".vcxitems", FileType::msbuild},
     {".projitems", FileType::msbuild}, {".shproj", FileType::msbuild}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
-    {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal}};
+    {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {"dotnet-tools.json", FileType::tools}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal}};
 
 FileType fileType(const std::string& path) {
     const std::string p = lower(path);
@@ -49,6 +49,7 @@ Extracted extract(const std::string& path, const std::string& raw) {
         case FileType::cmake: return extractCmake(path, *text);
         case FileType::presets: return extractPresets(path, *text);
         case FileType::globaljson: return extractGlobalJson(*text);
+        case FileType::tools: return extractTools(*text);
         case FileType::unreal: return extractUnreal(*text);
         case FileType::none: break;
     }
@@ -98,8 +99,22 @@ std::vector<ValueChange> valueChanges(const Values& was, const Values& now, bool
     }
     return out;
 }
+// A variable that is gone counts while something still asks for it. Otherwise the part that used it is gone too.
+void dropUnasked(std::vector<ValueChange>& all, const Command& now) {
+    const Vars v(fileType(now.file) == FileType::msbuild ? Vars::Style::msbuild : Vars::Style::cmake);
+    std::set<std::string> asked;
+    auto ask = [&](const std::string& text) { for (auto& n : v.names(text)) asked.insert(v.key(n)); };
+    ask(now.text);
+    ask(now.folder);
+    for (auto& [n, vs] : now.values) for (auto& x : vs) ask(x.text);
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const ValueChange& c) { return !c.line && !asked.count(v.key(c.name)); }), all.end());
+}
 std::vector<ValueChange> valueChanges(const Command& was, const Command& now) {
-    if (was.folder == now.folder) return valueChanges(was.values, now.values);
+    if (was.folder == now.folder) {
+        auto out = valueChanges(was.values, now.values);
+        dropUnasked(out, now);
+        return out;
+    }
     // the text names another variable then, that change is listed by itself
     auto out = valueChanges(was.values, now.values, true);
     out.insert(out.begin(), {fileType(now.file) == FileType::msbuild ? "WorkingDirectory" : "WORKING_DIRECTORY", now.file, now.folderLine, was.folder, now.folder});
@@ -121,20 +136,41 @@ double likeness(const Command& was, const Command& now) {
     return x.empty() && y.empty() ? 1 : 2.0 * static_cast<double>(both.size()) / static_cast<double>(x.size() + y.size());
 }
 
-// One changed variable can touch thirty commands. Say it once.
+// One changed variable can touch thirty commands, and one edit can be made in thirty files. Say it once.
 void group(std::vector<Finding>& all) {
     std::map<std::string, size_t> first;
     std::vector<Finding> out;
+    std::vector<std::string> behind;  // the commands that are only named by their place
     for (auto& f : all) {
         if (f.sameText) {
             std::string k = f.command.cls == Command::Class::download ? "d" : "r";
             for (auto& c : f.changes) k += '\x1f' + c.name + '\x1f' + c.file + ':' + std::to_string(c.line) + '\x1f' + c.before + '\x1f' + c.after;
             auto [it, fresh] = first.emplace(k, out.size());
-            if (!fresh) { out[it->second].also.push_back({f.command.file, f.command.line}); continue; }
+            if (!fresh) {
+                out[it->second].also.push_back({f.command.file, f.command.line});
+                behind[it->second] += '\x1e' + (f.command.file == out[it->second].command.file ? "" : f.command.file) + '\x1f' + key(f.command);
+                continue;
+            }
         }
         out.push_back(std::move(f));
+        behind.emplace_back();
     }
-    all = std::move(out);
+    std::map<std::string, size_t> edits;
+    all.clear();
+    for (size_t i = 0; i < out.size(); ++i) {
+        Finding& f = out[i];
+        const Command& c = f.command;
+        std::string k = key(c) + '\x1e' + (f.sameText ? "=" : "") + (f.sameFolder ? "=" : "") + '\x1e' + f.was + '\x1e' + behind[i];
+        for (auto& n : c.notes) k += '\x1e' + n;
+        for (auto& v : f.changes) k += '\x1e' + v.name + '\x1f' + v.before + '\x1f' + v.after + '\x1f' + (v.file == c.file ? "" : v.file + ':' + std::to_string(v.line));
+        auto [it, fresh] = edits.emplace(k, all.size());
+        if (fresh) all.push_back(std::move(f));
+        else all[it->second].same.push_back({c.file, c.line});
+    }
+}
+
+bool within(const Finding& f, const std::string& folder) {
+    return startsWith(f.command.file, folder + "/") && std::all_of(f.same.begin(), f.same.end(), [&](const Place& p) { return startsWith(p.file, folder + "/"); });
 }
 
 // A copy of another project brings hundreds. They are easier to read by folder.
@@ -147,14 +183,17 @@ void bundle(std::vector<Finding>& all, const Snapshot& before) {
     for (auto& f : all) {
         const std::string& p = f.command.file;
         for (size_t s = p.find('/'); s != std::string::npos; s = p.find('/', s + 1))
-            if (!known.count(p.substr(0, s))) { folders[p.substr(0, s)].push_back(&f); break; }
+            if (!known.count(p.substr(0, s))) {
+                if (within(f, p.substr(0, s))) folders[p.substr(0, s)].push_back(&f);
+                break;
+            }
     }
     for (auto& [top, inside] : folders) {
         if (inside.size() < many) continue;
         // name the folder that holds all of them, not the one above it
         std::string folder = inside.front()->command.file;
         do folder.resize(folder.rfind('/'));
-        while (folder != top && !std::all_of(inside.begin(), inside.end(), [&](const Finding* x) { return startsWith(x->command.file, folder + "/"); }));
+        while (folder != top && !std::all_of(inside.begin(), inside.end(), [&](const Finding* x) { return within(*x, folder); }));
         for (auto* f : inside) f->brought = folder;
     }
 }
@@ -257,6 +296,23 @@ std::string turn(const std::string& before, const std::string& after) {
     out += '\x1f';
     for (size_t i = same; i < b.size(); ++i) out += b[i] + '\x1e';
     return out;
+}
+
+// Does this command start the tool, as in "dotnet tool run x" or "dotnet x"?
+bool starts(const Command& c, const Package& tool) {
+    std::set<std::string> names{lower(tool.name)};
+    for (auto& n : tool.commands) names.insert(lower(n));
+    for (auto& n : std::set<std::string>(names)) if (startsWith(n, "dotnet-")) names.insert(n.substr(7));
+    std::string all = c.text;
+    for (auto& [n, vs] : c.values) for (auto& v : vs) all += "\n" + v.text;
+    all = lower(all);
+    if (all.find("dotnet") == std::string::npos && all.find("dnx") == std::string::npos && all.find("tool run") == std::string::npos) return false;
+    for (size_t at = 0; at < all.size();) {
+        const size_t e = std::min(all.find_first_of(" \n\"'&|;()", at), all.size());
+        if (names.count(all.substr(at, e - at))) return true;
+        at = e + 1;
+    }
+    return false;
 }
 
 // Changed scripts by their last path part
@@ -453,14 +509,101 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
             (c.cls == Command::Class::files ? rep.fileWork : setting ? rep.settings : rep.findings).push_back(std::move(f));
         }
     }
+    // the same condition written around the same command in many files
+    std::map<std::string, size_t> around;
+    std::vector<Conditional> once;
+    for (auto& x : rep.conditions) {
+        auto [it, first] = around.emplace(key(x.command) + '\x1e' + x.before + '\x1e' + x.after + '\x1e' + std::to_string(x.also.size()), once.size());
+        if (first) once.push_back(std::move(x));
+        else once[it->second].same.push_back({x.command.file, x.command.line});
+    }
+    rep.conditions = std::move(once);
     // a package counts as new when no build file named it before
     std::set<std::string> packages;
     for (int f = 0; f < static_cast<int>(was.size()); ++f)
-        for (auto& p : was.read(f).packages) packages.insert(lower(p.name));
+        for (auto& p : was.read(f).packages) if (p.adds) packages.insert(lower(p.name));
     for (int f : touched) {
         if (f < 0) continue;
         for (auto& p : now.read(f).packages)
-            if (packages.insert(lower(p.name)).second) rep.packages.push_back({now.path(f), p});
+            if (p.adds && packages.insert(lower(p.name)).second) rep.packages.push_back({now.path(f), p});
+    }
+
+    // central package management keeps the version in another file
+    for (auto& p : rep.packages) if (p.package.version.empty()) {
+        std::set<std::string> all;
+        for (int f = 0; f < static_cast<int>(now.size()); ++f)
+            for (auto& x : now.read(f).packages) if (!x.adds && lower(x.name) == lower(p.package.name)) all.merge(now.filled(f, x.version));
+        for (auto& v : all) p.package.version += (p.package.version.empty() ? "" : " | ") + v;
+    }
+
+    // the same for its versions, wherever they are written
+    using Versions = std::map<std::string, std::set<std::string>>;
+    auto joined = [](const std::set<std::string>& all) {
+        std::string s;
+        for (auto& x : all) s += (s.empty() ? "" : " | ") + x;
+        return s;
+    };
+    auto versions = [](Project& p, int f, bool tools) {
+        Versions out;
+        for (auto& x : tools ? p.read(f).tools : p.read(f).packages) if (!x.version.empty())
+            for (auto& v : p.filled(f, x.version)) out[lower(x.name)].insert(v);
+        return out;
+    };
+    if (std::any_of(changes.begin(), changes.end(), [](const FileChange& c) { return fileType(c.after) == FileType::msbuild || fileType(c.after) == FileType::tools; }))
+        for (const bool tools : {false, true}) {
+            Versions had;
+            for (int f = 0; f < static_cast<int>(was.size()); ++f)
+                for (auto& [n, all] : versions(was, f, tools)) had[n].insert(all.begin(), all.end());
+            std::map<std::string, size_t> said;
+            auto& list = tools ? rep.tools : rep.versions;
+            for (int f = 0; f < static_cast<int>(now.size()); ++f) for (auto& p : tools ? now.read(f).tools : now.read(f).packages) {
+                const auto old = had.find(lower(p.name));
+                if (p.version.empty() || (!tools && old == had.end())) continue;
+                std::set<std::string> added;
+                for (auto& v : now.filled(f, p.version)) if (old == had.end() || !old->second.count(v)) added.insert(v);
+                if (added.empty()) continue;
+                NewVersion v{now.path(f), p, "", {}};
+                v.package.version = joined(added);
+                if (old != had.end()) {
+                    // what this file had, or else what any had
+                    const auto r = renamed.find(v.file);
+                    const int o = was.find(r == renamed.end() ? v.file : r->second);
+                    const auto mine = o < 0 ? Versions{} : versions(was, o, tools);
+                    const auto here = mine.find(lower(p.name));
+                    std::set<std::string> dropped = here == mine.end() ? old->second : here->second;
+                    for (auto& x : now.filled(f, p.version)) dropped.erase(x);
+                    v.before = joined(dropped.empty() ? old->second : dropped);
+                }
+                // the line that changed is the one of the property then
+                if (p.version.find('$') != std::string::npos)
+                    for (auto& c : now.behind(f, p.version)) for (auto& x : c.second)
+                        if (added.count(x.text)) { v.file = x.file; v.package.line = x.line; }
+                auto [it, first] = said.emplace(lower(p.name) + '\x1f' + v.before + '\x1f' + v.package.version, list.size());
+                if (first) { list.push_back(std::move(v)); continue; }
+                auto& have = list[it->second];
+                if (have.file != v.file && std::none_of(have.same.begin(), have.same.end(), [&](const Place& x) { return x.file == v.file; })) have.same.push_back({v.file, v.package.line});
+            }
+        }
+    // a tool that the build starts is a program like any other
+    if (!rep.tools.empty()) {
+        std::vector<Command> all;
+        for (int f = 0; f < static_cast<int>(now.size()); ++f) for (auto& c : now.commands(f, wraps)) if (c.cls != Command::Class::files) all.push_back(std::move(c));
+        std::vector<NewVersion> rest;
+        for (auto& t : rep.tools) {
+            const auto by = std::find_if(all.begin(), all.end(), [&](const Command& c) { return starts(c, t.package); });
+            if (by == all.end()) { rest.push_back(std::move(t)); continue; }
+            Finding f;
+            f.command.file = t.file;
+            f.command.line = t.package.line;
+            f.command.kind = ".NET tool";
+            f.command.text = f.command.decides = t.package.name + "/" + t.package.version;
+            f.command.cls = Command::Class::download;
+            f.command.notes.push_back("started by the command at " + by->file + ":" + std::to_string(by->line));
+            if (!t.before.empty()) f.was = t.package.name + "/" + t.before;
+            f.same = std::move(t.same);
+            rep.findings.push_back(std::move(f));
+        }
+        rep.tools = std::move(rest);
     }
 
     for (auto& [file, c] : hits)
