@@ -26,5 +26,5 @@ mkdir -p "$folder"
 file=$folder/$name
 curl --fail --silent --show-error --location --proto '=https,file' --proto-redir '=https' --retry 2 --max-time 60 --output "$file" "$from/$name" || none "$name could not be downloaded"
 [ "$(sha256 < "$file")" = "$want" ] || { rm "$file"; none "$name is not the file that was published"; }
-tar -xzf "$file" -C "$folder"
+(cd "$folder" && tar -xzf "$name")  # tar takes the D: of a Windows path for a host name
 "$folder/rsbuildruns" --version || none "$name does not run here"
