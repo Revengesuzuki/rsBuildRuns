@@ -6,6 +6,7 @@
 // With a repository it makes one small change at a time to the build files of a real project and looks whether rsBuildRuns
 // reports it. The files are changed in memory only, and nothing is run.
 //   misses <repo> <changes of each kind> [seed] > result.tsv
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <map>
