@@ -35,7 +35,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v0.6.0
+      - uses: Revengesuzuki/rsBuildRuns@v0.7.0
 ```
 
 New commands show up on the changed lines and in the job summary, and the step fails so that somebody looks. With `report-only: true` it lists them and passes. On events other than `pull_request`, set `base` and `head` yourself.
@@ -64,15 +64,15 @@ A file that cannot be read never counts as clean.
 
 ## Where it looks
 
-**MSBuild** (`.vcxproj`, `.csproj`, `.vbproj`, `.fsproj`, `.props`, `.targets`, `.proj`, `.vcxitems`, `.projitems`, `.shproj`, `packages.config`, `nuget.config`, `global.json`, `dotnet-tools.json`, `Directory.Build.rsp`): build events, `Exec`, custom build steps, NMake command lines, `DownloadFile`, inline tasks, task assemblies, loggers, analyzers, package sources, imports from the network or from a path outside the repository, and properties that swap the compiler or another tool. SDK packages that are not Microsoft's, also when only `global.json` gives them another version, and an SDK that `global.json` takes from a folder. A .NET tool in `dotnet-tools.json` that is new or has another version, when a build file starts it.
+**MSBuild** (`.vcxproj`, `.csproj`, `.vbproj`, `.fsproj`, `.props`, `.targets`, `.proj`, `.vcxitems`, `.projitems`, `.shproj`, `packages.config`, `nuget.config`, `global.json`, `dotnet-tools.json`, `Directory.Build.rsp`, projects of other kinds such as `.wixproj`, `.sqlproj` and `.wapproj`, publish profiles, and the `.user` file next to a project): build events, `Exec`, custom build steps, NMake command lines, `DownloadFile`, inline tasks, task assemblies, loggers, analyzers, package sources, imports from the network or from a path outside the repository, a `ProjectReference` that leads outside, folders that packages are taken from, and properties that swap the compiler or another tool or name a file that the SDK imports. SDK packages that are not Microsoft's, also when only `global.json` gives them another version, and an SDK that `global.json` takes from a folder. A .NET tool in `dotnet-tools.json` that is new or has another version, when a build file starts it.
 
-**CMake** (`CMakeLists.txt`, `.cmake`, `.cmake.in`): `execute_process`, `add_custom_command`, `add_custom_target`, `try_run`, `file(DOWNLOAD)`, `FetchContent`, `ExternalProject`, CPM, `install(CODE)`, `cmake_language`, CMake code written with `file(WRITE)` or `file(GENERATE)`, `add_subdirectory` and `include` with a path that leads out of the repository or into the build folder, and settings that swap the compiler, a launcher, the linker or the toolchain file. It says so when a download has no hash or follows a branch.
+**CMake** (`CMakeLists.txt`, `.cmake`, `.cmake.in`): `execute_process`, `add_custom_command`, `add_custom_target`, `try_run`, `check_c_source_runs` and its relatives, `file(DOWNLOAD)`, `FetchContent`, `ExternalProject`, CPM, `install(CODE)`, `cmake_language`, CMake code written with `file(WRITE)` or `file(GENERATE)`, `add_subdirectory` and `include` with a path that leads out of the repository or into the build folder, folders outside the repository in `CMAKE_MODULE_PATH`, `CMAKE_PREFIX_PATH`, `<package>_DIR` or `find_package` itself, and settings that swap the compiler, a launcher, the linker or the toolchain file. It says so when a download has no hash or follows a branch.
 
-**CMake presets** (`CMakePresets.json`, `CMakeUserPresets.json` and other `.json` files with `preset` in their path): toolchain files, and the cache and environment variables that pick a compiler, a launcher or another tool, or bring in more CMake code. A value it gives to a variable of your CMake files is followed there.
+**CMake presets** (`CMakePresets.json`, `CMakeUserPresets.json`, other `.json` files with `preset` in their path, and `CMakeSettings.json`): toolchain files, and the cache and environment variables that pick a compiler, a launcher or another tool, or bring in more CMake code. A value it gives to a variable of your CMake files is followed there.
 
-In all of them, options that load a plugin into the compiler or pick another linker.
+In all of them, options that load a plugin into the compiler, pick another linker or name a folder or file from which the compiler takes its own parts. Flags with a `;` or a backtick in them count too when CMake hands them to a shell.
 
-**Unreal** (`.uproject`, `.uplugin`): `PreBuildSteps` and `PostBuildSteps`.
+**Unreal** (`.uproject`, `.uplugin`): `PreBuildSteps`, `PostBuildSteps` and plugin folders outside the repository.
 
 To follow a variable it reads the other build files too: parent folders, included files, `Directory.Build.props` and the projects that import a `.targets` file. When your project wraps `execute_process` or a download in its own CMake function, a call of that function is reported when its arguments decide what runs, where it runs or which options it gets.
 
@@ -104,7 +104,7 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - Commands that come with a NuGet package, a fetched project or a submodule are not read. Another version of the .NET SDK in `global.json` is not mentioned.
 - A .NET tool that only a script starts is listed, not counted, because the script is not read.
 - For a command that was there before, only on/off values, numbers and single words are looked at in its condition. If it waits for a file to exist or for a version such as `3.20`, nothing says that it can run now.
-- `find_package`, and `include` of a name that is looked up in `CMAKE_MODULE_PATH`, can run CMake code that is not here to be read. The same goes for a path that starts with a variable nothing here sets.
+- `find_package`, and `include` of a name that CMake looks up, can run code that is installed on your computer. Only a new folder to look in is reported, and not when it is below `/usr`, `/opt/homebrew` or `/opt/local`. A path that starts with a variable nothing here sets is not reported either.
 - `RunCommand` and other settings for `dotnet run` are left out, they do not build anything.
 - Shell or Python scripts that the build writes and then runs are not read. The command that runs them is.
 - `Build.cs` and `Target.cs` are named when they change, not analysed. Makefiles, Gradle, Meson, Bazel and package manager scripts are not read at all.
@@ -112,22 +112,24 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 
 ## Tried on
 
-The numbers are from December 2026, on about one year of history of 162 public C++ and C# projects. Nothing was built, only read. All groups but the first were set aside and only used once that version was finished.
+The numbers are from December 2026, on about one year of history of 189 public C++ and C# projects. Nothing was built, only read. All groups but the first were set aside and only used once that version was finished.
 
-| | First 27 (0.2.0) | Second 27 (0.2.0) | Third 27 (0.3.0) | Fourth 27 (0.4.0) | Fifth 27 (0.5.0) | Sixth 27 (0.6.0) |
-|---|---|---|---|---|---|---|
-| Commits that touch a build file | 4,381 | 2,583 | 1,853 | 2,912 | 1,705 | 3,218 |
-| Of those, commits with a new or changed command | 397 (9.1%) | 151 (5.8%) | 161 (8.7%) | 204 (7.0%) | 257 (15.1%) | 93 (2.9%) |
-| Findings | 879 | 375 | 386 | 560 | 483 | 185 |
-| Downloads among them | 423 | 90 | 49 | 122 | 233 | 34 |
-| Findings where only a variable changed | 126 | 55 | 39 | 166 | 135 | 44 |
-| Marked `cannot tell` | 62 | 64 | 81 | 51 | 51 | 26 |
+| | First 27 (0.2.0) | Second 27 (0.2.0) | Third 27 (0.3.0) | Fourth 27 (0.4.0) | Fifth 27 (0.5.0) | Sixth 27 (0.6.0) | Seventh 27 (0.7.0) |
+|---|---|---|---|---|---|---|---|
+| Commits that touch a build file | 4,381 | 2,583 | 1,853 | 2,912 | 1,705 | 3,218 | 6,440 |
+| Of those, commits with a new or changed command | 397 (9.1%) | 151 (5.8%) | 161 (8.7%) | 204 (7.0%) | 257 (15.1%) | 93 (2.9%) | 463 (7.2%) |
+| Findings | 879 | 375 | 386 | 560 | 483 | 185 | 957 |
+| Downloads among them | 423 | 90 | 49 | 122 | 233 | 34 | 193 |
+| Findings where only a variable changed | 126 | 55 | 39 | 166 | 135 | 44 | 214 |
+| Marked `cannot tell` | 62 | 64 | 81 | 51 | 51 | 26 | 154 |
 
 One project in the first group updates its extensions through its own download function and makes up a third of those findings. In the fourth, one commit that brought in a copy of another project makes up 163. In the fifth, 72 of the 257 commits belong to one project that raises the version numbers of its downloads all the time. On one commit of that group the program crashed at first, and the numbers are from after the fix.
 
 In the sixth group, 9 findings were .NET tools that the build starts, and 6 findings stood for the same edit in more than one file. New versions of packages were listed for 854 commits there, about three lines each.
 
-What decides whether an unchanged command runs changed in 15 commits of the fifth group and in 6 of the sixth.
+In the seventh, one project makes up a third of the commits and of the findings, and 122 of those marked `cannot tell`. Folders outside the repository where packages are looked up came up 6 times, and a `ProjectReference` that leads outside came up 6 times.
+
+What decides whether an unchanged command runs changed in 15 commits of the fifth group, in 6 of the sixth and in 27 of the seventh.
 
 From each group that was set aside, 50 findings were picked at random and read one by one:
 
@@ -136,14 +138,19 @@ From each group that was set aside, 50 findings were picked at random and read o
 - In the fourth, 48 were. One came from a `find_program` that lost its `REQUIRED`, which is fixed. One came from compiler flags that another file saves and puts back.
 - In the fifth, 48 were. One was a number for a program whose whole command line is in a variable, which no longer counts. One was a longer list of headers for a script.
 - In the sixth, 46 were. Two were commands that had lost one way to find their program and got nothing new, and one was a `cmake -E` copy whose kind is in a variable. Both kinds are fixed, which leaves 182 findings in 91 commits. One was a longer list of programs to sign.
+- In the seventh, 48 were. One was a longer list of source files, which no longer counts. One was a `cmake -E echo` with a `;` in its text.
 
 That says nothing about whether anyone would have minded.
 
 ## What it misses
 
-To see what gets past it, `tests/misses.cpp` puts a new or changed command into the build files of a real project, one at a time and in memory only. On the sixth group that made 1,338 changes of 22 kinds, such as a new `Exec`, another program in a variable or another download address. 1,190 were findings and 148 were new packages listed by name. None went unseen. None of the 1,571 changes to the fifth group did either, with version 0.5.0.
+To see what gets past it, `tests/misses.cpp` puts a new or changed command into the build files of a real project, one at a time and in memory only. On the seventh group that made 1,517 changes of 22 kinds, such as a new `Exec`, another program in a variable or another download address. 1,438 were findings, 77 were new packages listed by name, and one was another folder for `cmake -E tar`, which is listed as file work. One went unseen: another address for a download function that was defined inside a script which `file(WRITE)` creates. That is fixed. None of the 2,909 changes to the fifth and sixth group had gone unseen, with the versions of that time.
 
-Those are plain changes. The same file has a list of 120 ways to hide a command. Version 0.3.0 found 32 of the first 59. After it had been changed for those, it found 17 of 29 new ones. The next 14 are mostly about a command that was there and did not run. When they were written, 2 were found, 5 were listed and 7 were missed. The last 18 are about .NET tools, folders outside the repository and package versions, and version 0.5.0 missed all of them. Now it finds 101 of all 120. Sixteen more are listed without failing the check, and three are missed. They are among the points above. Somebody who looks for a 121st way will probably find one.
+Those are plain changes. The same file has a list of 180 ways to hide a command. Version 0.3.0 found 32 of the first 59. After it had been changed for those, it found 17 of 29 new ones. The next 14 are mostly about a command that was there and did not run. When they were written, 2 were found, 5 were listed and 7 were missed. The next 18 are about .NET tools, folders outside the repository and package versions, and version 0.5.0 missed all of them.
+
+The last 60 were written with the source of version 0.6.0 at hand, looking for what it does not read. It found one of them. They are about folders where CMake looks up packages, other ways to fill a variable, compiler options, and files that the .NET SDK imports. Except for those that need Visual Studio, Xcode, clang or Unreal, they were tried with CMake 3.28 or the .NET SDK 10 first, to see that something runs.
+
+Now it finds 162 of all 180. Sixteen more are listed without failing the check, and two are missed. They are among the points above. Somebody who looks for a 181st way will probably find one.
 
 The tests pass on Linux, Windows and macOS. The numbers above come from Linux, and the action has only been tried on an Ubuntu runner, where it compiled the program. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page has not been tried yet. That is enough for Windows projects too, because the files are read and never built.
 
