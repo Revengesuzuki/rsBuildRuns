@@ -430,6 +430,14 @@ private:
         else if (n == "exec_program") command(n, a, 0, a.size(), c.line);
         else if (n == "try_run") add(n, join(a, 0, a.size()), c.line);
         else if (n == "file" && a.size() > 1 && a[0].t == "DOWNLOAD") fileDownload(a);
+        else if (n == "file" && a.size() > 2 && (a[0].t == "WRITE" || a[0].t == "APPEND")) {
+            // a script written here to be run later
+            Arg code{"", a[2].line, true, true};
+            for (size_t i = 2; i < a.size(); ++i) code.t += unescape(a[i]);
+            const std::string l = lower(code.t);
+            for (auto* w : {"execute_process", "exec_program", "file(download"})
+                if (l.find(w) != std::string::npos) { inner("file(" + a[0].t + ")", code); break; }
+        }
         else if (n == "fetchcontent_declare" || n == "fetchcontent_populate") project(c, n == "fetchcontent_declare" ? "FetchContent_Declare" : "FetchContent_Populate");
         else if (n == "externalproject_add") project(c, "ExternalProject_Add");
         else if (n == "cpmaddpackage" || n == "cpmfindpackage" || n == "cpmdeclarepackage") project(c, "CPM package");
