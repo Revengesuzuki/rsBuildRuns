@@ -279,6 +279,119 @@ static void scriptsAndConditions() {
     check(r.conditions.size() == 1 && r.conditions[0].before == "false", "condition in MSBuild");
 }
 
+static std::string switched(const Report& r) {
+    std::string s;
+    for (auto& x : r.switched) s += x.change.name + ": " + x.change.before + " -> " + x.change.after + " | " + x.command.text + (x.also.empty() ? "" : " +" + std::to_string(x.also.size())) + "\n";
+    return s;
+}
+static std::string flips(const Files& before, const Files& after) {
+    const Report r = two(before, after);
+    check(r.findings.empty() && r.exitCode() == 0, "what decides about a command is not counted");
+    return switched(r);
+}
+
+static void switches() {
+    auto cm = [](const std::string& a, const std::string& b) { return flips({{"CMakeLists.txt", a}}, {{"CMakeLists.txt", b}}); };
+    const std::string run = "if(X)\n execute_process(COMMAND a)\n execute_process(COMMAND b)\nendif()\n";
+    same(cm("option(X \"\" OFF)\n" + run, "option(X \"\" ON)\n" + run), "X: OFF -> ON | a +1\n", "an option");
+    same(cm(run, "set(X TRUE)\n" + run), "X:  -> TRUE | a +1\n", "set for the first time");
+    same(cm(run, "option(X \"\" OFF)\n" + run), "", "a new option that is off");
+    same(cm("set(Y 0)\nset(X ${Y})\n" + run, "set(Y 1)\nset(X ${Y})\n" + run), "Y: 0 -> 1 | a +1\n", "through another variable");
+    same(cm("set(X a/b)\nset(V 1.2)\nif(NOT EXISTS ${X} OR V VERSION_LESS 2)\n execute_process(COMMAND a)\nendif()\n", "set(X a/c)\nset(V 1.3)\nif(NOT EXISTS ${X} OR V VERSION_LESS 2)\n execute_process(COMMAND a)\nendif()\n"), "", "paths and versions");
+    same(cm("set(M fast)\nif(NOT M STREQUAL \"full\")\nelse()\n execute_process(COMMAND a)\nendif()\n", "set(M full)\nif(NOT M STREQUAL \"full\")\nelse()\n execute_process(COMMAND a)\nendif()\n"), "M: fast -> full | a\n", "a word, and an else");
+    same(cm("add_custom_target(t COMMAND a)\n", "add_custom_target(t ALL COMMAND a)\n"), "target t:  -> ALL | a\n", "ALL");
+    same(cm("add_custom_target(t COMMAND a)\n", "add_custom_target(t COMMAND a)\nadd_dependencies(app t)\n"), "target t:  -> add_dependencies of app | a\n", "a target something needs now");
+    same(cm("add_custom_target(t COMMAND a)\nadd_dependencies(app t)\n", "add_custom_target(t COMMAND a)\nadd_dependencies(app t)\nadd_dependencies(lib t)\n"), "", "it was needed before");
+    same(cm("function(f)\n execute_process(COMMAND a)\nendfunction()\n", "function(f)\n execute_process(COMMAND a)\nendfunction()\nf()\n"), "function f:  -> a call | a\n", "first call of a function");
+
+    same(cm("option(X \"\" OFF)\nif(NOT X)\n return()\nendif()\nexecute_process(COMMAND a)\n", "option(X \"\" ON)\nif(NOT X)\n return()\nendif()\nexecute_process(COMMAND a)\n"), "X: OFF -> ON | a\n", "an option that leads to return()");
+    same(cm("function(f)\n return()\nendfunction()\nexecute_process(COMMAND a)\n", "function(f)\nendfunction()\nexecute_process(COMMAND a)\n"), "", "return() of a function says nothing about the rest");
+
+    Report twice = diff("CMakeLists.txt", run, "if(Z)\n execute_process(COMMAND a)\n execute_process(COMMAND a)\nendif()\n");
+    check(twice.conditions.size() == 1 && twice.switched.empty(), "the same command twice under another condition");
+    twice = diff("CMakeLists.txt", "if(A)\n execute_process(COMMAND a)\nendif()\nexecute_process(COMMAND b)\n", "if(B)\n return()\nendif()\nif(A)\n execute_process(COMMAND a)\nendif()\nexecute_process(COMMAND b)\n");
+    check(twice.conditions.size() == 1 && twice.conditions[0].also.size() == 1 && asText(twice).find("and the same for 1 more command in this file") != std::string::npos, "one return() is said once");
+
+    const std::string sub = "execute_process(COMMAND a)\n";
+    auto top = [&](const std::string& a, const std::string& b) { return flips({{"CMakeLists.txt", a}, {"docs/CMakeLists.txt", sub}, {"x/docs/CMakeLists.txt", "\n"}}, {{"CMakeLists.txt", b}, {"docs/CMakeLists.txt", sub}, {"x/docs/CMakeLists.txt", "\n"}}); };
+    const std::string docs = "if(DOCS)\n add_subdirectory(docs)\nendif()\n";
+    same(top("option(DOCS \"\" OFF)\n" + docs, "option(DOCS \"\" ON)\n" + docs), "DOCS: OFF -> ON | a\n", "the option for a whole folder");
+    same(top("project(x)\n", "project(x)\nadd_subdirectory(${CMAKE_SOURCE_DIR}/docs/)\n"), "file:  -> always | a\n", "a folder that was not used");
+    same(top(docs, "add_subdirectory(docs)\n"), "file: DOCS -> always | a\n", "without its condition");
+    same(flips({{"CMakeLists.txt", "project(x)\n"}, {"t.cmake", sub}}, {{"CMakeLists.txt", "project(x)\ninclude(t.cmake)\n"}, {"t.cmake", sub}}), "file:  -> always | a\n", "a file that was not included");
+    const std::string c = "if(X)\n execute_process(COMMAND a)\nendif()\n", p = "{\"configurePresets\": [{\"cacheVariables\": {\"X\": \"";
+    same(flips({{"CMakeLists.txt", c}, {"CMakePresets.json", p + "OFF\"}}]}"}}, {{"CMakeLists.txt", c}, {"CMakePresets.json", p + "ON\"}}]}"}}), "X: OFF -> ON | a\n", "an option in a preset");
+
+    auto vs = [](const std::string& a, const std::string& b) {
+        const std::string t = "<Target Name='T' Condition=\"'$(Sign)'=='true'\" BeforeTargets='Build'><Exec Command='a'/></Target><Target Name='U'><Exec Command='b'/></Target></Project>";
+        return flips({{"a.csproj", "<Project>" + a + t}}, {{"a.csproj", "<Project>" + b + t}});
+    };
+    same(vs("", "<PropertyGroup><SIGN>true</SIGN></PropertyGroup>"), "SIGN:  -> true | a\n", "a property");
+    same(vs("", "<PropertyGroup><BuildDependsOn>U;$(BuildDependsOn)</BuildDependsOn></PropertyGroup>"), "target U:  -> BuildDependsOn | b\n", "a target put into the build");
+    same(vs("", "<Target Name='V' DependsOnTargets='u'/>"), "target U:  -> DependsOnTargets of V | b\n", "a target another one needs");
+
+    const Report r = diff("CMakeLists.txt", "option(X \"\" OFF)\n" + run, "option(X \"\" ON)\n" + run);
+    check(asText(r).find("  CMakeLists.txt:1  X: OFF  ->  ON\n    for CMakeLists.txt:3  a\n    and 1 more command\n") != std::string::npos, "switch in the report");
+    check(asJson(r).find("{\"name\":\"X\",\"file\":\"CMakeLists.txt\",\"line\":1,\"before\":\"OFF\",\"after\":\"ON\",\"command\":\"a\",\"commands\":[{\"file\":\"CMakeLists.txt\",\"line\":3},{\"file\":\"CMakeLists.txt\",\"line\":4}]}") != std::string::npos, "switch in json");
+    check(asGithub(r, "T").find("::notice file=CMakeLists.txt,line=1,title=Decides whether a command runs::X: OFF  ->  ON") != std::string::npos, "switch as an annotation");
+}
+
+static void responseFiles() {
+    auto rsp = [](const std::string& a, const std::string& b, const std::string& path = "src/Directory.Build.rsp") { return found(diff(path, a, b)); };
+    same(rsp("-m", "# -logger:a.dll\n/nologo -p:Platform=x64\n-Logger:X,b.dll;v=1 \"-p:A=1;CscToolPath=c d\" @more.rsp\n"),
+        "3 MSBuild logger | X,b.dll;v=1\n3 tool setting CscToolPath | c d\n3 response file | @more.rsp\n", "options that load or swap something");
+    same(rsp("", "-logger:b.dll", "gcc.rsp"), "", "a response file of something else");
+    const std::string p = "<Project><Target Name='T'><Exec Command='$(Tool) a'/></Target></Project>";
+    const Report r = two({{"Directory.Build.rsp", "-p:Tool=a"}, {"x/a.csproj", p}}, {{"Directory.Build.rsp", "-p:Tool=b"}, {"x/a.csproj", p}});
+    check(r.findings.size() == 1 && r.findings[0].changes.size() == 1 && r.findings[0].changes[0].file == "Directory.Build.rsp", "a property from there in a command");
+}
+
+static void copiedProjects() {
+    Files a{{"CMakeLists.txt", "project(x)\n"}, {"libs/a/CMakeLists.txt", "project(a)\n"}}, b = a;
+    std::string all;
+    for (int i = 0; i < 9; ++i) all += "execute_process(COMMAND c" + std::to_string(i) + ")\n";
+    b["libs/b/x/CMakeLists.txt"] = all;
+    check(asText(two(a, b)).find("libs/b/x/CMakeLists.txt:1  execute_process, new\n    c0\n") != std::string::npos, "nine commands are shown one by one");
+    b["libs/b/y.cmake"] = "file(DOWNLOAD https://example.invalid/a a)\n";
+    b["libs/a/z.cmake"] = "execute_process(COMMAND other)\n";
+    const Report r = two(a, b);
+    const std::string t = asText(r), g = asGithub(r, "T"), j = asJson(r);
+    check(r.findings.size() == 11 && r.exitCode() == 1, "every one still counts");
+    check(t.find("libs/b/  10 new commands, 1 of them a download, in 2 build files. This folder had none before.\n  libs/b/x/CMakeLists.txt\n    line 1  execute_process  c0\n    line 2") != std::string::npos, "a new folder in one block");
+    check(t.find("libs/a/z.cmake:1  execute_process, new\n") != std::string::npos, "a folder that was there is not part of it");
+    check(t.find("11 new or changed commands, 1 of them a download, in 3 build files that changed. 10 of them came with libs/b/.") != std::string::npos, "summary names the folder");
+    check(g.find("::error file=libs/b/x/CMakeLists.txt,line=1,title=Many new commands in libs/b::") != std::string::npos && g.find("title=execute_process%2C new::", g.find("title=execute_process%2C new::") + 1) == std::string::npos, "one annotation for the folder");
+    check(j.find("\"newFolder\":\"libs/b\"") != std::string::npos, "folder in json");
+}
+
+static void sdks() {
+    auto gj = [](const std::string& a, const std::string& b) { return diff("src/global.json", a, b); };
+    const std::string one = "{ // c\n \"sdk\": {\"version\": \"8.0.1\"}, /* a\n b */\n \"msbuild-sdks\": {\"A.Sdk\": \"1.0\", \"Microsoft.Build.Traversal\": \"4.1\"} }";
+    Report r = gj("{}", one);
+    same(found(r), "4 SDK package | A.Sdk/1.0\n", "a version for an SDK package, between comments");
+    r = gj(one, "{\"sdk\": {\"version\": \"9.0.1\"}, \"msbuild-sdks\": {\"A.Sdk\": \"1.1\"}}");
+    check(r.findings.size() == 1 && r.findings[0].was == "A.Sdk/1.0" && r.findings[0].command.cls == Command::Class::download, "another version");
+    same(found(gj("{}", "{\"sdk\": {\"paths\": [\".dotnet\", \"$host$\"]}}")), "1 sdk.paths | .dotnet\n", "the SDK from a folder");
+    check(gj("{\"title\": \"a\"}", "{\"title\": oops}").buildFiles == 0, "translations with that name");
+    check(gj("{}", "{\"sdk\": oops").exitCode() == 2 && gj("{}", "{\"sdk\": {}} /* open").exitCode() == 2, "one that does not parse");
+    check(diff("my-global.json", "{}", one).findings.empty(), "another file name");
+    same(proj("<Project><Sdk Name='A' Version='2'/><Import Project='Sdk.props' Sdk='B' Version='3'/></Project>"), "1 SDK package | A/2\n1 SDK package | B/3\n", "versions written apart from the name");
+    r = diff("a.csproj", "<Project Sdk='A/1'/>", "<Project Sdk='A/2'/>");
+    check(r.findings.size() == 1 && r.findings[0].was == "A/1", "a new version of the same SDK package");
+}
+
+static void commandLines() {
+    auto with = [](const std::string& rest, const std::string& n) { return "set(N " + n + ")\n" + rest + "execute_process(COMMAND ${ALL})\n"; };
+    auto count = [&](const std::string& rest) { const Report r = diff("CMakeLists.txt", with(rest, "1"), with(rest, "2")); return std::to_string(r.findings.size()) + std::to_string(r.settings.size()); };
+    same(count("set(ALL ${TOOL} -j ${N})\n"), "01", "a number in a variable that holds the whole command line");
+    same(count("set(ALL tool-${N} -j 2)\n"), "10", "the program itself in there");
+    same(count("set(ALL ${TOOL} gen-${N}.py)\n"), "10", "a script in there");
+    same(count("find_program(ALL NAMES tool-${N})\n"), "10", "the name find_program looks for");
+    const Report r = diff("CMakeLists.txt", "", "string(CONCAT U \"https://example.invalid/\"\n \"a\")\nfile(DOWNLOAD ${U} x)\n");
+    check(asText(r).find("with U, line 1: https://example.invalid/a\n") != std::string::npos, "pieces of an address");
+    check(diff("cmake/setup.iss.cmake", "", "; Inno Setup\n").exitCode() == 0, "a template for an installer script");
+}
+
 static void folders() {
     auto run = [](const std::string& where) { return "execute_process(COMMAND python gen.py\n  WORKING_DIRECTORY " + where + ")\n"; };
     Report r = diff("CMakeLists.txt", run("tools"), run("other"));
@@ -425,6 +538,11 @@ int main() {
     acrossFiles();
     wrappers();
     scriptsAndConditions();
+    switches();
+    commandLines();
+    responseFiles();
+    copiedProjects();
+    sdks();
     msbuild();
     cmakeFiles();
     unreal();

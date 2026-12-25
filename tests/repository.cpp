@@ -82,6 +82,12 @@ int main(int argc, char** argv) {
     git("checkout main");
     put("late.cmake", "execute_process(COMMAND echo late)\n");
     commit("main2");
+    put("src/global.json", "{\"msbuild-sdks\": {\"A.Sdk\": \"1.0\"}}\n");
+    put("src/Directory.Build.rsp", "-logger:a.dll\n");
+    std::string many;
+    for (int i = 0; i < 10; ++i) many += "execute_process(COMMAND c" + std::to_string(i) + ")\n";
+    put("libs/b/CMakeLists.txt", many);
+    commit("main3");
 
     same(run("one two", root), 0, "no build file");
     check(says("touches no build file"), "says there was nothing to read");
@@ -95,6 +101,9 @@ int main(int argc, char** argv) {
     check(says("broken.props") && says("M.Build.cs is C#"), "names what was not checked");
     same(run("--report-only four five", root), 2, "report only does not hide that");
     same(run("two main2", root), 1, "two commits, compared as they are");
+    same(run("main2 main3", root), 1, "a copied project");
+    check(says("src/global.json:1  SDK package, new\n    A.Sdk/1.0\n") && says("src/Directory.Build.rsp:1  MSBuild logger, new\n"), "files that are found by their whole name");
+    check(says("libs/b/  10 new commands, in 1 build file. This folder had none before.\n") && says("12 new or changed commands, 1 of them a download, in 3 build files that changed. 10 of them came with libs/b/."), "its commands in one block");
     same(run("main2...two", root), 0, "from where they went apart");
     same(run("--format json two three", root), 1, "json");
     check(says("\"change\":\"variable\""), "json content");
