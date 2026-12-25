@@ -1,0 +1,59 @@
+# Copyright (C) 2026 Revengesuzuki
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms: see NOTICE
+
+name: rsBuildRuns
+description: Lists the commands and downloads a pull request adds to MSBuild, CMake and Unreal build files.
+author: Revengesuzuki
+branding:
+  icon: terminal
+  color: orange
+
+inputs:
+  base:
+    description: The commit to compare with. On a pull request it can stay empty
+    default: ""
+  head:
+    description: The commit to look at. On a pull request it can stay empty
+    default: ""
+  report-only:
+    description: Set to true to list new commands without failing the step
+    default: "false"
+  working-directory:
+    description: The folder of the repository
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Build rsBuildRuns
+      shell: bash
+      run: |
+        cmake -S "$GITHUB_ACTION_PATH" -B "$RUNNER_TEMP/rsbuildruns" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+        cmake --build "$RUNNER_TEMP/rsbuildruns" --config Release -j2
+    - name: List new build commands
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        RSB_BASE: ${{ inputs.base }}
+        RSB_HEAD: ${{ inputs.head }}
+        RSB_REPORT_ONLY: ${{ inputs.report-only }}
+      run: |
+        base=$RSB_BASE head=$RSB_HEAD
+        if [ -z "$base$head" ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          # actions/checkout leaves the merge of the pull request here. Its first parent is the target branch.
+          if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ] || ! git rev-parse --verify --quiet HEAD^2 > /dev/null; then
+            echo "::error::The merge commit of the pull request is not checked out with its parents. Use actions/checkout with fetch-depth: 2 and no ref, or set base and head."
+            exit 2
+          fi
+          base=HEAD^1 head=HEAD
+        fi
+        if [ -z "$base" ] || [ -z "$head" ]; then
+          echo "::error::Set base and head. They can only be left out on the pull_request event."
+          exit 2
+        fi
+        options=(--format github)
+        if [ "$RSB_REPORT_ONLY" = true ]; then options+=(--report-only); fi
+        tool="$RUNNER_TEMP/rsbuildruns/rsbuildruns"
+        if [ ! -x "$tool" ]; then tool="$RUNNER_TEMP/rsbuildruns/Release/rsbuildruns"; fi
+        "$tool" "${options[@]}" "$base" "$head"
