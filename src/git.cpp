@@ -223,17 +223,35 @@ std::vector<ChangedFile> Git::changed(const std::string& from, const std::string
     return out;
 }
 
+std::vector<Git::Entry> Git::list(const std::string& tree) {
+    int code = 0;
+    const std::string o = run({"ls-tree", "-r", "-z", "--full-tree", tree}, code);
+    if (code) throw GitError("git could not list the files of " + tree);
+    std::vector<Entry> out;
+    for (size_t i = 0; i < o.size();) {
+        const size_t e = o.find('\0', i), tab = o.find('\t', i);
+        if (e == std::string::npos || tab == std::string::npos || tab > e) throw GitError("cannot read git's list of files");
+        const std::string head = o.substr(i, tab - i);
+        const size_t a = head.find(' '), b = head.rfind(' ');
+        out.push_back({head.substr(0, a), head.substr(b + 1), o.substr(tab + 1, e - tab - 1)});
+        i = e + 1;
+    }
+    return out;
+}
+
 std::string Git::blob(const std::string& id) {
     if (!cat) cat = std::make_unique<Child>(command({"cat-file", "--batch"}));
     const GitError gone("git object " + id + " is not in this clone. A partial clone has to fetch it first");
-    if (!cat->write(id + "\n")) throw gone;
+    // git gives up when an object is missing, so the next request needs a new one
+    auto lost = [&] { cat.reset(); throw gone; };
+    if (!cat->write(id + "\n")) lost();
     std::string head;
     char c = 0;
     while (cat->read(&c, 1) == 1 && c != '\n') head += c;
     char type[16];
     unsigned long long size = 0;
     char got[65];
-    if (c != '\n' || std::sscanf(head.c_str(), "%64s %15s %llu", got, type, &size) != 3) throw gone;
+    if (c != '\n' || std::sscanf(head.c_str(), "%64s %15s %llu", got, type, &size) != 3) lost();
     std::string s(static_cast<size_t>(size), '\0');
     size_t done = 0;
     while (done < s.size()) {

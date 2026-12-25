@@ -6,6 +6,7 @@
 #include <cctype>
 #include <optional>
 #include <set>
+#include <utility>
 
 #include "command.hpp"
 #include "text.hpp"
@@ -16,7 +17,7 @@ struct Arg {
     int line = 0;
     bool quoted = false, bracket = false;
 };
-struct Call {
+struct Statement {
     std::string name;
     std::vector<Arg> a;
     int line = 0;
@@ -29,7 +30,7 @@ struct Lexer {
     int line = 1;
     size_t i = 0;
     std::string error = {};
-    std::vector<Call> calls = {};
+    std::vector<Statement> calls = {};
 
     bool fail(const char* e) { error = e; return false; }
     bool at(size_t p, char c) const { return p < s.size() && s[p] == c; }
@@ -56,7 +57,7 @@ struct Lexer {
         while (i < s.size() && s[i] != '\n') ++i;
         return true;
     }
-    bool arg(Call& c) {
+    bool arg(Statement& c) {
         Arg a;
         a.line = line;
         if (s[i] == '"') {
@@ -107,7 +108,7 @@ struct Lexer {
             if (c == '#') { if (!comment()) return false; continue; }
             if (c == '@' && isTemplate) { while (i < s.size() && s[i] != '\n') ++i; continue; }
             if (!std::isalpha(static_cast<unsigned char>(c)) && c != '_') return fail("something that is not a CMake command");
-            Call k;
+            Statement k;
             k.line = line;
             while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '_')) k.name += s[i++];
             while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) line += s[i++] == '\n';
@@ -180,15 +181,18 @@ bool projectWord(const std::string& t) { return projectWords.count(t) || startsW
 
 class Script {
 public:
-    Script(const std::string& path, Extracted& out) : path(path), out(out) {}
+    explicit Script(Extracted& out) : out(out) {}
 
-    void read(const std::vector<Call>& calls) {
-        for (auto& c : calls) define(c);
-        for (auto& c : calls) look(c);
+    void read(const std::vector<Statement>& all) {
+        for (auto& c : all) {
+            define(c);
+            if (!block(c)) look(c);
+        }
     }
 
 private:
-    void define(const Call& c) {
+    using Scope = Value::Scope;
+    void define(const Statement& c) {
         auto& a = c.a;
         auto until = [&](size_t from, std::initializer_list<const char*> stops) {
             size_t e = from;
@@ -196,64 +200,39 @@ private:
             return join(a, from, e);
         };
         if (a.empty()) return;
+        // set() in a function stays there, in a macro it does not
+        const Scope here = function >= 0 && !out.functions[static_cast<size_t>(function)].macro ? Scope::local : Scope::file;
+        auto has = [&](const char* w) { return std::any_of(a.begin(), a.end(), [&](const Arg& x) { return x.t == w; }); };
         // the help text of a cache entry is not part of its value
-        if (c.name == "set" && a.size() > 1 && !startsWith(a[0].t, "ENV{")) vars.add(a[0].t, until(1, {"CACHE", "PARENT_SCOPE"}), a[0].line);
-        else if (c.name == "option") vars.add(a[0].t, a.size() > 2 ? a[2].t : "OFF", c.line);
-        else if (c.name == "find_program") vars.add(a[0].t, "find_program " + until(1, {"DOC"}), c.line);
+        if (c.name == "set" && a.size() > 1 && !startsWith(a[0].t, "ENV{")) out.vars.add(a[0].t, until(1, {"CACHE", "PARENT_SCOPE"}), a[0].line, has("CACHE") ? Scope::cache : has("PARENT_SCOPE") ? Scope::file : here);
+        else if (c.name == "option") out.vars.add(a[0].t, a.size() > 2 ? a[2].t : "OFF", c.line, Scope::cache);
+        else if (c.name == "find_program") out.vars.add(a[0].t, "find_program " + until(1, {"DOC"}), c.line, Scope::cache);
         else if ((c.name == "list" || c.name == "string") && a.size() > 2 && (a[0].t == "APPEND" || a[0].t == "PREPEND" || a[0].t == "CONCAT"))
-            vars.add(a[1].t, join(a, 2, a.size()), c.line);
-        else if ((c.name == "list" && a[0].t == "INSERT" && a.size() > 3)) vars.add(a[1].t, join(a, 3, a.size()), c.line);
-        else if (c.name == "string" && a[0].t == "JOIN" && a.size() > 3) vars.add(a[2].t, join(a, 3, a.size()), c.line);
-        else if (c.name == "foreach" && a.size() > 1) {
+            out.vars.add(a[1].t, join(a, 2, a.size()), c.line, here);
+        else if ((c.name == "list" && a[0].t == "INSERT" && a.size() > 3)) out.vars.add(a[1].t, join(a, 3, a.size()), c.line, here);
+        else if (c.name == "string" && a[0].t == "JOIN" && a.size() > 3) out.vars.add(a[2].t, join(a, 3, a.size()), c.line, here);
+        else if (c.name == "project") {
+            for (size_t i = 1; i + 1 < a.size(); ++i)
+                if (a[i].t == "VERSION") for (auto& n : {std::string("PROJECT_VERSION"), a[0].t + "_VERSION"}) out.vars.add(n, a[i + 1].t, a[i].line);
+        } else if (c.name == "foreach" && a.size() > 1) {
             bool lists = false;
             for (size_t i = 1; i < a.size(); ++i) {
                 if (a[i].t == "IN" || a[i].t == "RANGE") continue;
                 if (a[i].t == "LISTS" || a[i].t == "ITEMS") { lists = a[i].t == "LISTS"; continue; }
-                vars.add(a[0].t, lists ? "${" + a[i].t + "}" : shown(a[i]), a[i].line);
+                out.vars.add(a[0].t, lists ? "${" + a[i].t + "}" : shown(a[i]), a[i].line, Scope::local);
             }
         }
-    }
-
-    static bool builtIn(const std::string& n) {
-        static const Words ok{"PERL", "PYTHON", "BASH", "WGET", "CMAKE_COMMAND"};
-        return ok.count(n) || startsWith(n, "CMAKE_") || startsWith(n, "PROJECT_") || endsWith(n, "_EXECUTABLE") || endsWith(n, "_SOURCE_DIR") || endsWith(n, "_BINARY_DIR");
-    }
-    bool unresolved(const std::string& t, std::set<std::string>& seen, std::string& which) const {
-        if (vars.nested(t)) { which = t; return true; }
-        for (auto& n : vars.names(t)) {
-            if (!seen.insert(n).second) continue;
-            auto* v = vars.find(n);
-            if (!v) {
-                if (builtIn(n)) continue;
-                which = "${" + n + "}";
-                return true;
-            }
-            for (auto& x : *v)
-                if (unresolved(x.text, seen, which)) return true;
-        }
-        return false;
-    }
-    std::string unresolved(const std::string& t) const {
-        std::set<std::string> seen;
-        std::string which;
-        return unresolved(t, seen, which) ? which : "";
-    }
-    // Is it clear which server this address points at?
-    std::string unknownHost(const std::string& url) const {
-        size_t e = url.find("://");
-        e = url.find('/', e == std::string::npos ? 0 : e + 3);
-        return unresolved(url.substr(0, e));
     }
 
     Command* add(const std::string& kind, const std::string& raw, int line, Command::Class cls = Command::Class::run) {
         Command c;
         c.text = tidy(raw);
         if (c.text.empty()) return nullptr;
-        c.file = path;
         c.kind = prefix + kind;
         c.line = line + shift;
         c.cls = cls;
-        c.values = vars.behind(c.text);
+        c.condition = condition();
+        c.function = function;
         out.commands.push_back(std::move(c));
         return &out.commands.back();
     }
@@ -263,23 +242,15 @@ private:
         c->notes.push_back(why);
     }
 
-    static bool shellWord(const std::string& t) {
-        return t.find_first_of("&|`;\n~") != std::string::npos || t.find("$ENV{") != std::string::npos || t.find("$(") != std::string::npos ||
-            startsWith(t, "/") || (t.size() > 2 && t[1] == ':' && (t[2] == '/' || t[2] == '\\'));
-    }
     // cmake -E copy and its relatives, with nothing in them that could start something else
-    bool fileWork(const std::vector<Arg>& a, size_t from, size_t to) const {
+    static bool fileWork(const std::vector<Arg>& a, size_t from, size_t to) {
         static const Words ops{"copy", "copy_if_different", "copy_if_newer", "copy_directory", "copy_directory_if_different", "copy_directory_if_newer",
             "make_directory", "echo", "echo_append", "touch", "touch_nocreate", "rm", "remove", "remove_directory", "rename", "create_symlink",
             "create_hardlink", "compare_files", "cat", "true", "false", "tar", "md5sum", "sha256sum"};
         if (to < from + 3 || (a[from].t != "${CMAKE_COMMAND}" && a[from].t != "cmake") || a[from + 1].t != "-E" || !ops.count(a[from + 2].t)) return false;
-        if (vars.find("CMAKE_COMMAND")) return false;
-        for (size_t i = from + 3; i < to; ++i) {
+        // the values of the variables are checked later, when all files are known
+        for (size_t i = from + 3; i < to; ++i)
             if (shellWord(a[i].t)) return false;
-            for (auto& [n, vs] : vars.behind(a[i].t))
-                for (auto& v : vs)
-                    if (shellWord(v.text)) return false;
-        }
         return true;
     }
     void command(const std::string& kind, const std::vector<Arg>& a, size_t from, size_t to, int line) {
@@ -288,13 +259,18 @@ private:
         Command* c = add(kind, join(a, from, to), line, fileWork(a, from, to) ? Command::Class::files : Command::Class::run);
         if (!c) return;
         const std::string& prog = a[from].t;
-        const std::string which = unresolved(prog);
-        if (!which.empty()) unknown(c, "the program comes from " + which + ", which this file does not set");
-        else if (prog.find("$<") != std::string::npos && !startsWith(prog, "$<TARGET_FILE")) unknown(c, "the program is worked out while the build files are generated");
+        c->need = Command::Need::program;
+        c->decides = prog;
+        // for "python x" the script counts as much as python
+        for (size_t i = from + 1; i < to && interpreter(prog); ++i)
+            if (!startsWith(a[i].t, "-")) { c->decides += "\n" + a[i].t; break; }
+        for (size_t i = from + 1; i + 1 < to; ++i)
+            if (a[i].t == "-P" && (prog == "${CMAKE_COMMAND}" || prog == "cmake")) c->decides += "\n" + a[i + 1].t;
+        if (prog.find("$<") != std::string::npos && !startsWith(prog, "$<TARGET_FILE")) unknown(c, "the program is worked out while the build files are generated");
     }
 
     // execute_process, add_custom_command, add_custom_target, ExternalProject_Add_Step
-    void commands(const Call& c, const Words& words, size_t implicit) {
+    void commands(const Statement& c, const Words& words, size_t implicit) {
         auto& a = c.a;
         bool any = false;
         auto next = [&](size_t i) { while (i < a.size() && !words.count(a[i].t)) ++i; return i; };
@@ -311,7 +287,7 @@ private:
         if (any) return;
         // no COMMAND in sight, but a variable stands where one could be
         static const Words loose{"PRE_BUILD", "PRE_LINK", "POST_BUILD", "VERBATIM", "APPEND", "USES_TERMINAL", "COMMAND_EXPAND_LISTS", "ALL"};
-        for (size_t i = 0; i < a.size(); ++i)
+        for (size_t i = implicit ? 1 : 0; i < a.size(); ++i)  // the name of a target is not a command
             if (wholeVar(a[i]) && (c.name == "execute_process" || i == 0 || loose.count(a[i - 1].t))) {
                 unknown(add(c.name, join(a, 0, a.size()), c.line), "the command itself is in a variable");
                 return;
@@ -320,8 +296,11 @@ private:
 
     void sourceNotes(Command* c, const std::string& url) {
         if (!c) return;
-        const std::string which = unknownHost(url);
-        if (!which.empty()) unknown(c, "the address comes from " + which + ", which this file does not set");
+        // up to the end of the host name, the rest does not change whom it comes from
+        size_t e = url.find("://");
+        e = url.find('/', e == std::string::npos ? 0 : e + 3);
+        c->need = Command::Need::address;
+        c->decides = url.substr(0, e);
         if (startsWith(url, "http://")) c->notes.push_back("plain http");
     }
 
@@ -340,7 +319,7 @@ private:
     }
 
     // FetchContent_Declare, ExternalProject_Add, CPMAddPackage
-    void project(const Call& c, const std::string& kind) {
+    void project(const Statement& c, const std::string& kind) {
         auto& a = c.a;
         std::string text, url, tag;
         int line = c.line;
@@ -374,9 +353,7 @@ private:
         if (url.empty()) {
             if (!loose || local) return;
             Command* d = add(kind, join(a, 0, a.size()), c.line, Command::Class::download);
-            bool here = false;
-            if (d) for (auto& [n, vs] : d->values) for (auto& v : vs) here = here || v.text.find("://") != std::string::npos;
-            if (!here) unknown(d, "where it comes from is in a variable that this file does not set");
+            if (d) { d->need = Command::Need::source; d->decides = d->text; }
             return;
         }
         Command* d = add(kind, text, line, Command::Class::download);
@@ -400,7 +377,8 @@ private:
         const int was = shift;
         prefix += kind + " ";
         shift += code.line - 1;
-        for (auto& c : lex.calls) look(c);
+        for (auto& c : lex.calls)
+            if (c.name != "function" && c.name != "macro" && c.name != "if") look(c);
         prefix = before;
         shift = was;
         --depth;
@@ -420,7 +398,7 @@ private:
         add("tool setting " + name, v, a[from].line);
     }
 
-    void look(const Call& c) {
+    void look(const Statement& c) {
         auto& a = c.a;
         const std::string& n = c.name;
         if (n == "execute_process") commands(c, executeWords, 0);
@@ -457,10 +435,11 @@ private:
             } else if (a[i + 1].t.find('$') != std::string::npos) {
                 unknown(add("cmake_language(CALL)", join(a, i + 1, a.size()), c.line), "which command it calls is worked out while CMake runs");
             } else {
-                Call k{lower(a[i + 1].t), {a.begin() + static_cast<long>(i) + 2, a.end()}, c.line};
+                Statement k{lower(a[i + 1].t), {a.begin() + static_cast<long>(i) + 2, a.end()}, c.line};
                 look(k);
             }
         } else if (n == "include" && !a.empty()) {
+            out.links.push_back({a[0].t});
             const std::string l = lower(a[0].t);
             const size_t slash = l.find_last_of('/'), dot = l.rfind('.');
             if (dot != std::string::npos && (slash == std::string::npos || dot > slash) && !endsWith(l, "}") && fileType(l) != FileType::cmake)
@@ -477,12 +456,56 @@ private:
                 }
                 if (!pairs) break;
             }
+        } else if (n == "cmake_parse_arguments" && function >= 0 && !a.empty()) {
+            // the older form starts with the prefix, the newer one with PARSE_ARGV <n>
+            out.functions[static_cast<size_t>(function)].prefixes.push_back(a[0].t == "PARSE_ARGV" && a.size() > 2 ? a[2].t : a[0].t);
+        } else if (!common.count(n)) {
+            ::Call call{n, {}, c.line + shift, function, condition()};
+            for (auto& x : a) call.args.push_back(shown(x));
+            out.calls.push_back(std::move(call));
         }
     }
 
-    const std::string& path;
+    // if, else, function and their ends. True when there is nothing more to see in it.
+    bool block(const Statement& c) {
+        const std::string& n = c.name;
+        if (n == "if") ifs.push_back({join(c.a, 0, c.a.size()), ""});
+        else if (n == "elseif" && !ifs.empty()) ifs.back().second = "elseif " + join(c.a, 0, c.a.size());
+        else if (n == "else" && !ifs.empty()) ifs.back().second = "else";
+        else if (n == "endif" && !ifs.empty()) ifs.pop_back();
+        else if ((n == "function" || n == "macro") && !c.a.empty()) {
+            Function f{lower(c.a[0].t), {}, {}, c.line, n == "macro"};
+            for (size_t i = 1; i < c.a.size(); ++i) f.params.push_back(c.a[i].t);
+            function = static_cast<int>(out.functions.size());
+            out.functions.push_back(std::move(f));
+        } else if (n == "endfunction" || n == "endmacro") function = -1;
+        else return false;
+        return true;
+    }
+    std::string condition() const {
+        std::string s;
+        for (auto& [first, now] : ifs) s += (s.empty() ? "" : " and ") + (now.empty() ? first : now == "else" ? "not (" + first + ")" : now.substr(7));
+        return s;
+    }
+    static bool interpreter(const std::string& prog) {
+        std::string p = lower(prog.substr(prog.find_last_of('/') + 1));
+        for (auto* w : {"python", "bash", "perl", "ruby", "node", "powershell", "pwsh"})
+            if (p.find(w) != std::string::npos) return true;
+        return p == "sh" || p == "cmd" || p == "zsh" || p == "dash";
+    }
+
+    // Commands that cannot be a function of the project, so calls of them need not be kept
+    static inline const Words common{"set", "unset", "message", "list", "string", "math", "file", "endforeach", "foreach", "while", "endwhile", "return", "break",
+        "continue", "project", "option", "cmake_minimum_required", "cmake_policy", "add_library", "add_executable", "add_subdirectory", "add_dependencies",
+        "add_test", "enable_testing", "target_link_libraries", "target_include_directories", "target_compile_definitions", "target_compile_options",
+        "target_compile_features", "target_sources", "target_link_options", "set_target_properties", "set_property", "get_property",
+        "get_target_property", "get_filename_component", "find_package", "find_library", "find_path", "find_file", "find_program", "include_directories",
+        "link_directories", "add_definitions", "add_compile_options", "add_compile_definitions", "configure_file", "install", "source_group", "export",
+        "include", "include_guard", "mark_as_advanced", "fetchcontent_makeavailable", "fetchcontent_getproperties"};
+
     Extracted& out;
-    Vars vars{Vars::Style::cmake};
+    std::vector<std::pair<std::string, std::string>> ifs;
+    int function = -1;
     std::string prefix;
     int shift = 0, depth = 0;
 };
@@ -502,6 +525,6 @@ Extracted extractCmake(const std::string& path, const std::string& text) {
         out.errorLine = lex.line;
         return out;
     }
-    Script(path, out).read(lex.calls);
+    Script(out).read(lex.calls);
     return out;
 }

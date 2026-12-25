@@ -30,6 +30,10 @@ public:
     // Without patterns: every changed file, renames as one deleted and one added file.
     // With patterns: only matching files, and git reads those to pair up renames.
     std::vector<ChangedFile> changed(const std::string& oldTree, const std::string& newTree, const std::vector<std::string>& patterns = {});
+    struct Entry {
+        std::string mode, id, path;
+    };
+    std::vector<Entry> list(const std::string& tree);
     std::string blob(const std::string& id);
 
 private:

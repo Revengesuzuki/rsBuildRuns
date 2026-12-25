@@ -22,11 +22,8 @@ std::string oneLine(const std::string& s, size_t max) {
 }
 std::string place(const std::string& file, int line) { return printable(file) + (line ? ":" + std::to_string(line) : ""); }
 std::string count(size_t n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
-std::string lines(const std::vector<int>& v) {
-    std::string s;
-    for (size_t i = 0; i < v.size() && i < 8; ++i) s += (i ? ", " : "") + std::to_string(v[i]);
-    if (v.size() > 8) s += " and " + std::to_string(v.size() - 8) + " more";
-    return s;
+std::string at(const std::string& file, int line, const std::string& here) {
+    return file.empty() || file == here ? "line " + std::to_string(line) : place(file, line);
 }
 const char* change(const Finding& f) { return f.sameText ? "a variable in it changed" : f.was.empty() ? "new" : "changed"; }
 
@@ -39,9 +36,9 @@ void one(std::string& o, const Finding& f) {
     if (!f.was.empty()) o += "  before: " + oneLine(f.was, 500) + "\n";
     for (auto& v : f.changes) {
         o += "  " + printable(v.name);
-        if (v.line) o += ", line " + std::to_string(v.line);
+        if (v.line) o += ", " + at(v.file, v.line, c.file);
         if (v.before.empty()) o += ", is now " + oneLine(v.after, 300);
-        else if (v.after.empty()) o += ", was " + oneLine(v.before, 300) + ", no longer set in this file";
+        else if (v.after.empty()) o += ", was " + oneLine(v.before, 300) + ", now nothing here sets it";
         else o += ": " + oneLine(v.before, 300) + "  ->  " + oneLine(v.after, 300);
         o += "\n";
     }
@@ -49,11 +46,13 @@ void one(std::string& o, const Finding& f) {
         int shown = 0;
         for (auto& [n, vs] : c.values) for (auto& v : vs) {
             if (v.text.empty() || ++shown > 6) continue;
-            o += "  with " + printable(v.name) + ", line " + std::to_string(v.line) + ": " + oneLine(v.text, 200) + "\n";
+            o += "  with " + printable(v.name) + ", " + at(v.file, v.line, c.file) + ": " + oneLine(v.text, 200) + "\n";
         }
         if (shown > 6) o += "  and " + std::to_string(shown - 6) + " more values\n";
     }
-    if (!f.alsoLines.empty()) o += "  the same variable is used on " + std::string(f.alsoLines.size() == 1 ? "line " : "lines ") + lines(f.alsoLines) + "\n";
+    for (size_t i = 0; i < f.also.size() && i < 4; ++i) o += std::string(i ? "" : "  also changes the command at ") + (i ? ", " : "") + at(f.also[i].file, f.also[i].line, c.file);
+    if (f.also.size() > 4) o += " and " + std::to_string(f.also.size() - 4) + " more";
+    if (!f.also.empty()) o += "\n";
     for (auto& n : c.notes) o += "  " + std::string(c.unknown && &n == &c.notes.front() ? "cannot tell: " : "note: ") + printable(n) + "\n";
 }
 
@@ -111,6 +110,25 @@ std::string asText(const Report& r) {
         for (auto& u : r.unread) o += "  " + place(u.file, u.line) + "  " + printable(u.why) + "\n";
         o += "\n";
     }
+    if (!r.scripts.empty()) {
+        o += "Changed files that a build command names, the command is the same as before:\n";
+        for (auto& s : r.scripts) o += "  " + printable(s.file) + "  in " + place(s.command.file, s.command.line) + "  " + oneLine(s.command.text, 120) + "\n";
+        o += "\n";
+    }
+    if (!r.conditions.empty()) {
+        o += "The same command under another condition, not counted:\n";
+        for (auto& x : r.conditions)
+            o += "  " + place(x.command.file, x.command.line) + "  " + oneLine(x.command.text, 120) + "\n    when " + oneLine(x.after, 200) + "\n    before " + oneLine(x.before, 200) + "\n";
+        o += "\n";
+    }
+    if (!r.settings.empty()) {
+        o += "Only a number or an on/off value in the arguments changed, not counted:\n";
+        for (auto& f : r.settings) {
+            o += "  " + place(f.command.file, f.command.line) + "  " + oneLine(f.command.text, 120) + "\n";
+            for (auto& v : f.changes) o += "    " + printable(v.name) + ": " + oneLine(v.before, 80) + "  ->  " + oneLine(v.after, 80) + "\n";
+        }
+        o += "\n";
+    }
     if (!r.fileWork.empty()) {
         o += "Plain file work by cmake -E, not counted:\n";
         for (auto& f : r.fileWork) o += "  " + place(f.command.file, f.command.line) + "  " + oneLine(f.command.text, 160) + "\n";
@@ -143,10 +161,10 @@ std::string asJson(const Report& r) {
         o += ",\"variables\":[";
         for (size_t i = 0; i < f.changes.size(); ++i) {
             auto& v = f.changes[i];
-            o += std::string(i ? "," : "") + "{\"name\":" + quote(v.name) + ",\"line\":" + std::to_string(v.line) + ",\"before\":" + quote(v.before) + ",\"after\":" + quote(v.after) + "}";
+            o += std::string(i ? "," : "") + "{\"name\":" + quote(v.name) + ",\"file\":" + quote(v.file) + ",\"line\":" + std::to_string(v.line) + ",\"before\":" + quote(v.before) + ",\"after\":" + quote(v.after) + "}";
         }
-        o += "],\"alsoLines\":[";
-        for (size_t i = 0; i < f.alsoLines.size(); ++i) o += (i ? "," : "") + std::to_string(f.alsoLines[i]);
+        o += "],\"also\":[";
+        for (size_t i = 0; i < f.also.size(); ++i) o += std::string(i ? "," : "") + "{\"file\":" + quote(f.also[i].file) + ",\"line\":" + std::to_string(f.also[i].line) + "}";
         o += "],\"notes\":[";
         for (size_t i = 0; i < c.notes.size(); ++i) o += (i ? "," : "") + quote(c.notes[i]);
         return o + "]}";
@@ -158,6 +176,13 @@ std::string asJson(const Report& r) {
     };
     std::string o = "{\"buildFiles\":" + std::to_string(r.buildFiles);
     o += ",\n \"findings\":" + list(r.findings, finding);
+    o += ",\n \"scripts\":" + list(r.scripts, [](const Script& s) {
+        return "{\"script\":" + quote(s.file) + ",\"file\":" + quote(s.command.file) + ",\"line\":" + std::to_string(s.command.line) + ",\"command\":" + quote(s.command.text) + "}";
+    });
+    o += ",\n \"conditions\":" + list(r.conditions, [](const Conditional& c) {
+        return "{\"file\":" + quote(c.command.file) + ",\"line\":" + std::to_string(c.command.line) + ",\"command\":" + quote(c.command.text) + ",\"before\":" + quote(c.before) + ",\"after\":" + quote(c.after) + "}";
+    });
+    o += ",\n \"settings\":" + list(r.settings, finding);
     o += ",\n \"fileWork\":" + list(r.fileWork, finding);
     o += ",\n \"moved\":" + list(r.moved, [](const Moved& m) {
         return "{\"file\":" + quote(m.command.file) + ",\"line\":" + std::to_string(m.command.line) + ",\"from\":" + quote(m.fromFile) + ",\"command\":" + quote(m.command.text) + "}";
@@ -175,14 +200,17 @@ std::string asGithub(const Report& r, const std::string& token, bool reportOnly)
     for (auto& f : r.findings) {
         const Command& c = f.command;
         int line = c.line;
+        std::string file = c.file;
         // the command's own line is not in the diff then, the variable's is
-        if (f.sameText) for (auto& v : f.changes) if (v.line) { line = v.line; break; }
+        if (f.sameText) for (auto& v : f.changes) if (v.line) { line = v.line; file = v.file; break; }
         std::string msg;
         one(msg, f);
-        msg = msg.substr(msg.find('\n') + 1);
-        o += std::string(reportOnly ? "::warning" : "::error") + " file=" + escapeProperty(printable(c.file)) + ",line=" + std::to_string(line) + ",title=" +
+        if (file == c.file) msg = msg.substr(msg.find('\n') + 1);
+        o += std::string(reportOnly ? "::warning" : "::error") + " file=" + escapeProperty(printable(file)) + ",line=" + std::to_string(line) + ",title=" +
             escapeProperty(printable(c.kind) + ", " + change(f)) + "::" + escapeData(clip(msg, 1500)) + "\n";
     }
+    for (auto& s : r.scripts)
+        o += "::notice file=" + escapeProperty(printable(s.file)) + ",line=1,title=Part of the build::" + escapeData("Named by the command at " + place(s.command.file, s.command.line) + "\n" + oneLine(s.command.text, 300)) + "\n";
     for (auto& u : r.unread)
         o += "::error file=" + escapeProperty(printable(u.file)) + (u.line ? ",line=" + std::to_string(u.line) : "") + ",title=Not checked::" + escapeData(printable(u.why)) + "\n";
     return o;

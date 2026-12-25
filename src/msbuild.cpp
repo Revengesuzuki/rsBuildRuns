@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
-#include <functional>
-#include <set>
+#include <algorithm>
 
 #include "command.hpp"
 #include "text.hpp"
@@ -13,34 +12,6 @@ namespace {
 bool anyOf(const XmlNode& n, std::initializer_list<const char*> names) {
     for (auto* x : names)
         if (n.is(x)) return true;
-    return false;
-}
-
-// Set by MSBuild or Visual Studio rather than by the project
-bool builtIn(const std::string& name) {
-    static const std::set<std::string> ok{
-        "projectdir", "projectpath", "projectname", "projectfilename", "projectext", "solutiondir", "solutionpath", "solutionname",
-        "outdir", "outputpath", "intdir", "intermediateoutputpath", "baseintermediateoutputpath", "targetdir", "targetpath", "targetname",
-        "targetext", "targetfilename", "configuration", "configurationname", "platform", "platformname", "platformtarget", "targetframework",
-        "devenvdir", "vsinstalldir", "vcinstalldir", "vctoolsinstalldir", "vctoolsversion", "vctargetspath", "vcidinstalldir",
-        "windowssdkdir", "windowssdkverbinpath", "windowssdkbinpath", "windowssdk_executablepath_x64", "windowssdk_executablepath_x86",
-        "windowstargetplatformversion", "frameworkdir", "frameworkversion", "comspec", "systemroot", "windir", "os", "dotnet_host_path", "dotnethostpath"};
-    return ok.count(name) || startsWith(name, "msbuild");
-}
-
-bool unresolved(const Vars& vars, const std::string& text, std::set<std::string>& seen, std::string& which) {
-    for (auto& n : vars.names(text)) {
-        const std::string k = lower(n);
-        if (!seen.insert(k).second) continue;
-        auto* v = vars.find(k);
-        if (!v) {
-            if (builtIn(k)) continue;
-            which = "$(" + n + ")";
-            return true;
-        }
-        for (auto& x : *v)
-            if (unresolved(vars, x.text, seen, which)) return true;
-    }
     return false;
 }
 
@@ -62,18 +33,18 @@ std::string programs(const std::string& cmd) {
 
 class Project {
 public:
-    Project(const std::string& path, Extracted& o) : path(path), out(o) {}
+    explicit Project(Extracted& o) : out(o) {}
 
     void read(const XmlNode& root) {
         properties(root);
-        walk(root, nullptr, false);
+        walk(root, nullptr, false, "");
     }
 
 private:
     void properties(const XmlNode& n) {
         if (n.is("PropertyGroup"))
             for (auto& k : n.kids)
-                if (k.kids.empty()) vars.add(k.name, k.text, k.textLine ? k.textLine : k.line);
+                if (k.kids.empty()) out.vars.add(k.name, k.text, k.textLine ? k.textLine : k.line);
         for (auto& k : n.kids) properties(k);
     }
 
@@ -81,11 +52,10 @@ private:
         Command c;
         c.text = tidy(raw);
         if (c.text.empty()) return nullptr;
-        c.file = path;
         c.kind = kind;
         c.line = line;
         c.cls = cls;
-        c.values = vars.behind(c.text);
+        c.condition = condition;
         if (const size_t pad = longestPadding(raw); pad >= 40)
             c.notes.push_back(std::to_string(pad) + " blanks in a row push part of it out of view");
         out.commands.push_back(std::move(c));
@@ -95,12 +65,9 @@ private:
         Command* c = add(kind, raw, line);
         if (!c) return;
         const std::string p = programs(c->text);
-        std::set<std::string> seen;
-        std::string which;
-        if (unresolved(vars, p, seen, which)) {
-            c->unknown = true;
-            c->notes.push_back("the program comes from " + which + ", which this file does not set");
-        } else if (p.find("@(") != std::string::npos || p.find("%(") != std::string::npos) {
+        c->need = Command::Need::program;
+        c->decides = p;
+        if (p.find("@(") != std::string::npos || p.find("%(") != std::string::npos) {
             c->unknown = true;
             c->notes.push_back("the program comes from an item list");
         }
@@ -109,8 +76,13 @@ private:
 
     void item(const XmlNode& n) {
         if (auto* a = n.attr("Command")) addShell(n.name, a->value, a->line);
-        for (auto& k : n.kids)
-            if (k.is("Command")) addShell(n.name, k.text, lineOf(k));
+        const std::string mine = condition;
+        for (auto& k : n.kids) {
+            if (!k.is("Command")) continue;
+            if (auto* c = k.attr("Condition"); c && !tidy(c->value).empty()) condition = mine + (mine.empty() ? "" : " and ") + tidy(c->value);
+            addShell(n.name, k.text, lineOf(k));
+            condition = mine;
+        }
     }
 
     void property(const XmlNode& n) {
@@ -153,7 +125,9 @@ private:
     void import(const XmlNode& n) {
         if (auto* s = n.attr("Sdk")) { sdk(s->value, s->line); return; }
         auto* p = n.attr("Project");
-        if (!p || fileType(p->value) == FileType::msbuild) return;
+        if (!p) return;
+        out.links.push_back({p->value});
+        if (fileType(p->value) == FileType::msbuild) return;
         const std::string l = lower(tidy(p->value));
         // a name we would not have read when it changed
         const size_t slash = l.find_last_of("/\\"), dot = l.rfind('.');
@@ -167,11 +141,9 @@ private:
         } else if (n.is("DownloadFile")) {
             if (auto* a = n.attr("SourceUrl")) {
                 Command* c = add("DownloadFile", a->value, a->line, Command::Class::download);
-                std::set<std::string> seen;
-                std::string which;
-                if (c && c->text.find("://") == std::string::npos && unresolved(vars, c->text, seen, which)) {
-                    c->unknown = true;
-                    c->notes.push_back("the address comes from " + which + ", which this file does not set");
+                if (c) {
+                    c->need = Command::Need::address;
+                    c->decides = c->text;
                 }
             }
         }
@@ -179,7 +151,10 @@ private:
             if (auto* a = n.attr(name)) add(n.name + " " + name, a->value, a->line);
     }
 
-    void walk(const XmlNode& n, const XmlNode* parent, bool target) {
+    void walk(const XmlNode& n, const XmlNode* parent, bool target, const std::string& around) {
+        condition = around;
+        if (auto* c = n.attr("Condition"); c && !tidy(c->value).empty()) condition += (around.empty() ? "" : " and ") + tidy(c->value);
+        const std::string mine = condition;
         if (parent && parent->is("PropertyGroup")) property(n);
         else if (parent && anyOf(*parent, {"ItemGroup", "ItemDefinitionGroup"})) item(n);
         else if (n.is("UsingTask")) usingTask(n);
@@ -187,23 +162,23 @@ private:
         else if (n.is("Sdk")) { if (auto* s = n.attr("Name")) sdk(s->value, s->line); }
         else if (n.is("Project")) { if (auto* s = n.attr("Sdk")) sdk(s->value, s->line); }
         else if (target) inTarget(n);
-        for (auto& k : n.kids) walk(k, &n, target || n.is("Target"));
+        for (auto& k : n.kids) walk(k, &n, target || n.is("Target"), mine);
     }
 
-    const std::string& path;
     Extracted& out;
-    Vars vars{Vars::Style::msbuild};
+    std::string condition;
 };
 }  // namespace
 
-Extracted extractMsbuild(const std::string& path, const std::string& text) {
+Extracted extractMsbuild(const std::string& text) {
     Extracted out;
+    out.vars = Vars(Vars::Style::msbuild);
     XmlResult x = parseXml(text);
     if (!x.error.empty()) {
         out.error = x.error;
         out.errorLine = x.errorLine;
         return out;
     }
-    Project(path, out).read(x.root);
+    Project(out).read(x.root);
     return out;
 }

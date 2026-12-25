@@ -12,27 +12,34 @@ struct Value {
     std::string text;
     int line = 0;
     std::string name = {};  // as the file spells it
+    std::string file = {};
+    enum class Scope {
+        file,   // this file and the ones that can see it
+        cache,  // a CMake cache entry, seen by every file
+        local   // inside a function or loop, nobody else sees it
+    };
+    Scope scope = Scope::file;
 };
+using Values = std::map<std::string, std::vector<Value>>;
 
-// Every value a file gives a variable. Which one wins depends on conditions we do not evaluate.
+// Every value one file gives a variable. Which one wins depends on conditions we do not evaluate.
 class Vars {
 public:
     // MSBuild writes $(Name) and ignores case, CMake writes ${Name} and does not.
     enum class Style { msbuild, cmake };
+    Vars() = default;
     explicit Vars(Style s) : style(s) {}
 
-    void add(std::string_view name, std::string value, int line);
+    void add(std::string_view name, std::string value, int line, Value::Scope scope = Value::Scope::file);
     const std::vector<Value>* find(std::string_view name) const;
+    const Values& all() const { return values; }
+    std::string key(std::string_view name) const;
 
     // Names used directly in the text. Nested ones like ${a${b}} give only the inner name.
     std::vector<std::string> names(std::string_view text) const;
-    // Everything the text depends on, through other variables too.
-    std::map<std::string, std::vector<Value>> behind(std::string_view text) const;
-    bool usesVars(std::string_view text) const { return !names(text).empty() || nested(text); }
     bool nested(std::string_view text) const;
 
 private:
-    std::string key(std::string_view name) const;
-    Style style;
-    std::map<std::string, std::vector<Value>> all;
+    Style style = Style::cmake;
+    Values values;
 };

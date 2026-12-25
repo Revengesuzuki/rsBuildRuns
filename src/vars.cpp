@@ -6,17 +6,18 @@
 
 #include <algorithm>
 #include <cctype>
-#include <set>
 
 #include "text.hpp"
 
 std::string Vars::key(std::string_view name) const { return style == Style::msbuild ? lower(name) : std::string(name); }
 
-void Vars::add(std::string_view name, std::string value, int line) { all[key(name)].push_back({tidy(value), line, std::string(name)}); }
+void Vars::add(std::string_view name, std::string value, int line, Value::Scope scope) {
+    values[key(name)].push_back({tidy(value), line, std::string(name), {}, scope});
+}
 
 const std::vector<Value>* Vars::find(std::string_view name) const {
-    auto it = all.find(key(name));
-    return it == all.end() ? nullptr : &it->second;
+    auto it = values.find(key(name));
+    return it == values.end() ? nullptr : &it->second;
 }
 
 static bool nameChar(char c) {
@@ -47,21 +48,4 @@ bool Vars::nested(std::string_view t) const {
         else if (t[i] == '}' && depth) --depth;
     }
     return false;
-}
-
-std::map<std::string, std::vector<Value>> Vars::behind(std::string_view text) const {
-    std::map<std::string, std::vector<Value>> out;
-    std::set<std::string> seen;
-    std::vector<std::string> todo = names(text);
-    while (!todo.empty()) {
-        std::string n = key(todo.back());
-        todo.pop_back();
-        if (!seen.insert(n).second) continue;
-        const auto* v = find(n);
-        if (!v) continue;
-        out[n] = *v;
-        for (auto& x : *v)
-            for (auto& m : names(x.text)) todo.push_back(m);
-    }
-    return out;
 }
