@@ -100,7 +100,7 @@ The numbers are from December 2026, on about one year of history of 27 public C+
 
 A second script compared each of the 515 with the raw diff. Every one had a changed line behind it, either in the command or in a variable it uses. So the commands did change. That says nothing about whether anyone would have minded.
 
-Linux is the only system it has been run on. It compiles for Windows and macOS, and nobody has tried it there yet. The Windows project files themselves are read the same way on Linux.
+The tests pass on Linux, Windows and macOS. The numbers above come from Linux, and the action has only been tried on an Ubuntu runner. That is enough for Windows projects too, because the files are read and never built.
 
 ## Why build files
 
