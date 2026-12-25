@@ -6,6 +6,7 @@
 #include <cctype>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <utility>
 
 #include "command.hpp"
@@ -26,7 +27,6 @@ using Words = std::set<std::string>;
 
 struct Lexer {
     const std::string& s;
-    bool isTemplate;  // a .cmake.in file may have a line like @PACKAGE_INIT@
     int line = 1;
     size_t i = 0;
     std::string error = {};
@@ -35,6 +35,13 @@ struct Lexer {
     bool fail(const char* e) { error = e; return false; }
     bool at(size_t p, char c) const { return p < s.size() && s[p] == c; }
 
+    // Number of characters in "@NAME@" at p, or 0
+    size_t placeholder(size_t p) const {
+        if (!at(p, '@')) return 0;
+        size_t q = p + 1;
+        while (q < s.size() && (std::isalnum(static_cast<unsigned char>(s[q])) || std::string_view("_-.+/").find(s[q]) != std::string_view::npos)) ++q;
+        return q > p + 1 && at(q, '@') ? q + 1 - p : 0;
+    }
     // Number of characters in "[==[" at p, or 0
     size_t bracketOpen(size_t p) const {
         if (!at(p, '[')) return 0;
@@ -106,11 +113,21 @@ struct Lexer {
             if (c == '\n') { ++line; ++i; continue; }
             if (std::isspace(static_cast<unsigned char>(c))) { ++i; continue; }
             if (c == '#') { if (!comment()) return false; continue; }
-            if (c == '@' && isTemplate) { while (i < s.size() && s[i] != '\n') ++i; continue; }
-            if (!std::isalpha(static_cast<unsigned char>(c)) && c != '_') return fail("something that is not a CMake command");
+            if (!std::isalpha(static_cast<unsigned char>(c)) && c != '_' && !placeholder(i)) return fail("something that is not a CMake command");
             Statement k;
             k.line = line;
-            while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '_')) k.name += s[i++];
+            while (i < s.size()) {
+                const size_t n = placeholder(i) ? placeholder(i) : std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '_' ? 1 : 0;
+                if (!n) break;
+                k.name.append(s, i, n);
+                i += n;
+            }
+            if (c == '@') {
+                // a template has lines like @PACKAGE_INIT@ and may be named .cmake all the same
+                size_t e = i;
+                while (at(e, ' ') || at(e, '\t')) ++e;
+                if (!at(e, '(')) { while (i < s.size() && s[i] != '\n') ++i; continue; }
+            }
             while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) line += s[i++] == '\n';
             if (!at(i, '(')) return fail("a command without its parentheses");
             ++i;
@@ -271,6 +288,17 @@ private:
 
     // execute_process, add_custom_command, add_custom_target, ExternalProject_Add_Step
     void commands(const Statement& c, const Words& words, size_t implicit) {
+        const size_t first = out.commands.size();
+        commandsOf(c, words, implicit);
+        for (size_t i = 0; i + 1 < c.a.size(); ++i) {
+            if (c.a[i].t != "WORKING_DIRECTORY" || words.count(c.a[i + 1].t)) continue;
+            for (size_t k = first; k < out.commands.size(); ++k) {
+                out.commands[k].folder = c.a[i + 1].t;
+                out.commands[k].folderLine = c.a[i + 1].line + shift;
+            }
+        }
+    }
+    void commandsOf(const Statement& c, const Words& words, size_t implicit) {
         auto& a = c.a;
         bool any = false;
         auto next = [&](size_t i) { while (i < a.size() && !words.count(a[i].t)) ++i; return i; };
@@ -367,7 +395,7 @@ private:
     // Code kept in a string: install(CODE ...) and cmake_language(EVAL CODE ...)
     void inner(const std::string& kind, const Arg& code) {
         const std::string text = unescape(code);
-        Lexer lex{text, false};
+        Lexer lex{text};
         if (depth > 4 || !lex.run()) {
             unknown(add(kind, text, code.line), "this code is put together while CMake runs");
             return;
@@ -384,18 +412,12 @@ private:
         --depth;
     }
 
-    static bool toolName(const std::string& n) {
-        if (startsWith(n, "RULE_LAUNCH_") || n == "CMAKE_CROSSCOMPILING_EMULATOR" || n == "CROSSCOMPILING_EMULATOR") return true;
-        for (auto* e : {"_COMPILER_LAUNCHER", "_LINKER_LAUNCHER", "_CLANG_TIDY", "_CPPCHECK", "_CPPLINT", "_INCLUDE_WHAT_YOU_USE"})
-            if (endsWith(n, e)) return true;
-        return n.size() > 15 && startsWith(n, "CMAKE_") && endsWith(n, "_COMPILER");
-    }
     void setting(const std::string& name, const std::vector<Arg>& a, size_t from) {
         size_t e = from;
         while (e < a.size() && a[e].t != "CACHE" && a[e].t != "PARENT_SCOPE") ++e;
         const std::string v = join(a, from, e);
         if (v.empty() || v == "\"\"") return;
-        add("tool setting " + name, v, a[from].line);
+        if (Command* c = add("tool setting " + name, v, a[from].line)) c->decides = c->text;
     }
 
     void look(const Statement& c) {
@@ -444,7 +466,7 @@ private:
             const size_t slash = l.find_last_of('/'), dot = l.rfind('.');
             if (dot != std::string::npos && (slash == std::string::npos || dot > slash) && !endsWith(l, "}") && fileType(l) != FileType::cmake)
                 if (Command* f = add("include", a[0].t, c.line)) f->notes.push_back("included as CMake code, but its name is not one rsBuildRuns reads");
-        } else if (n == "set" && a.size() > 1 && toolName(a[0].t)) setting(a[0].t, a, 1);
+        } else if (n == "set" && a.size() > 1 && startsWith(a[0].t, "CMAKE_") && toolName(a[0].t)) setting(a[0].t, a, 1);
         else if (n == "set_property" || n == "set_target_properties") {
             size_t i = 0;
             while (i < a.size() && a[i].t != "PROPERTY" && a[i].t != "PROPERTIES") ++i;
@@ -511,10 +533,17 @@ private:
 };
 }  // namespace
 
+bool toolName(const std::string& n) {
+    if (startsWith(n, "RULE_LAUNCH_") || n == "CMAKE_CROSSCOMPILING_EMULATOR" || n == "CROSSCOMPILING_EMULATOR") return true;
+    for (auto* e : {"_COMPILER_LAUNCHER", "_LINKER_LAUNCHER", "_CLANG_TIDY", "_CPPCHECK", "_CPPLINT", "_INCLUDE_WHAT_YOU_USE"})
+        if (endsWith(n, e)) return true;
+    return n.size() > 15 && startsWith(n, "CMAKE_") && endsWith(n, "_COMPILER");
+}
+
 Extracted extractCmake(const std::string& path, const std::string& text) {
     Extracted out;
     const std::string p = lower(path);
-    Lexer lex{text, endsWith(p, ".in")};
+    Lexer lex{text};
     if (!lex.run()) {
         // config.h.cmake is a header to fill in. CMake could not run it either.
         std::string name = p.substr(p.find_last_of('/') + 1);

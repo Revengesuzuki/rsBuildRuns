@@ -57,10 +57,10 @@ Project::Project(const Snapshot& s) : files(s.files) {
         const int f = static_cast<int>(i);
         byPath[files[i].path] = f;
         byName[lower(lastPart(files[i].path))].push_back(f);
-        const bool cm = fileType(files[i].path) == FileType::cmake;
+        const FileType type = fileType(files[i].path);
         for (auto& [name, vs] : files[i].read->vars.all()) {
-            (cm ? cmakeSets : msbuildSets)[name].push_back(f);
-            if (cm) for (auto& v : vs) if (v.scope == Value::Scope::cache) {
+            sets[type][name].push_back(f);
+            if (type == FileType::cmake) for (auto& v : vs) if (v.scope == Value::Scope::cache) {
                 cache[name].push_back(v);
                 cache[name].back().file = files[i].path;
             }
@@ -186,9 +186,9 @@ std::vector<Value> Project::lookup(int file, const std::string& key) {
         outside = usesItself(e.vars, key, *own);
     }
     if (outside) {
-        const bool cm = fileType(path(file)) == FileType::cmake;
-        auto& sets = cm ? cmakeSets : msbuildSets;
-        if (auto it = sets.find(key); it != sets.end()) {
+        const FileType type = fileType(path(file));
+        auto& same = sets[type];
+        if (auto it = same.find(key); it != same.end()) {
             const auto& visible = seen(file);
             for (int f : it->second) {
                 if (!visible.count(f)) continue;
@@ -199,7 +199,7 @@ std::vector<Value> Project::lookup(int file, const std::string& key) {
                 }
             }
         }
-        if (out.empty() && cm)
+        if (out.empty() && type == FileType::cmake)
             if (auto it = cache.find(key); it != cache.end()) out = it->second;
     }
     memo[key] = out;
@@ -339,6 +339,8 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
             for (auto& v : vs) plain = plain && !shellWord(v.text) && v.text.find("$ENV{") == std::string::npos;
         if (!plain) c.cls = Command::Class::run;
     }
+    if (!c.folder.empty())
+        for (auto& [n, vs] : behind(file, c.folder)) c.values.emplace(n, vs);
     auto open = [&](const std::string& why) {
         c.unknown = true;
         c.notes.insert(c.notes.begin(), why);

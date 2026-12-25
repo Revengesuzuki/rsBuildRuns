@@ -8,7 +8,7 @@
 
 #include "vars.hpp"
 
-enum class FileType { none, msbuild, cmake, unreal };
+enum class FileType { none, msbuild, cmake, presets, unreal };
 FileType fileType(const std::string& path);
 // The same names as git patterns
 std::vector<std::string> buildFilePatterns();
@@ -26,6 +26,8 @@ struct Command {
     std::string kind;  // where it was found: PreBuildEvent, execute_process, ...
     std::string text;
     int line = 0;
+    std::string folder = {};  // where it runs, when the file says so
+    int folderLine = 0;
     Class cls = Class::run;
     Need need = Need::nothing;
     std::string decides = {};    // the part of the text that need is about
@@ -52,6 +54,11 @@ struct Call {
     int function = -1;
     std::string condition;
 };
+// A NuGet package a project asks for
+struct Package {
+    std::string name, version;
+    int line = 0;
+};
 struct Link {
     std::string target;  // what include() or Import names, variables and all
 };
@@ -63,15 +70,20 @@ struct Extracted {
     std::vector<Link> links = {};
     std::vector<Function> functions = {};
     std::vector<Call> calls = {};
+    std::vector<Package> packages = {};
     std::string error = {};  // set when the file could not be read, so nothing in it was checked
     int errorLine = 0;
     bool notScript = false;  // a template such as config.h.cmake that CMake itself could not run
+    bool other = false;      // a .json file that turned out not to hold CMake presets
 };
 
 Extracted extract(const std::string& path, const std::string& raw);
 Extracted extractMsbuild(const std::string& text);
 Extracted extractCmake(const std::string& path, const std::string& text);
+Extracted extractPresets(const std::string& path, const std::string& text);
 Extracted extractUnreal(const std::string& text);
 
 // Could this word start something, or reach outside the project, when a shell sees it?
 bool shellWord(const std::string& t);
+// CMake variables and properties that name a compiler, a launcher or a checker run next to it
+bool toolName(const std::string& variable);

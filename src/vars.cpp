@@ -28,11 +28,12 @@ std::vector<std::string> Vars::names(std::string_view t) const {
     std::vector<std::string> out;
     const char open = style == Style::msbuild ? '(' : '{', close = style == Style::msbuild ? ')' : '}';
     for (size_t p = 0; (p = t.find('$', p)) != std::string_view::npos; ++p) {
-        if (p + 1 >= t.size() || t[p + 1] != open) continue;
-        size_t e = p + 2;
+        const size_t b = style == Style::presets ? p + 4 : p + 1;
+        if (b >= t.size() || t[b] != open || (style == Style::presets && t.substr(p, 4) != "$env")) continue;
+        size_t e = b + 1;
         while (e < t.size() && nameChar(t[e])) ++e;
         // $(Name.Trim()) still reads Name
-        std::string_view n = t.substr(p + 2, e - p - 2);
+        std::string_view n = t.substr(b + 1, e - b - 1);
         if (style == Style::msbuild) n = n.substr(0, n.find_first_of("./+"));
         else if (e >= t.size() || t[e] != close) continue;
         if (!n.empty() && std::find(out.begin(), out.end(), n) == out.end()) out.emplace_back(n);
@@ -41,7 +42,7 @@ std::vector<std::string> Vars::names(std::string_view t) const {
 }
 
 bool Vars::nested(std::string_view t) const {
-    if (style == Style::msbuild) return false;
+    if (style != Style::cmake) return false;
     int depth = 0;
     for (size_t i = 0; i < t.size(); ++i) {
         if (t[i] == '$' && i + 1 < t.size() && t[i + 1] == '{') { if (++depth > 1) return true; ++i; }

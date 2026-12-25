@@ -17,18 +17,21 @@ static const struct {
 } known[] = {{".vcxproj", FileType::msbuild}, {".csproj", FileType::msbuild}, {".vbproj", FileType::msbuild}, {".fsproj", FileType::msbuild},
     {".props", FileType::msbuild}, {".targets", FileType::msbuild}, {".proj", FileType::msbuild}, {".vcxitems", FileType::msbuild},
     {".projitems", FileType::msbuild}, {".shproj", FileType::msbuild}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
-    {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal}};
+    {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal}};
 
 FileType fileType(const std::string& path) {
     const std::string p = lower(path);
     for (auto& k : known)
         if (endsWith(p, k.tail)) return k.type;
+    // CMakePresets.json can include files of any name, most say what they are
+    if (endsWith(p, ".json") && p.find("preset") != std::string::npos) return FileType::presets;
     return FileType::none;
 }
 
 std::vector<std::string> buildFilePatterns() {
     std::vector<std::string> out;
     for (auto& k : known) out.push_back(std::string("*") + k.tail);
+    out.push_back("*preset*.json");
     return out;
 }
 
@@ -41,6 +44,7 @@ Extracted extract(const std::string& path, const std::string& raw) {
     switch (fileType(path)) {
         case FileType::msbuild: return extractMsbuild(*text);
         case FileType::cmake: return extractCmake(path, *text);
+        case FileType::presets: return extractPresets(path, *text);
         case FileType::unreal: return extractUnreal(*text);
         case FileType::none: break;
     }
@@ -62,7 +66,7 @@ const std::string& shownText(const Command& c) { return c.matters.empty() ? c.te
 
 // Two commands are the same when their text and every value behind it are
 std::string key(const Command& c) {
-    std::string k = c.kind + '\x1f' + shownText(c);
+    std::string k = c.kind + '\x1f' + shownText(c) + '\x1f' + c.folder;
     for (auto& [name, v] : c.values)
         for (auto& t : texts(&v)) k += '\x1f' + name + '=' + t;
     return k;
@@ -70,6 +74,8 @@ std::string key(const Command& c) {
 
 std::vector<ValueChange> valueChanges(const Command& was, const Command& now) {
     std::vector<ValueChange> out;
+    if (was.folder != now.folder)
+        out.push_back({fileType(now.file) == FileType::msbuild ? "WorkingDirectory" : "WORKING_DIRECTORY", now.file, now.folderLine, was.folder, now.folder});
     std::set<std::string> names;
     for (auto& [n, v] : was.values) names.insert(n);
     for (auto& [n, v] : now.values) names.insert(n);
@@ -77,6 +83,8 @@ std::vector<ValueChange> valueChanges(const Command& was, const Command& now) {
         auto *a = valuesOf(was, n), *b = valuesOf(now, n);
         const auto ta = texts(a), tb = texts(b);
         if (ta == tb) continue;
+        // the text names another variable now, that change is listed by itself
+        if (was.folder != now.folder && (!a || !b)) continue;
         ValueChange c{b ? b->front().name : a->front().name, "", 0, "", ""};
         for (auto& t : ta) if (!tb.count(t)) c.before += (c.before.empty() ? "" : " | ") + t;
         if (b) for (auto& x : *b) if (!ta.count(x.text)) {
@@ -110,7 +118,7 @@ void group(std::vector<Finding>& all) {
     for (auto& f : all) {
         if (f.sameText) {
             std::string k = f.command.cls == Command::Class::download ? "d" : "r";
-            for (auto& c : f.changes) k += '\x1f' + c.name + '\x1f' + c.file + '\x1f' + c.before + '\x1f' + c.after;
+            for (auto& c : f.changes) k += '\x1f' + c.name + '\x1f' + c.file + ':' + std::to_string(c.line) + '\x1f' + c.before + '\x1f' + c.after;
             auto [it, fresh] = first.emplace(k, out.size());
             if (!fresh) { out[it->second].also.push_back({f.command.file, f.command.line}); continue; }
         }
@@ -143,19 +151,38 @@ bool plainSetting(const std::string& v) {
     return v[0] >= '0' && v[0] <= '9' && v.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.+-_") == std::string::npos;
 }
 
-// A new version number handed to a program is not a new command. In a path, an address or the program's name it is.
+// A file somebody compiles or converts. Scripts and build files are not in this list.
+bool sourceFile(const std::string& v) {
+    if (startsWith(v, "-") || startsWith(v, "@") || shellWord(v)) return false;
+    static const std::set<std::string> ends{"c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "inl", "ipp", "m", "mm", "metal", "vert", "frag", "comp", "geom", "tesc",
+        "tese", "glsl", "hlsl", "proto", "ui", "qrc", "svg", "png", "ico", "ttf", "md"};
+    const std::string l = lower(v);
+    return l.find('.') != std::string::npos && ends.count(l.substr(l.rfind('.') + 1)) > 0;
+}
+bool plainChange(const ValueChange& c) {
+    if (plainSetting(c.before) && plainSetting(c.after)) return true;
+    const auto before = words(c.before), after = words(c.after);
+    const std::set<std::string> a(before.begin(), before.end()), b(after.begin(), after.end());
+    auto fine = [](const std::set<std::string>& x, const std::set<std::string>& y) {
+        return std::all_of(x.begin(), x.end(), [&](const std::string& w) { return w == "|" || y.count(w) || sourceFile(w); });
+    };
+    return fine(a, b) && fine(b, a);
+}
+
+// A new version number or one more source file handed to a program is not a new command.
+// In a path, an address or the program's name a new number is.
 bool onlySetting(Project& p, int file, const Finding& f) {
     if (f.command.cls != Command::Class::run) return false;
     std::set<std::string> names;
     for (auto& c : f.changes) {
-        if (!plainSetting(c.before) || !plainSetting(c.after)) return false;
+        if (!plainChange(c)) return false;
         names.insert(p.read(file).vars.key(c.name));
     }
     auto touches = [&](const std::string& t) {
         for (auto& [n, v] : p.behind(file, t)) if (names.count(n)) return true;
         return false;
     };
-    if (touches(f.command.decides)) return false;
+    if (touches(f.command.decides) || touches(f.command.folder)) return false;
     for (auto& w : words(f.command.text))
         if (scriptName(lower(w)) && touches(w)) return false;
     return true;
@@ -189,7 +216,10 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     Snapshot good = after;
     std::set<std::string> bad;
     for (auto& ch : changes) {
-        ++rep.buildFiles;
+        auto unrelated = [](const Snapshot& s, const std::string& path) {
+            return path.empty() || std::any_of(s.files.begin(), s.files.end(), [&](auto& f) { return f.path == path && f.read->other; });
+        };
+        if (!unrelated(before, ch.before) || !unrelated(after, ch.after)) ++rep.buildFiles;
         if (ch.after.empty()) continue;
         for (auto& f : good.files) {
             if (f.path != ch.after || (f.read->error.empty() && !f.read->notScript)) continue;
@@ -291,9 +321,15 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
             }
             Finding f;
             const Command* same = nullptr;
-            for (auto& o : p.was) if (o.kind == c.kind && shownText(o) == shownText(c)) same = &o;
+            for (auto& o : p.was) {
+                if (o.kind != c.kind || shownText(o) != shownText(c)) continue;
+                if (o.folder == c.folder) { same = &o; break; }
+                // one that is still there did not change its folder, this is another one
+                if (!here.count(key(o))) same = &o;
+            }
             if (same) {
                 f.sameText = true;
+                f.sameFolder = same->folder == c.folder;
                 f.changes = valueChanges(*same, c);
                 if (f.changes.empty()) continue;
             } else {
@@ -309,6 +345,16 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
             (c.cls == Command::Class::files ? rep.fileWork : setting ? rep.settings : rep.findings).push_back(std::move(f));
         }
     }
+    // a package counts as new when no build file named it before
+    std::set<std::string> packages;
+    for (int f = 0; f < static_cast<int>(was.size()); ++f)
+        for (auto& p : was.read(f).packages) packages.insert(lower(p.name));
+    for (int f : touched) {
+        if (f < 0) continue;
+        for (auto& p : now.read(f).packages)
+            if (packages.insert(lower(p.name)).second) rep.packages.push_back({now.path(f), p});
+    }
+
     for (auto& [file, c] : hits)
         if (!fresh.count(c.file + ":" + std::to_string(c.line))) rep.scripts.push_back({file, c});
 
