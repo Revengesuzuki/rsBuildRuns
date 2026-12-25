@@ -74,6 +74,8 @@ public:
     // Who names the target or function the command stands in, and who brings this file in
     Values callers(int file, const Command& c);
     Wrappers wrappers();
+    // The text with the values of its variables in it, one for each way to fill it in
+    std::set<std::string> filled(int file, const std::string& text);
     // The commands of one file with their values, and the calls of these wrappers
     std::vector<Command> commands(int file, const Wrappers& w);
 
@@ -90,6 +92,7 @@ private:
     Reach reach(int file, const Function& fn, const std::string& text, bool program, const Keywords* k) const;
     bool wraps(int file, const Function& fn, const std::string& decides, const std::string& folder, const std::string& text, Wrapper& w) const;
     std::string relevant(int file, const Call& c, const Wrapper& w, const Reach& r, bool withNames);
+    bool outside(int file, const std::string& path, bool here);
     void judge(int file, Command& c, const Wrappers& w);
 
     std::vector<Snapshot::File> files;

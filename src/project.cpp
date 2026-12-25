@@ -488,7 +488,7 @@ Wrappers Project::wrappers() {
         if (e.functions.empty()) continue;
         withFunctions.push_back(f);
         for (auto& c : e.commands) {
-            if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list) continue;
+            if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list || c.need == Command::Need::outside) continue;
             Wrapper w{path(f) + ":" + std::to_string(c.line), c.kind, c.cls, {}, {}, {}, {}};
             const Function& fn = e.functions[static_cast<size_t>(c.function)];
             // for a download the whole address counts, github.com/${who} is anybody
@@ -517,6 +517,73 @@ Wrappers Project::wrappers() {
     return out;
 }
 
+std::set<std::string> Project::filled(int file, const std::string& text) {
+    const Vars& v = read(file).vars;
+    const bool ms = fileType(path(file)) == FileType::msbuild;
+    std::set<std::string> out, done;
+    std::vector<std::string> todo{text};
+    while (!todo.empty() && done.size() < 200) {
+        const std::string t = todo.back();
+        todo.pop_back();
+        if (t.size() > 2000 || !done.insert(t).second) continue;
+        bool any = false;
+        for (auto& n : v.names(t)) {
+            const std::string how = (ms ? "$(" : "${") + n + (ms ? ")" : "}");
+            const size_t at = t.find(how);
+            if (at == std::string::npos) continue;
+            for (auto& x : lookup(file, v.key(n))) {
+                // one that only repeats itself says nothing
+                if (x.text.empty() || x.text == "\"\"" || x.text.find(how) != std::string::npos) continue;
+                todo.push_back(t.substr(0, at) + x.text + t.substr(at + how.size()));
+                any = true;
+            }
+            if (any) break;
+        }
+        if (!any) out.insert(t);
+    }
+    return out;
+}
+
+// Does this path lead to a place that is not in the repository? here: it starts in the folder of the file for sure
+bool Project::outside(int file, const std::string& raw, bool here) {
+    std::string t = raw;
+    std::replace(t.begin(), t.end(), '\\', '/');
+    if (startsWith(t, "$ENV{") || startsWith(t, "/") || (t.size() > 2 && std::isalpha(static_cast<unsigned char>(t[0])) && t[1] == ':' && t[2] == '/')) return true;
+    if (fileType(path(file)) == FileType::cmake)
+        for (auto* built : {"${CMAKE_BINARY_DIR}", "${CMAKE_CURRENT_BINARY_DIR}", "${PROJECT_BINARY_DIR}"}) if (startsWith(t, built)) return true;
+    std::string dir = folder(path(file));
+    if (startsWith(t, "$")) {
+        const size_t end = t.find_first_of("})");
+        if (end == std::string::npos) return false;
+        const std::string from = lower(t.substr(0, end + 1));
+        if (from == "${cmake_source_dir}" || from == "${cmake_home_directory}") {
+            // the highest CMakeLists.txt above this file
+            for (std::string up = dir; !up.empty();) {
+                up = folder(up);
+                if (find((up.empty() ? "" : up + "/") + "CMakeLists.txt") >= 0) dir = up;
+            }
+            here = false;
+        } else if (from == "${cmake_current_list_dir}" || from == "$(msbuildthisfiledirectory)") here = true;
+        else if (from == "${project_source_dir}" || from == "$(msbuildprojectdirectory)") here = false;
+        else if (from != "${cmake_current_source_dir}") return false;
+        t = t.substr(end + 1);
+    }
+    int depth = dir.empty() ? 0 : 1 + static_cast<int>(std::count(dir.begin(), dir.end(), '/'));
+    bool out = false;
+    for (size_t at = 0; at <= t.size();) {
+        const size_t e = std::min(t.find('/', at), t.size());
+        const std::string part = t.substr(at, e - at);
+        at = e + 1;
+        if (part == "..") out = --depth < 0 || out;
+        else if (!part.empty() && part != ".") {
+            if (part[0] == '$') break;
+            ++depth;
+        }
+    }
+    // where the starting point is a guess, a file with that name in the repository is the better one
+    return out && (here || (target(file, t).empty() && target(file, t + "/CMakeLists.txt").empty()));
+}
+
 void Project::judge(int file, Command& c, const Wrappers& w) {
     const Extracted& e = read(file);
     const Function* fn = c.function >= 0 ? &e.functions[static_cast<size_t>(c.function)] : nullptr;
@@ -526,6 +593,9 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         bool plain = !e.vars.find("CMAKE_COMMAND");
         for (auto& [n, vs] : c.values)
             for (auto& v : vs) plain = plain && !shellWord(v.text) && v.text.find("$ENV{") == std::string::npos;
+        // the operation itself can be in a variable
+        if (const auto w = words(c.text); w.size() > 2 && !fileOperation(w[2]))
+            for (auto& one : filled(file, w[2])) plain = plain && fileOperation(one);
         if (!plain) c.cls = Command::Class::run;
     }
     if (!c.folder.empty())
@@ -535,6 +605,18 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         c.notes.insert(c.notes.begin(), why);
     };
     if (c.need == Command::Need::list) return;
+    if (c.need == Command::Need::outside) {
+        const bool cm = fileType(c.file) == FileType::cmake, here = !cm || lower(lastPart(c.file)) == "cmakelists.txt";
+        for (auto& t : filled(file, c.text)) {
+            // a list can hold several
+            for (auto& one : t == c.text ? std::vector<std::string>{t} : words(t)) if (outside(file, one, here)) {
+                c.need = Command::Need::nothing;
+                c.notes.push_back(std::string("the ") + (cm ? "CMake" : "build") + " code there is run, and it is not in this repository");
+                return;
+            }
+        }
+        return;
+    }
     if (c.need == Command::Need::source) {
         for (auto& [n, vs] : c.values)
             for (auto& v : vs) if (v.text.find("://") != std::string::npos) return;
@@ -585,6 +667,7 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
     }
     for (auto& c : out) judge(file, c, w);
     out.erase(std::remove_if(out.begin(), out.end(), [](const Command& c) {
+        if (c.need == Command::Need::outside) return true;
         if (c.need != Command::Need::list) return false;
         for (auto& [n, vs] : c.values)
             for (auto& v : vs) for (auto& x : words(v.text)) if (x == "COMMAND") return false;

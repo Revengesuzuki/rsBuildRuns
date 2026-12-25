@@ -9,7 +9,7 @@
 
 #include "vars.hpp"
 
-enum class FileType { none, msbuild, cmake, presets, globaljson, unreal };
+enum class FileType { none, msbuild, cmake, presets, globaljson, tools, unreal };
 FileType fileType(const std::string& path);
 // The same names as git patterns
 std::vector<std::string> buildFilePatterns();
@@ -21,7 +21,11 @@ struct Command {
         files      // cmake -E copy and the like, plain file work
     };
     // What has to be known before a reader can judge it
-    enum class Need { nothing, program, address, source, list };  // list: is there a COMMAND in the variable?
+    enum class Need {
+        nothing, program, address, source,
+        list,    // is there a COMMAND in the variable?
+        outside  // does the path leave the repository?
+    };
 
     std::string file = {};
     std::string kind;  // where it was found: PreBuildEvent, execute_process, ...
@@ -62,10 +66,12 @@ struct Call {
     int function = -1;
     std::string condition;
 };
-// A NuGet package a project asks for
+// A NuGet package a project asks for, or a .NET tool
 struct Package {
     std::string name, version;
     int line = 0;
+    bool adds = true;  // otherwise the line only gives a version to a package that another line adds
+    std::vector<std::string> commands = {};  // what a tool is called by
 };
 struct Link {
     std::string target;     // what include() or Import names, variables and all
@@ -82,7 +88,7 @@ struct Extracted {
     std::vector<Link> links = {};
     std::vector<Function> functions = {};
     std::vector<Call> calls = {};
-    std::vector<Package> packages = {};
+    std::vector<Package> packages = {}, tools = {};
     std::string error = {};  // set when the file could not be read, so nothing in it was checked
     int errorLine = 0;
     bool notScript = false;  // a template such as config.h.cmake that CMake itself could not run
@@ -95,8 +101,11 @@ Extracted extractResponseFile(const std::string& text);
 Extracted extractCmake(const std::string& path, const std::string& text);
 Extracted extractPresets(const std::string& path, const std::string& text);
 Extracted extractGlobalJson(const std::string& text);
+Extracted extractTools(const std::string& text);
 Extracted extractUnreal(const std::string& text);
 
+// Is this an operation of "cmake -E" that only works on files?
+bool fileOperation(const std::string& word);
 // Could this word start something, or reach outside the project, when a shell sees it?
 bool shellWord(const std::string& t);
 // The words of a command line that say what runs: the program, the one behind "cmake -E env", the script of an interpreter

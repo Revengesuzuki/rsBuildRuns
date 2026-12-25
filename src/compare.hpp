@@ -30,6 +30,7 @@ struct Finding {
     std::string was;        // the command it seems to replace
     std::vector<ValueChange> changes;
     std::vector<Place> also;  // other commands changed by the same variable
+    std::vector<Place> same = {};  // the same edit in other files
     std::string brought = {};  // a folder that had no build files before and brings many commands at once
 };
 struct Moved {
@@ -40,6 +41,7 @@ struct Conditional {
     Command command;
     std::string before, after;
     std::vector<Place> also;  // others in the file whose condition changed in the same way
+    std::vector<Place> same = {};  // the same edit in other files
 };
 // Something decides now that a command runs, or may run, that is the same as before
 struct Switched {
@@ -54,6 +56,13 @@ struct Script {
 struct NewPackage {
     std::string file;
     Package package;
+};
+// A package or a tool in a version that no build file named before
+struct NewVersion {
+    std::string file;
+    Package package;     // with the version filled in
+    std::string before;  // empty when the tool is new
+    std::vector<Place> same = {};
 };
 struct Unread {
     std::string file;
@@ -72,6 +81,8 @@ struct Report {
     std::vector<Finding> fileWork;
     std::vector<Moved> moved;
     std::vector<NewPackage> packages;
+    std::vector<NewVersion> versions;
+    std::vector<NewVersion> tools;    // .NET tools that no build file starts
     std::vector<Unread> unread;       // should have been read, so the result is not complete
     std::vector<std::string> beyond;  // things that can change a build and are not looked into
     int exitCode() const { return !findings.empty() ? 1 : !unread.empty() ? 2 : 0; }
