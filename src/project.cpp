@@ -5,6 +5,7 @@
 #include "project.hpp"
 
 #include <algorithm>
+#include <cctype>
 
 #include "text.hpp"
 
@@ -47,12 +48,21 @@ bool shellWord(const std::string& t) {
         startsWith(t, "/") || (t.size() > 2 && t[1] == ':' && (t[2] == '/' || t[2] == '\\'));
 }
 
+// The words that decide, of a text that may hold several commands
+static std::string programs(const std::string& text) {
+    std::string out, line = text;
+    std::replace(line.begin(), line.end(), ';', ' ');
+    for (auto& w : deciding(words(line))) out += (out.empty() ? "" : "\n") + w;
+    return out;
+}
+
 Project::Project(const Snapshot& s) : files(s.files) {
     const size_t n = files.size();
     includes.resize(n);
     users.resize(n);
+    entries.resize(n);
     seenCache.resize(n);
-    belowCache.resize(n);
+    includedCache.resize(n);
     looked.resize(n);
     for (size_t i = 0; i < n; ++i) {
         const int f = static_cast<int>(i);
@@ -108,6 +118,26 @@ std::vector<int> Project::target(int from, const std::string& raw) const {
     return hits;
 }
 
+// The CMakeLists.txt that add_subdirectory(${CMAKE_SOURCE_DIR}/docs) names, or -1
+int Project::below(int from, const std::string& raw) const {
+    std::string t = raw;
+    std::replace(t.begin(), t.end(), '\\', '/');
+    while (endsWith(t, "/")) t.pop_back();
+    for (auto* here : {"${CMAKE_CURRENT_SOURCE_DIR}/", "${CMAKE_CURRENT_LIST_DIR}/"}) if (startsWith(t, here)) t = t.substr(t.find('/') + 1);
+    if (const size_t v = t.rfind('}'); v != std::string::npos) {
+        // a folder that is only a variable can be any
+        if (t.size() < v + 3 || t[v + 1] != '/') return -1;
+        // most are written from the top, so the one next to it
+        const auto hits = target(from, t + "/CMakeLists.txt");
+        const auto best = std::min_element(hits.begin(), hits.end(), [&](int a, int b) { return path(a).size() < path(b).size(); });
+        return best == hits.end() ? -1 : *best;
+    }
+    std::string dir = folder(files[static_cast<size_t>(from)].path);
+    while (startsWith(t, "./")) t = t.substr(2);
+    while (startsWith(t, "../") && !dir.empty()) { t = t.substr(3); dir = folder(dir); }
+    return find((dir.empty() ? "" : dir + "/") + t + "/CMakeLists.txt");
+}
+
 void Project::connect() {
     auto link = [&](int user, int used) {
         includes[static_cast<size_t>(user)].push_back(used);
@@ -115,8 +145,16 @@ void Project::connect() {
     };
     for (size_t i = 0; i < files.size(); ++i) {
         const int f = static_cast<int>(i);
-        for (auto& l : files[i].read->links)
-            for (int t : target(f, l.target)) link(f, t);
+        for (auto& l : files[i].read->links) {
+            if (l.below) {
+                if (const int t = below(f, l.target); t >= 0) entries[static_cast<size_t>(t)].push_back({f, l.line, l.condition});
+                continue;
+            }
+            for (int t : target(f, l.target)) {
+                link(f, t);
+                entries[static_cast<size_t>(t)].push_back({f, l.line, l.condition});
+            }
+        }
         const std::string name = lower(lastPart(files[i].path));
         const FileType type = fileType(files[i].path);
         auto nearest = [&](const std::string& wanted, bool self) {
@@ -133,14 +171,14 @@ void Project::connect() {
         if (type == FileType::cmake && name == "cmakelists.txt") {
             if (const int up = nearest("cmakelists.txt", false); up >= 0) users[i].push_back(up);
         } else if (type == FileType::msbuild && !endsWith(name, ".props") && !endsWith(name, ".targets")) {
-            for (auto* auto_ : {"directory.build.props", "directory.build.targets", "directory.packages.props"})
+            for (auto* auto_ : {"directory.build.props", "directory.build.targets", "directory.packages.props", "directory.build.rsp"})
                 if (const int up = nearest(auto_, true); up >= 0) link(f, up);
         }
     }
 }
 
-const std::set<int>& Project::below(int file) {
-    auto& c = belowCache[static_cast<size_t>(file)];
+const std::set<int>& Project::included(int file) {
+    auto& c = includedCache[static_cast<size_t>(file)];
     if (!c) {
         c = std::make_unique<std::set<int>>();
         std::vector<int> todo{file};
@@ -163,10 +201,10 @@ const std::set<int>& Project::seen(int file) {
             todo.pop_back();
             for (int n : users[static_cast<size_t>(f)]) if (n != file && up.insert(n).second) todo.push_back(n);
         }
-        std::set<int> all = below(file);
+        std::set<int> all = included(file);
         for (int u : up) {
             all.insert(u);
-            const auto& b = below(u);
+            const auto& b = included(u);
             all.insert(b.begin(), b.end());
         }
         all.erase(file);
@@ -211,7 +249,7 @@ std::vector<Value> Project::lookup(int file, const std::string& key) {
     return out;
 }
 
-Values Project::behind(int file, const std::string& text) {
+Values Project::behind(int file, const std::string& text, bool program) {
     Values out;
     const Vars& v = read(file).vars;
     std::vector<std::string> todo = v.names(text);
@@ -223,9 +261,60 @@ Values Project::behind(int file, const std::string& text) {
         auto found = lookup(file, k);
         if (found.empty()) continue;
         for (auto& x : found)
-            for (auto& n : v.names(x.text)) todo.push_back(n);
+            for (auto& n : v.names(program && !startsWith(x.text, "find_program ") && x.text.find(" -> ") == std::string::npos ? programs(x.text) : x.text)) todo.push_back(n);
         out[k] = std::move(found);
     }
+    return out;
+}
+
+// The variables of a condition the way behind() reads them. if(A AND B) writes them without ${}.
+std::string Project::asked(int file, const std::string& condition) const {
+    if (fileType(path(file)) != FileType::cmake) return condition;
+    static const std::set<std::string> notVariables{"TARGET", "COMMAND", "POLICY", "TEST", "DEFINED"};
+    std::string t = condition, out;
+    for (char& c : t) if (c == '(' || c == ')' || c == ';') c = ' ';
+    for (auto& w : words(t)) {
+        const bool name = !w.empty() && std::all_of(w.begin(), w.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.'; });
+        if (name && !notVariables.count(w)) out += "${" + w + "} ";
+        else if (w.find('$') != std::string::npos) out += w + " ";
+    }
+    return out;
+}
+
+std::vector<Gate> Project::gates(int file, const Command& c) const {
+    std::vector<Gate> out;
+    if (!c.condition.empty()) out.push_back({path(file), c.condition});
+    std::vector<int> todo{file};
+    std::set<int> done{file};
+    for (size_t i = 0; i < todo.size(); ++i)
+        for (auto& e : entries[static_cast<size_t>(todo[i])]) {
+            if (!e.condition.empty()) out.push_back({path(e.from), e.condition});
+            if (done.insert(e.from).second) todo.push_back(e.from);
+        }
+    return out;
+}
+
+Values Project::behind(const std::vector<Gate>& gates) {
+    Values out;
+    for (auto& g : gates)
+        if (const int f = find(g.file); f >= 0)
+            for (auto& [n, vs] : behind(f, asked(f, g.condition))) out.emplace(n, vs);
+    return out;
+}
+
+Values Project::callers(int file, const Command& c) {
+    Values out;
+    auto add = [&](const std::string& what) {
+        for (Value v : lookup(file, read(file).vars.key(what))) {
+            v.name = what;
+            out[what].push_back(std::move(v));
+        }
+    };
+    if (!c.target.empty()) add("target " + c.target);
+    if (c.function >= 0) add("function " + read(file).functions[static_cast<size_t>(c.function)].name);
+    // MSBuild takes these by their name
+    if (!startsWith(lower(lastPart(path(file))), "directory."))
+        for (auto& e : entries[static_cast<size_t>(file)]) out["file"].push_back({e.condition.empty() ? "always" : e.condition, e.line, "file", path(e.from)});
     return out;
 }
 
@@ -250,14 +339,6 @@ std::string Project::unresolved(int file, const std::string& text, std::set<std:
             if (auto w = unresolved(file, x.text, done, fn); !w.empty()) return w;
     }
     return "";
-}
-
-// The words that decide, of a text that may hold several commands
-static std::string programs(const std::string& text) {
-    std::string out, line = text;
-    std::replace(line.begin(), line.end(), ';', ' ');
-    for (auto& w : deciding(words(line))) out += (out.empty() ? "" : "\n") + w;
-    return out;
 }
 
 // The values a variable gets in this function, or else outside of every function

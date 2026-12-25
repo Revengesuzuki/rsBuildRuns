@@ -48,6 +48,11 @@ struct Wrapper {
 };
 using Wrappers = std::map<std::string, std::vector<Wrapper>>;
 
+// A condition and the file it is written in
+struct Gate {
+    std::string file, condition;
+};
+
 // Looks things up across files: a variable set in a parent folder, a property from Directory.Build.props
 class Project {
 public:
@@ -60,16 +65,24 @@ public:
 
     // Files whose variables this one can see, itself not included
     const std::set<int>& seen(int file);
-    // Everything the text depends on
-    Values behind(int file, const std::string& text);
+    // Everything the text depends on. With program only what decides which program runs, not its arguments.
+    Values behind(int file, const std::string& text, bool program = false);
+    // What decides whether this command runs at all: the conditions around it and around the files that bring its file in
+    std::vector<Gate> gates(int file, const Command& c) const;
+    // The variables in such conditions. Files that are not here are left out.
+    Values behind(const std::vector<Gate>& gates);
+    // Who names the target or function the command stands in, and who brings this file in
+    Values callers(int file, const Command& c);
     Wrappers wrappers();
     // The commands of one file with their values, and the calls of these wrappers
     std::vector<Command> commands(int file, const Wrappers& w);
 
 private:
     void connect();
-    const std::set<int>& below(int file);
+    const std::set<int>& included(int file);
     std::vector<int> target(int from, const std::string& name) const;
+    int below(int from, const std::string& folder) const;
+    std::string asked(int file, const std::string& condition) const;
     std::vector<Value> lookup(int file, const std::string& name);
     std::string unresolved(int file, const std::string& text, std::set<std::string>& done, const Function* fn);
     std::vector<Value> inside(int file, const Function& fn, const std::string& name) const;
@@ -83,7 +96,12 @@ private:
     std::unordered_map<std::string, int> byPath;
     std::unordered_map<std::string, std::vector<int>> byName;  // last part of the path, lower case
     std::vector<std::vector<int>> includes, users;             // users: who includes it, or its parent folder
-    std::vector<std::unique_ptr<std::set<int>>> seenCache, belowCache;
+    struct Entry {
+        int from = -1, line = 0;
+        std::string condition;
+    };
+    std::vector<std::vector<Entry>> entries;  // where a file is brought in, and when
+    std::vector<std::unique_ptr<std::set<int>>> seenCache, includedCache;
     std::map<FileType, std::unordered_map<std::string, std::vector<int>>> sets;  // variable to the files that set it
     std::unordered_map<std::string, std::vector<Value>> cache, given;  // given: by a preset
     std::vector<std::unordered_map<std::string, std::vector<Value>>> looked;

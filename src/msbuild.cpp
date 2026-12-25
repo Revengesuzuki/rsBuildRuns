@@ -15,6 +15,11 @@ bool anyOf(const XmlNode& n, std::initializer_list<const char*> names) {
     return false;
 }
 
+// Properties that swap a tool or bring in more build code, in lower case
+bool toolProperty(const std::string& l) {
+    return endsWith(l, "toolexe") || endsWith(l, "toolpath") || l == "executablepath" || startsWith(l, "custombefore") || startsWith(l, "customafter") || startsWith(l, "forceimport") || startsWith(l, "directorybuild");
+}
+
 // The program of each line: the first word, or what is in the first quotes
 std::string programs(const std::string& cmd) {
     std::string out;
@@ -47,9 +52,18 @@ public:
 private:
     void properties(const XmlNode& n) {
         if (n.is("PropertyGroup"))
-            for (auto& k : n.kids)
+            for (auto& k : n.kids) {
                 if (k.kids.empty()) out.vars.add(k.name, k.text, k.textLine ? k.textLine : k.line);
+                if (endsWith(lower(k.name), "dependson")) use(k.text, k.name, k.textLine ? k.textLine : k.line);
+            }
         for (auto& k : n.kids) properties(k);
+    }
+
+    // Somebody names these targets. Kept as a variable, so that a change is found like any other.
+    void use(const std::string& list, const std::string& by, int line) {
+        std::string t = list;
+        std::replace(t.begin(), t.end(), ';', ' ');
+        for (auto& w : words(t)) if (w.find('$') == std::string::npos) out.vars.add("target " + w, by, line);
     }
 
     Command* add(const std::string& kind, const std::string& raw, int line, Command::Class cls = Command::Class::run) {
@@ -60,6 +74,7 @@ private:
         c.line = line;
         c.cls = cls;
         c.condition = condition;
+        c.target = target;
         if (const size_t pad = longestPadding(raw); pad >= 40)
             c.notes.push_back(std::to_string(pad) + " blanks in a row push part of it out of view");
         out.commands.push_back(std::move(c));
@@ -115,7 +130,7 @@ private:
         if (l == "prebuildevent" || l == "prelinkevent" || l == "postbuildevent" || (startsWith(l, "nmake") && endsWith(l, "commandline")))
             addShell(n.name, n.text, lineOf(n));
         else if (l == "restoresources" || l == "restoreadditionalprojectsources") add("package source", n.text, lineOf(n), Command::Class::download);
-        else if (endsWith(l, "toolexe") || endsWith(l, "toolpath") || l == "executablepath" || startsWith(l, "custombefore") || startsWith(l, "customafter") || startsWith(l, "forceimport") || startsWith(l, "directorybuild"))
+        else if (toolProperty(l))
             tool("tool setting " + n.name, n.text, lineOf(n));
     }
 
@@ -138,12 +153,13 @@ private:
         }
     }
 
-    void sdk(const std::string& list, int line) {
+    // A name, a name/version, or several of them
+    void sdk(const std::string& list, int line, const XmlNode::Attr* version = nullptr) {
         size_t from = 0;
         while (from <= list.size()) {
             const size_t e = std::min(list.find(';', from), list.size());
             const std::string one = tidy(list.substr(from, e - from));
-            if (!one.empty() && !startsWith(lower(one), "microsoft.")) add("SDK package", one, line, Command::Class::download);
+            if (!one.empty() && !startsWith(lower(one), "microsoft.")) add("SDK package", version ? one + "/" + version->value : one, line, Command::Class::download);
             from = e + 1;
         }
     }
@@ -156,10 +172,10 @@ private:
         return dot != std::string::npos && (slash == std::string::npos || dot > slash) && !endsWith(l, ")") && !endsWith(l, ".user") && !endsWith(l, ".sln") && !endsWith(l, ".slnx");
     }
     void import(const XmlNode& n) {
-        if (auto* s = n.attr("Sdk")) { sdk(s->value, s->line); return; }
+        if (auto* s = n.attr("Sdk")) { sdk(s->value, s->line, n.attr("Version")); return; }
         auto* p = n.attr("Project");
         if (!p) return;
-        out.links.push_back({p->value});
+        out.links.push_back({p->value, p->line, condition});
         if (const std::string where = tidy(p->value); startsWith(where, "\\\\") || where.find("://") != std::string::npos) {
             add("Import", p->value, p->line, Command::Class::download);
             return;
@@ -176,6 +192,9 @@ private:
                 out.commands.back().folder = tidy(d->value);
                 out.commands.back().folderLine = d->line;
             }
+        } else if (n.is("SetEnv")) {
+            auto *name = n.attr("Name"), *value = n.attr("Value");
+            if (name && value && environmentSetting(name->value)) tool("SetEnv " + name->value, value->value, value->line);
         } else if (n.is("DownloadFile")) {
             if (auto* a = n.attr("SourceUrl")) {
                 Command* c = add("DownloadFile", a->value, a->line, Command::Class::download);
@@ -200,27 +219,35 @@ private:
             if (auto* a = n.attr(name)) tool(n.name + " " + name, a->value, a->line);
     }
 
-    void walk(const XmlNode& n, const XmlNode* parent, bool target, const std::string& around) {
+    void walk(const XmlNode& n, const XmlNode* parent, bool inside, const std::string& around) {
         condition = around;
         if (auto* c = n.attr("Condition"); c && !tidy(c->value).empty()) condition += (around.empty() ? "" : " and ") + tidy(c->value);
         if (n.is("Target")) for (auto* when : {"BeforeTargets", "AfterTargets"})
             if (auto* a = n.attr(when); a && !tidy(a->value).empty()) condition += (condition.empty() ? "" : " and ") + std::string(when) + " " + tidy(a->value);
         if (n.is("AdditionalOptions")) for (auto& o : loadingOptions(n.text)) tool("compiler option", o, lineOf(n));
         const std::string mine = condition;
+        if (n.is("Target")) {
+            auto* name = n.attr("Name");
+            target = name && !n.attr("BeforeTargets") && !n.attr("AfterTargets") ? tidy(name->value) : "";
+            if (auto* a = n.attr("DependsOnTargets"); a && name) use(a->value, "DependsOnTargets of " + tidy(name->value), a->line);
+        }
+        if (n.is("CallTarget")) if (auto* a = n.attr("Targets")) use(a->value, "CallTarget", a->line);
+        if (n.is("Project")) for (auto* first : {"DefaultTargets", "InitialTargets"}) if (auto* a = n.attr(first)) use(a->value, first, a->line);
         if (parent && parent->is("packageSources") && n.is("add")) { if (auto* a = n.attr("value"); a && lower(a->value).find("://api.nuget.org/v3/") == std::string::npos) add("package source", a->value, a->line, Command::Class::download); }
         else if (parent && parent->is("PropertyGroup")) property(n);
         else if (parent && anyOf(*parent, {"ItemGroup", "ItemDefinitionGroup"})) item(n);
         else if (n.is("UsingTask")) usingTask(n);
         else if (parent && parent->is("packages") && n.is("package")) package(n);
         else if (n.is("Import")) import(n);
-        else if (n.is("Sdk")) { if (auto* s = n.attr("Name")) sdk(s->value, s->line); }
+        else if (n.is("Sdk")) { if (auto* s = n.attr("Name")) sdk(s->value, s->line, n.attr("Version")); }
         else if (n.is("Project")) { if (auto* s = n.attr("Sdk")) sdk(s->value, s->line); }
-        else if (target) inTarget(n);
-        for (auto& k : n.kids) walk(k, &n, target || n.is("Target"), mine);
+        else if (inside) inTarget(n);
+        for (auto& k : n.kids) walk(k, &n, inside || n.is("Target"), mine);
+        if (n.is("Target")) target.clear();
     }
 
     Extracted& out;
-    std::string condition;
+    std::string condition, target;
 };
 }  // namespace
 
@@ -234,5 +261,51 @@ Extracted extractMsbuild(const std::string& text) {
         return out;
     }
     Project(out).read(x.root);
+    return out;
+}
+
+// Directory.Build.rsp holds options that every msbuild and dotnet build below its folder gets
+Extracted extractResponseFile(const std::string& text) {
+    Extracted out;
+    out.vars = Vars(Vars::Style::msbuild);
+    int line = 0;
+    auto add = [&](const std::string& kind, const std::string& value, const char* note) {
+        Command c;
+        c.kind = kind;
+        c.text = c.decides = tidy(value);
+        c.line = line;
+        if (note) c.notes.push_back(note);
+        if (!c.text.empty()) out.commands.push_back(std::move(c));
+    };
+    for (size_t from = 0; from < text.size();) {
+        const size_t end = std::min(text.find('\n', from), text.size());
+        const std::string l = tidy(text.substr(from, end - from));
+        from = end + 1;
+        ++line;
+        if (startsWith(l, "#")) continue;
+        for (auto& w : words(l)) {
+            if (startsWith(w, "@")) { add("response file", w, "that file was not read"); continue; }
+            if (!startsWith(w, "-") && !startsWith(w, "/")) continue;
+            const size_t name = w.find_first_not_of("-/"), colon = std::min(w.find(':'), w.size());
+            if (name == std::string::npos || colon <= name) continue;
+            const std::string option = lower(w.substr(name, colon - name)), value = colon < w.size() ? w.substr(colon + 1) : "";
+            if (option == "logger" || option == "l" || option == "distributedlogger" || option == "dl") add("MSBuild logger", value, "loaded into MSBuild");
+            else if (option == "target" || option == "t") {
+                std::string list = value;
+                std::replace(list.begin(), list.end(), ';', ' ');
+                for (auto& t : words(list)) out.vars.add("target " + t, "-target", line);
+            } else if (option == "property" || option == "p" || option == "restoreproperty" || option == "rp") {
+                for (size_t at = 0; at <= value.size();) {
+                    const size_t e = std::min(value.find(';', at), value.size());
+                    const std::string one = value.substr(at, e - at);
+                    at = e + 1;
+                    const size_t eq = one.find('=');
+                    if (eq == std::string::npos) continue;
+                    out.vars.add(one.substr(0, eq), one.substr(eq + 1), line);
+                    if (toolProperty(lower(one.substr(0, eq)))) add("tool setting " + one.substr(0, eq), one.substr(eq + 1), nullptr);
+                }
+            }
+        }
+    }
     return out;
 }
