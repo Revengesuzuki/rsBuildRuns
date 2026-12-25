@@ -17,7 +17,7 @@ static const struct {
 } known[] = {{".vcxproj", FileType::msbuild}, {".csproj", FileType::msbuild}, {".vbproj", FileType::msbuild}, {".fsproj", FileType::msbuild},
     {".props", FileType::msbuild}, {".targets", FileType::msbuild}, {".proj", FileType::msbuild}, {".vcxitems", FileType::msbuild},
     {".projitems", FileType::msbuild}, {".shproj", FileType::msbuild}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
-    {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal}};
+    {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal}};
 
 FileType fileType(const std::string& path) {
     const std::string p = lower(path);
@@ -127,18 +127,6 @@ void group(std::vector<Finding>& all) {
     all = std::move(out);
 }
 
-std::vector<std::string> words(const std::string& text) {
-    std::vector<std::string> out(1);
-    bool quoted = false;
-    for (char c : text) {
-        if (c == '"') { quoted = !quoted; continue; }
-        if (!quoted && (c == ' ' || c == '\n')) { if (!out.back().empty()) out.emplace_back(); continue; }
-        out.back() += c;
-    }
-    if (out.back().empty()) out.pop_back();
-    return out;
-}
-
 bool scriptName(const std::string& path) {
     for (auto* e : {".py", ".sh", ".bash", ".ps1", ".psm1", ".bat", ".cmd", ".pl", ".rb", ".js", ".mjs", ".cjs", ".ts", ".lua", ".php", ".vbs", ".exe", ".dll", ".jar", ".tcl", ".awk"})
         if (endsWith(path, e)) return true;
@@ -167,6 +155,17 @@ bool plainChange(const ValueChange& c) {
         return std::all_of(x.begin(), x.end(), [&](const std::string& w) { return w == "|" || y.count(w) || sourceFile(w); });
     };
     return fine(a, b) && fine(b, a);
+}
+
+// The same for a command whose text changed: everything else is there, and in the same order
+bool plainRewrite(const Command& was, const Command& now) {
+    if (was.cls != Command::Class::run || was.decides != now.decides || was.folder != now.folder || (now.decides.empty() && now.matters.empty())) return false;
+    auto rest = [](const Command& c) {
+        std::vector<std::string> w = words(shownText(c));
+        w.erase(std::remove_if(w.begin(), w.end(), [](const std::string& x) { return plainSetting(x) || sourceFile(x); }), w.end());
+        return w;
+    };
+    return rest(was) == rest(now);
 }
 
 // A new version number or one more source file handed to a program is not a new command.
@@ -252,11 +251,12 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         std::vector<Command> was, now;
     };
     std::vector<Pair> pairs;
+    const bool preset = std::any_of(changes.begin(), changes.end(), [](const FileChange& c) { return fileType(c.before) == FileType::presets || fileType(c.after) == FileType::presets; });
     std::map<std::string, Command> hits;
     for (int f = 0; f < static_cast<int>(now.size()); ++f) {
         const std::string& path = now.path(f);
         if (bad.count(path)) continue;
-        bool look = touched.count(f) > 0;
+        bool look = touched.count(f) > 0 || (preset && fileType(path) == FileType::cmake);
         const bool any = !now.read(f).commands.empty() || !now.read(f).calls.empty();
         if (!look && any && !changes.empty()) {
             const auto& s = now.seen(f);
@@ -321,6 +321,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
             }
             Finding f;
             const Command* same = nullptr;
+            bool rewrite = false;
             for (auto& o : p.was) {
                 if (o.kind != c.kind || shownText(o) != shownText(c)) continue;
                 if (o.folder == c.folder) { same = &o; break; }
@@ -334,13 +335,20 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                 if (f.changes.empty()) continue;
             } else {
                 double best = 0.5;
+                const Command* before = nullptr;
                 for (auto& o : p.was) {
                     if (o.kind != c.kind || here.count(key(o))) continue;
-                    if (const double l = likeness(o.text, c.text); l >= best) { best = l; f.was = o.text; }
+                    if (const double l = likeness(o.text, c.text); l >= best) { best = l; before = &o; }
+                }
+                if (before) {
+                    f.was = before->text;
+                    f.changes = valueChanges(*before, c);
+                    rewrite = plainRewrite(*before, c) && std::all_of(f.changes.begin(), f.changes.end(), plainChange);
+                    if (!rewrite) f.changes.clear();
                 }
             }
             f.command = c;
-            const bool setting = same && onlySetting(now, p.file, f);
+            const bool setting = (same || rewrite) && onlySetting(now, p.file, f);
             if (!setting && c.cls != Command::Class::files) fresh.insert(c.file + ":" + std::to_string(c.line));
             (c.cls == Command::Class::files ? rep.fileWork : setting ? rep.settings : rep.findings).push_back(std::move(f));
         }

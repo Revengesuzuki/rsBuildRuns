@@ -21,14 +21,30 @@ struct Snapshot {
     std::vector<File> files;
 };
 
+// The arguments of a CMake function that end up in one place
+struct Reach {
+    bool all = false;             // any argument can end up there
+    std::set<size_t> params;      // otherwise these
+    size_t rest = SIZE_MAX;       // and everything from here on
+    std::set<std::string> names;  // and what follows these keywords
+    bool any() const { return all || !params.empty() || rest != SIZE_MAX || !names.empty(); }
+    bool operator==(const Reach&) const = default;
+};
+// What cmake_parse_arguments looks for
+struct Keywords {
+    std::set<std::string> options, one, multi;
+    size_t from = 0;
+    bool operator==(const Keywords&) const = default;
+};
 // A CMake function that hands its arguments to a command
 struct Wrapper {
     std::string where;         // file:line of the command inside it
     std::string kind;          // execute_process, file(DOWNLOAD), ...
     Command::Class cls = Command::Class::run;
-    bool all = false;          // any argument can end up there
-    std::set<size_t> params;   // otherwise these
-    size_t rest = SIZE_MAX;    // and everything from here on
+    Reach program;             // what decides which program runs, or the address
+    Reach folder;              // where it runs
+    Reach text;                // the whole command, with its folder
+    Keywords keywords;
 };
 using Wrappers = std::map<std::string, std::vector<Wrapper>>;
 
@@ -56,7 +72,11 @@ private:
     std::vector<int> target(int from, const std::string& name) const;
     std::vector<Value> lookup(int file, const std::string& name);
     std::string unresolved(int file, const std::string& text, std::set<std::string>& done, const Function* fn);
-    bool wraps(int file, const Function& fn, const std::string& decides, Wrapper& w);
+    std::vector<Value> inside(int file, const Function& fn, const std::string& name) const;
+    bool keywords(int file, const Function& fn, Keywords& k) const;
+    Reach reach(int file, const Function& fn, const std::string& text, bool program, const Keywords* k) const;
+    bool wraps(int file, const Function& fn, const std::string& decides, const std::string& folder, const std::string& text, Wrapper& w) const;
+    std::string relevant(int file, const Call& c, const Wrapper& w, const Reach& r, bool withNames);
     void judge(int file, Command& c, const Wrappers& w);
 
     std::vector<Snapshot::File> files;
@@ -65,6 +85,6 @@ private:
     std::vector<std::vector<int>> includes, users;             // users: who includes it, or its parent folder
     std::vector<std::unique_ptr<std::set<int>>> seenCache, belowCache;
     std::map<FileType, std::unordered_map<std::string, std::vector<int>>> sets;  // variable to the files that set it
-    std::unordered_map<std::string, std::vector<Value>> cache;
+    std::unordered_map<std::string, std::vector<Value>> cache, given;  // given: by a preset
     std::vector<std::unordered_map<std::string, std::vector<Value>>> looked;
 };

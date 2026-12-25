@@ -127,6 +127,7 @@ std::string asText(const Report& r) {
         o += "Only a number, an on/off value or names of source files in the arguments changed, not counted:\n";
         for (auto& f : r.settings) {
             o += "  " + place(f.command.file, f.command.line) + "  " + oneLine(f.command.text, 120) + "\n";
+            if (!f.was.empty()) o += "    before: " + oneLine(f.was, 120) + "\n";
             for (auto& v : f.changes) o += "    " + printable(v.name) + ": " + oneLine(v.before, 80) + "  ->  " + oneLine(v.after, 80) + "\n";
         }
         o += "\n";

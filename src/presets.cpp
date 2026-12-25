@@ -2,25 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
-#include <set>
-
 #include "command.hpp"
 #include "json.hpp"
 #include "text.hpp"
 
 namespace {
-// Cache variables that decide which program builds, or bring in more CMake code
-bool cacheSetting(const std::string& n) {
-    static const std::set<std::string> ok{"CMAKE_TOOLCHAIN_FILE", "VCPKG_CHAINLOAD_TOOLCHAIN_FILE", "CMAKE_MAKE_PROGRAM", "CMAKE_LINKER", "CMAKE_AR",
-        "CMAKE_RANLIB", "CMAKE_PROJECT_TOP_LEVEL_INCLUDES", "CMAKE_PROJECT_INCLUDE", "CMAKE_PROJECT_INCLUDE_BEFORE"};
-    return ok.count(n) || endsWith(n, "_EXECUTABLE") ||
-        (startsWith(n, "CMAKE_") && toolName(n)) || (startsWith(n, "CMAKE_PROJECT_") && (endsWith(n, "_INCLUDE") || endsWith(n, "_INCLUDE_BEFORE")));
-}
-bool environmentSetting(const std::string& n) {
-    static const std::set<std::string> ok{"CC", "CXX", "OBJC", "OBJCXX", "FC", "RC", "ASM", "ASM_NASM", "CUDACXX", "HIPCXX", "ISPC", "CSC", "SWIFTC",
-        "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"};
-    return ok.count(n) || cacheSetting(n);
-}
 // Options for make, Ninja or MSBuild that name another compiler
 bool nativeSetting(const std::string& option) {
     const std::string l = lower(option);
@@ -52,10 +38,13 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
         const std::string& field = at[2];
         if (at.size() == 3 && (field == "toolchainFile" || field == "cmakeExecutable")) add("preset " + field, v, line);
         else if (field == "cacheVariables" && (at.size() == 4 || (at.size() == 5 && at[4] == "value"))) {
-            if (cacheSetting(at[3])) add("preset setting " + at[3], v, line);
+            out.cache.push_back({tidy(v), line, at[3], path, Value::Scope::cache});
+            if (buildSetting(at[3]) || endsWith(at[3], "_EXECUTABLE")) add("preset setting " + at[3], v, line);
+            else for (auto& o : loadingOptions(v)) add("compiler option", o, line);
         } else if (field == "environment" && at.size() == 4) {
             out.vars.add(at[3], v, line);
             if (environmentSetting(at[3])) add("preset environment " + at[3], v, line);
+            else for (auto& o : loadingOptions(v)) add("compiler option", o, line);
         } else if (field == "nativeToolOptions" && at.size() == 4 && nativeSetting(v)) add("preset nativeToolOptions", v, line);
     }};
     const bool ok = j.file();

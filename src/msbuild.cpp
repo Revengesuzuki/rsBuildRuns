@@ -38,6 +38,10 @@ public:
     void read(const XmlNode& root) {
         properties(root);
         walk(root, nullptr, false, "");
+        // Visual Studio can switch an event off and keep its text
+        for (auto& c : out.commands)
+            if (auto* use = out.vars.find(c.kind + "UseInBuild"))
+                for (auto& v : *use) c.condition += (c.condition.empty() ? "" : " and ") + v.name + " " + lower(v.text);
     }
 
 private:
@@ -94,6 +98,7 @@ private:
     }
 
     void item(const XmlNode& n) {
+        if (n.is("Analyzer")) { if (auto* a = n.attr("Include")) if (Command* c = add("Analyzer", a->value, a->line)) c->notes.push_back("loaded into the compiler"); }
         if (anyOf(n, {"PackageReference", "GlobalPackageReference"})) package(n);
         if (auto* a = n.attr("Command")) addShell(n.name, a->value, a->line);
         const std::string mine = condition;
@@ -109,7 +114,8 @@ private:
         const std::string l = lower(n.name);
         if (l == "prebuildevent" || l == "prelinkevent" || l == "postbuildevent" || (startsWith(l, "nmake") && endsWith(l, "commandline")))
             addShell(n.name, n.text, lineOf(n));
-        else if (endsWith(l, "toolexe") || endsWith(l, "toolpath"))
+        else if (l == "restoresources" || l == "restoreadditionalprojectsources") add("package source", n.text, lineOf(n), Command::Class::download);
+        else if (endsWith(l, "toolexe") || endsWith(l, "toolpath") || l == "executablepath" || startsWith(l, "custombefore") || startsWith(l, "customafter") || startsWith(l, "forceimport") || startsWith(l, "directorybuild"))
             tool("tool setting " + n.name, n.text, lineOf(n));
     }
 
@@ -142,16 +148,23 @@ private:
         }
     }
 
+    // A name we would not have read when it changed
+    static bool hidden(const std::string& file) {
+        const std::string l = lower(tidy(file));
+        if (fileType(l) == FileType::msbuild) return false;
+        const size_t slash = l.find_last_of("/\\"), dot = l.rfind('.');
+        return dot != std::string::npos && (slash == std::string::npos || dot > slash) && !endsWith(l, ")") && !endsWith(l, ".user") && !endsWith(l, ".sln") && !endsWith(l, ".slnx");
+    }
     void import(const XmlNode& n) {
         if (auto* s = n.attr("Sdk")) { sdk(s->value, s->line); return; }
         auto* p = n.attr("Project");
         if (!p) return;
         out.links.push_back({p->value});
-        if (fileType(p->value) == FileType::msbuild) return;
-        const std::string l = lower(tidy(p->value));
-        // a name we would not have read when it changed
-        const size_t slash = l.find_last_of("/\\"), dot = l.rfind('.');
-        if (dot == std::string::npos || (slash != std::string::npos && dot < slash) || endsWith(l, ")") || endsWith(l, ".user")) return;
+        if (const std::string where = tidy(p->value); startsWith(where, "\\\\") || where.find("://") != std::string::npos) {
+            add("Import", p->value, p->line, Command::Class::download);
+            return;
+        }
+        if (!hidden(p->value)) return;
         if (Command* c = add("Import", p->value, p->line)) c->notes.push_back("imported as build code, but its name is not one rsBuildRuns reads");
     }
 
@@ -172,6 +185,17 @@ private:
                 }
             }
         }
+        if (auto* a = n.attr("EnvironmentVariables")) {
+            std::string all = a->value;
+            std::replace(all.begin(), all.end(), ';', '\n');
+            for (auto& w : words(all)) if (environmentSetting(w.substr(0, w.find('=')))) { tool(n.name + " environment", a->value, a->line); break; }
+        }
+        // build code from a file that would not be noticed when it changes, or that is only written now
+        if (n.is("MSBuild")) if (auto* a = n.attr("Projects"); a && hidden(a->value)) add("MSBuild", a->value, a->line);
+        if (n.is("WriteLinesToFile")) if (auto* a = n.attr("File"); a && fileType(tidy(a->value)) == FileType::msbuild) {
+            auto* l = n.attr("Lines");
+            add("WriteLinesToFile", a->value + (l ? "\n" + l->value : ""), a->line);
+        }
         for (auto* name : {"ToolExe", "ToolPath"})
             if (auto* a = n.attr(name)) tool(n.name + " " + name, a->value, a->line);
     }
@@ -179,8 +203,12 @@ private:
     void walk(const XmlNode& n, const XmlNode* parent, bool target, const std::string& around) {
         condition = around;
         if (auto* c = n.attr("Condition"); c && !tidy(c->value).empty()) condition += (around.empty() ? "" : " and ") + tidy(c->value);
+        if (n.is("Target")) for (auto* when : {"BeforeTargets", "AfterTargets"})
+            if (auto* a = n.attr(when); a && !tidy(a->value).empty()) condition += (condition.empty() ? "" : " and ") + std::string(when) + " " + tidy(a->value);
+        if (n.is("AdditionalOptions")) for (auto& o : loadingOptions(n.text)) tool("compiler option", o, lineOf(n));
         const std::string mine = condition;
-        if (parent && parent->is("PropertyGroup")) property(n);
+        if (parent && parent->is("packageSources") && n.is("add")) { if (auto* a = n.attr("value"); a && lower(a->value).find("://api.nuget.org/v3/") == std::string::npos) add("package source", a->value, a->line, Command::Class::download); }
+        else if (parent && parent->is("PropertyGroup")) property(n);
         else if (parent && anyOf(*parent, {"ItemGroup", "ItemDefinitionGroup"})) item(n);
         else if (n.is("UsingTask")) usingTask(n);
         else if (parent && parent->is("packages") && n.is("package")) package(n);

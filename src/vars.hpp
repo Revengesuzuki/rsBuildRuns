@@ -19,6 +19,7 @@ struct Value {
         local   // inside a function or loop, nobody else sees it
     };
     Scope scope = Scope::file;
+    bool more = false;  // put behind what was there, as list(APPEND) does
 };
 using Values = std::map<std::string, std::vector<Value>>;
 
@@ -30,7 +31,7 @@ public:
     Vars() = default;
     explicit Vars(Style s) : style(s) {}
 
-    void add(std::string_view name, std::string value, int line, Value::Scope scope = Value::Scope::file);
+    void add(std::string_view name, std::string value, int line, Value::Scope scope = Value::Scope::file, bool more = false);
     const std::vector<Value>* find(std::string_view name) const;
     const Values& all() const { return values; }
     std::string key(std::string_view name) const;

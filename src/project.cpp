@@ -17,7 +17,8 @@ std::string folder(const std::string& p) {
 
 // Set by CMake itself, by find_package or by an imported toolchain
 bool cmakeOwn(const std::string& n) {
-    static const std::set<std::string> ok{"PERL", "PYTHON", "BASH", "WGET"};
+    // the last ones are what a preset can write
+    static const std::set<std::string> ok{"PERL", "PYTHON", "BASH", "WGET", "sourceDir", "sourceParentDir", "sourceDirName", "presetName", "generator", "hostSystemName", "fileDir", "dollar", "pathListSep"};
     // what a regular expression found or the caller passed, nobody knows from here
     if (startsWith(n, "CMAKE_MATCH_") || startsWith(n, "CMAKE_ARGV")) return false;
     return ok.count(n) || startsWith(n, "CMAKE_") || startsWith(n, "PROJECT_") || endsWith(n, "_EXECUTABLE") || endsWith(n, "_SOURCE_DIR") || endsWith(n, "_BINARY_DIR");
@@ -58,6 +59,7 @@ Project::Project(const Snapshot& s) : files(s.files) {
         byPath[files[i].path] = f;
         byName[lower(lastPart(files[i].path))].push_back(f);
         const FileType type = fileType(files[i].path);
+        for (auto& v : files[i].read->cache) given[v.name].push_back(v);
         for (auto& [name, vs] : files[i].read->vars.all()) {
             sets[type][name].push_back(f);
             if (type == FileType::cmake) for (auto& v : vs) if (v.scope == Value::Scope::cache) {
@@ -202,6 +204,9 @@ std::vector<Value> Project::lookup(int file, const std::string& key) {
         if (out.empty() && type == FileType::cmake)
             if (auto it = cache.find(key); it != cache.end()) out = it->second;
     }
+    // a preset sets the cache, so it does not win over a plain set()
+    if (fileType(path(file)) == FileType::cmake && std::all_of(out.begin(), out.end(), [](const Value& v) { return v.scope == Value::Scope::cache; }))
+        if (auto it = given.find(key); it != given.end()) out.insert(out.end(), it->second.begin(), it->second.end());
     memo[key] = out;
     return out;
 }
@@ -237,7 +242,7 @@ std::string Project::unresolved(int file, const std::string& text, std::set<std:
             if (cm ? cmakeOwn(k) : msbuildOwn(k)) continue;
             if (fn) {
                 if (k == "ARGN" || k == "ARGV" || std::find(fn->params.begin(), fn->params.end(), k) != fn->params.end()) continue;
-                if (std::any_of(fn->prefixes.begin(), fn->prefixes.end(), [&](const std::string& p) { return startsWith(k, p + "_"); })) continue;
+                if (std::any_of(fn->parses.begin(), fn->parses.end(), [&](const Function::Parse& p) { return startsWith(k, p.prefix + "_"); })) continue;
             }
             return cm ? "${" + n + "}" : "$(" + n + ")";
         }
@@ -247,40 +252,142 @@ std::string Project::unresolved(int file, const std::string& text, std::set<std:
     return "";
 }
 
-// Do the function's own arguments decide what this command runs?
-bool Project::wraps(int file, const Function& fn, const std::string& decides, Wrapper& w) {
+// The words that decide, of a text that may hold several commands
+static std::string programs(const std::string& text) {
+    std::string out, line = text;
+    std::replace(line.begin(), line.end(), ';', ' ');
+    for (auto& w : deciding(words(line))) out += (out.empty() ? "" : "\n") + w;
+    return out;
+}
+
+// The values a variable gets in this function, or else outside of every function
+std::vector<Value> Project::inside(int file, const Function& fn, const std::string& name) const {
+    const Extracted& e = read(file);
+    auto* own = e.vars.find(name);
+    if (!own) return {};
+    std::vector<Value> here, top;
+    for (auto& v : *own) {
+        if (v.line >= fn.line && v.line <= fn.end) here.push_back(v);
+        else if (std::none_of(e.functions.begin(), e.functions.end(), [&](const Function& f) { return v.line >= f.line && v.line <= f.end; })) top.push_back(v);
+    }
+    return !here.empty() ? here : !top.empty() ? top : *own;
+}
+
+// False when the keywords cannot be told from the file
+bool Project::keywords(int file, const Function& fn, Keywords& k) const {
+    if (fn.parses.size() != 1) return false;
+    const Function::Parse& p = fn.parses[0];
+    k.from = p.from;
     const Vars& v = read(file).vars;
-    std::vector<std::string> todo = v.names(decides);
+    for (auto [text, out] : {std::pair{&p.options, &k.options}, {&p.one, &k.one}, {&p.multi, &k.multi}}) {
+        std::vector<std::string> todo{*text};
+        for (size_t i = 0; i < todo.size(); ++i) {
+            if (i > 60) return false;
+            std::string t = todo[i];
+            std::replace(t.begin(), t.end(), ';', ' ');
+            for (auto& w : words(t)) {
+                if (w.find('$') == std::string::npos) { out->insert(w); continue; }
+                const auto names = v.names(w);
+                if (names.size() != 1 || w != "${" + names[0] + "}") return false;
+                const auto values = inside(file, fn, names[0]);
+                if (values.empty()) return false;
+                for (auto& x : values) todo.push_back(x.text);
+            }
+        }
+    }
+    return true;
+}
+
+// Which arguments of the function does this text use?
+Reach Project::reach(int file, const Function& fn, const std::string& text, bool program, const Keywords* k) const {
+    const Vars& v = read(file).vars;
+    Reach r;
+    std::vector<std::string> todo = v.names(text);
     std::set<std::string> done;
-    bool any = false;
     while (!todo.empty()) {
         const std::string n = todo.back();
         todo.pop_back();
         if (!done.insert(n).second) continue;
-        if (auto p = std::find(fn.params.begin(), fn.params.end(), n); p != fn.params.end()) {
-            w.params.insert(static_cast<size_t>(p - fn.params.begin()));
-            any = true;
-        } else if (n == "ARGN") {
-            w.rest = std::min(w.rest, fn.params.size());
-            any = true;
-        } else if (n == "ARGV" || std::any_of(fn.prefixes.begin(), fn.prefixes.end(), [&](const std::string& p) { return startsWith(n, p + "_"); })) {
-            w.all = any = true;
-        } else if (n.size() > 4 && startsWith(n, "ARGV") && n.find_first_not_of("0123456789", 4) == std::string::npos) {
-            w.params.insert(static_cast<size_t>(std::stoul(n.substr(4, 3))));
-            any = true;
-        } else if (auto* own = v.find(n)) {
-            for (auto& x : *own)
-                for (auto& m : v.names(x.text)) todo.push_back(m);
+        bool argument = true;
+        if (auto p = std::find(fn.params.begin(), fn.params.end(), n); p != fn.params.end()) r.params.insert(static_cast<size_t>(p - fn.params.begin()));
+        else if (n == "ARGN") r.rest = std::min(r.rest, fn.params.size());
+        else if (n == "ARGV") r.all = true;
+        else if (n.size() > 4 && startsWith(n, "ARGV") && n.find_first_not_of("0123456789", 4) == std::string::npos) r.params.insert(static_cast<size_t>(std::stoul(n.substr(4, 3))));
+        else {
+            argument = false;
+            for (auto& p : fn.parses) {
+                if (!startsWith(n, p.prefix + "_")) continue;
+                const std::string key = n.substr(p.prefix.size() + 1);
+                if (!k) r.all = argument = true;
+                else if (key == "UNPARSED_ARGUMENTS" || k->options.count(key) || k->one.count(key) || k->multi.count(key)) {
+                    r.names.insert(key);
+                    argument = true;
+                }
+            }
+        }
+        const auto own = inside(file, fn, n);
+        const bool starts = std::any_of(own.begin(), own.end(), [](const Value& x) { return !x.more && !x.text.empty() && x.text != "\"\""; });
+        for (auto& x : own) {
+            // an argument with a default, but not a variable of the same name elsewhere
+            if (argument && (x.line < fn.line || x.line > fn.end)) continue;
+            if (program && x.more && starts) continue;
+            for (auto& m : v.names(program ? programs(x.text) : x.text)) todo.push_back(m);
         }
     }
-    return any;
+    return r;
 }
 
-static std::string relevant(const Call& c, const Wrapper& w) {
-    std::string s;
-    for (size_t i = 0; i < c.args.size(); ++i)
-        if (w.all || i >= w.rest || w.params.count(i)) s += (s.empty() ? "" : " ") + c.args[i];
+// Do the function's own arguments end up in this command?
+bool Project::wraps(int file, const Function& fn, const std::string& decides, const std::string& folder, const std::string& text, Wrapper& w) const {
+    const bool known = keywords(file, fn, w.keywords);
+    if (!known) w.keywords = {};
+    const Keywords* k = known ? &w.keywords : nullptr;
+    w.program = reach(file, fn, decides, w.cls != Command::Class::download, k);
+    w.folder = reach(file, fn, folder, false, k);
+    w.text = reach(file, fn, text + "\n" + folder, false, k);
+    return w.program.any() || w.text.any();
+}
+
+// The arguments of a call that get there
+std::string Project::relevant(int file, const Call& c, const Wrapper& w, const Reach& r, bool withNames) {
+    std::string s, key;
+    bool single = false;
+    const Keywords& k = w.keywords;
+    auto brings = [&](const std::string& a) {
+        for (auto& [n, vs] : behind(file, a))
+            for (auto& v : vs) for (auto& x : words(v.text)) if (k.one.count(x) || k.multi.count(x)) return true;
+        return false;
+    };
+    for (size_t i = 0; i < c.args.size(); ++i) {
+        const std::string& a = c.args[i];
+        bool take = r.all || i >= r.rest || r.params.count(i);
+        if (!r.names.empty() && i >= k.from) {
+            const bool one = k.one.count(a) > 0, option = k.options.count(a) > 0;
+            if (one || option || k.multi.count(a)) {
+                key = option ? "" : a;
+                single = one;
+                take = take || (withNames && r.names.count(a));
+            } else {
+                // a variable that stands alone can bring its own keywords
+                take = take || r.names.count(key.empty() ? "UNPARSED_ARGUMENTS" : key) || (startsWith(a, "${") && (key.empty() || brings(a)));
+                if (single) { key.clear(); single = false; }
+            }
+        }
+        if (take) s += (s.empty() ? "" : " ") + a;
+    }
     return s;
+}
+
+// An option can make a program load or start something else, a file name or a title does not
+static bool hasOption(const std::string& text) {
+    for (auto& w : words(text)) if (w.size() > 1 && w[0] == '-' && !(w[1] >= '0' && w[1] <= '9')) return true;
+    return false;
+}
+
+// git describe and the like are asked about many folders, and none of them makes git run something else
+static bool asksGit(const Command& c) {
+    const std::string p = lower(c.decides.substr(0, c.decides.find('\n')));
+    return c.cls == Command::Class::files || p == "git" || endsWith(p, "/git") || p.find("git_executable") != std::string::npos;
 }
 
 Wrappers Project::wrappers() {
@@ -289,7 +396,7 @@ Wrappers Project::wrappers() {
     auto note = [&](const std::string& name, Wrapper w) {
         auto& v = out[name];
         for (auto& x : v)
-            if (x.all == w.all && x.params == w.params && x.rest == w.rest && x.cls == w.cls) return;
+            if (x.program == w.program && x.folder == w.folder && x.text == w.text && x.keywords == w.keywords && x.cls == w.cls) return;
         v.push_back(std::move(w));
         fresh.insert(name);
     };
@@ -300,11 +407,11 @@ Wrappers Project::wrappers() {
         if (e.functions.empty()) continue;
         withFunctions.push_back(f);
         for (auto& c : e.commands) {
-            if (c.function < 0 || c.need == Command::Need::nothing) continue;
-            Wrapper w{path(f) + ":" + std::to_string(c.line), c.kind, c.cls, false, {}, SIZE_MAX};
+            if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list) continue;
+            Wrapper w{path(f) + ":" + std::to_string(c.line), c.kind, c.cls, {}, {}, {}, {}};
             const Function& fn = e.functions[static_cast<size_t>(c.function)];
             // for a download the whole address counts, github.com/${who} is anybody
-            if (wraps(f, fn, c.cls == Command::Class::download ? c.text : c.decides, w)) note(fn.name, std::move(w));
+            if (wraps(f, fn, c.cls == Command::Class::download ? c.text : c.decides, asksGit(c) ? "" : c.folder, c.text, w)) note(fn.name, std::move(w));
         }
     }
     // a function that hands its arguments to such a function
@@ -319,8 +426,9 @@ Wrappers Project::wrappers() {
                 if (fn.name == c.name) continue;
                 const auto inner = out[c.name];
                 for (auto& x : inner) {
-                    Wrapper w{x.where, x.kind, x.cls, false, {}, SIZE_MAX};
-                    if (wraps(f, fn, relevant(c, x), w)) note(fn.name, std::move(w));
+                    Wrapper w{x.where, x.kind, x.cls, {}, {}, {}, {}};
+                    const std::string decides = relevant(f, c, x, x.program, false);
+                    if (wraps(f, fn, x.cls == Command::Class::download ? decides : programs(decides), relevant(f, c, x, x.folder, false), relevant(f, c, x, x.text, false), w)) note(fn.name, std::move(w));
                 }
             }
         }
@@ -332,7 +440,7 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
     const Extracted& e = read(file);
     const Function* fn = c.function >= 0 ? &e.functions[static_cast<size_t>(c.function)] : nullptr;
     c.file = path(file);
-    c.values = behind(file, c.text);
+    c.values = behind(file, c.matters.empty() ? c.text : c.matters);
     if (c.cls == Command::Class::files) {
         bool plain = !e.vars.find("CMAKE_COMMAND");
         for (auto& [n, vs] : c.values)
@@ -345,6 +453,7 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         c.unknown = true;
         c.notes.insert(c.notes.begin(), why);
     };
+    if (c.need == Command::Need::list) return;
     if (c.need == Command::Need::source) {
         for (auto& [n, vs] : c.values)
             for (auto& v : vs) if (v.text.find("://") != std::string::npos) return;
@@ -366,11 +475,17 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
         if (it == w.end()) continue;
         // the first one that says something is enough, the text is the same for all
         const Wrapper* best = nullptr;
-        for (auto& x : it->second) if (!relevant(c, x).empty() && (!best || x.all || relevant(c, x).size() > relevant(c, *best).size())) best = &x;
+        std::string matters;
+        for (auto& x : it->second) {
+            // the function's own command is judged where it stands, here only what this call decides
+            if (relevant(file, c, x, x.program, false).empty() && relevant(file, c, x, x.folder, false).empty() && !hasOption(relevant(file, c, x, x.text, false))) continue;
+            std::string t = relevant(file, c, x, x.text, true);
+            if (!best || t.size() > matters.size()) { best = &x; matters = std::move(t); }
+        }
         if (!best) continue;
-        if (best->cls == Command::Class::download && best->all) {
+        if (best->cls == Command::Class::download && (best->text.all || !best->text.names.empty())) {
             // named arguments, but none of them looks like an address
-            std::string t = relevant(c, *best);
+            std::string t = matters;
             for (auto& [n, vs] : behind(file, t)) for (auto& v : vs) t += " " + v.text;
             if (t.find_first_of("/:") == std::string::npos) continue;
         }
@@ -382,11 +497,18 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
         k.need = Command::Need::nothing;
         k.function = c.function;
         k.condition = c.condition;
-        k.matters = relevant(c, *best);
+        k.matters = matters;
+        k.decides = relevant(file, c, *best, best->program, false);
         k.notes.push_back("a function of this project, its arguments end up in " + best->kind + " at " + best->where);
         out.push_back(std::move(k));
     }
     for (auto& c : out) judge(file, c, w);
+    out.erase(std::remove_if(out.begin(), out.end(), [](const Command& c) {
+        if (c.need != Command::Need::list) return false;
+        for (auto& [n, vs] : c.values)
+            for (auto& v : vs) for (auto& x : words(v.text)) if (x == "COMMAND") return false;
+        return true;
+    }), out.end());
     std::stable_sort(out.begin(), out.end(), [](const Command& a, const Command& b) { return a.line < b.line; });
     return out;
 }

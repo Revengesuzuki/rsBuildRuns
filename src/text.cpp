@@ -42,6 +42,18 @@ std::string tidy(std::string_view s) {
     return out;
 }
 
+std::vector<std::string> words(std::string_view text) {
+    std::vector<std::string> out(1);
+    bool quoted = false;
+    for (char c : text) {
+        if (c == '"') { quoted = !quoted; continue; }
+        if (!quoted && (c == ' ' || c == '\n')) { if (!out.back().empty()) out.emplace_back(); continue; }
+        out.back() += c;
+    }
+    if (out.back().empty()) out.pop_back();
+    return out;
+}
+
 size_t longestPadding(std::string_view s) {
     size_t best = 0, run = 0;
     bool text = false;
