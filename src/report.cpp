@@ -5,6 +5,8 @@
 #include "report.hpp"
 
 #include <algorithm>
+#include <map>
+#include <set>
 
 #include "text.hpp"
 
@@ -58,6 +60,30 @@ void one(std::string& o, const Finding& f) {
     for (auto& n : c.notes) o += "  " + std::string(c.unknown && &n == &c.notes.front() ? "cannot tell: " : "note: ") + printable(n) + "\n";
 }
 
+// The findings of a folder that is new as a whole, one line each
+void many(std::string& o, const std::vector<const Finding*>& all, size_t width) {
+    std::set<std::string> files;
+    size_t down = 0;
+    for (auto* f : all) {
+        files.insert(f->command.file);
+        down += f->command.cls == Command::Class::download;
+    }
+    const std::string& folder = all.front()->brought;
+    o += printable(folder) + "/  " + std::to_string(all.size()) + " new commands" + (down ? ", " + count(down, "of them a download", "of them downloads") : "") + ", in " +
+        count(files.size(), "build file", "build files") + ". This folder had none before.\n";
+    std::string last;
+    for (auto* f : all) {
+        const Command& c = f->command;
+        if (c.file != last) o += "  " + printable(last = c.file) + "\n";
+        o += "    line " + std::to_string(c.line) + "  " + printable(c.kind) + (c.unknown ? " (cannot tell)" : "") + "  " + oneLine(c.text, width) + (c.folder.empty() ? "" : "  runs in " + oneLine(c.folder, 100)) + "\n";
+    }
+}
+std::map<std::string, std::vector<const Finding*>> brought(const Report& r) {
+    std::map<std::string, std::vector<const Finding*>> out;
+    for (auto& f : r.findings) if (!f.brought.empty()) out[f.brought].push_back(&f);
+    return out;
+}
+
 std::string summary(const Report& r) {
     const std::string files = count(static_cast<size_t>(r.buildFiles), "build file", "build files");
     std::string s;
@@ -67,6 +93,7 @@ std::string summary(const Report& r) {
         s = count(r.findings.size(), "new or changed command", "new or changed commands");
         if (down) s += ", " + count(down, "of them a download", "of them downloads");
         s += ", in " + files + " that changed.";
+        for (auto& [folder, all] : brought(r)) s += " " + std::to_string(all.size()) + " of them came with " + printable(folder) + "/.";
     } else if (r.buildFiles == 0) s = "This change touches no build file that rsBuildRuns reads.";
     else if (r.unread.empty()) s = "No new commands in the " + files + " that changed.";
     if (!r.unread.empty()) s += (s.empty() ? "" : " ") + ("Not checked: " + count(r.unread.size(), "file", "files") + " that could not be read.");
@@ -102,11 +129,26 @@ std::string escapeProperty(const std::string& s) {
     }
     return o;
 }
+// How much of two long conditions is the same, up to the last " and " they share
+size_t sameStart(const std::string& a, const std::string& b) {
+    size_t n = 0;
+    while (n < a.size() && n < b.size() && a[n] == b[n]) ++n;
+    const size_t cut = n < 60 ? std::string::npos : a.rfind(" and ", n - 4);
+    return cut == std::string::npos || cut + 5 > n ? 0 : cut + 1;
+}
+std::string what(const Switched& s) {
+    const ValueChange& v = s.change;
+    const std::string name = printable(v.name), was = oneLine(v.before, 200), now = oneLine(v.after, 200);
+    if (v.name == "file") return "brings in " + printable(s.command.file) + ", when: " + now + (was.empty() ? ". Nothing did before" : "\n    before when: " + was);
+    if (v.name.find(' ') != std::string::npos) return name + " was not used before, now by " + now;
+    return name + (!v.line ? " was " + was + ", now nothing here sets it" : was.empty() ? " is now " + now : ": " + was + "  ->  " + now);
+}
 }  // namespace
 
 std::string asText(const Report& r) {
     std::string o;
-    for (auto& f : r.findings) { one(o, f); o += "\n"; }
+    for (auto& f : r.findings) if (f.brought.empty()) { one(o, f); o += "\n"; }
+    for (auto& [folder, all] : brought(r)) { many(o, all, 300); o += "\n"; }
     if (!r.unread.empty()) {
         o += "Could not be read, so nothing in it was checked:\n";
         for (auto& u : r.unread) o += "  " + place(u.file, u.line) + "  " + printable(u.why) + "\n";
@@ -119,8 +161,22 @@ std::string asText(const Report& r) {
     }
     if (!r.conditions.empty()) {
         o += "The same command under another condition, not counted:\n";
-        for (auto& x : r.conditions)
-            o += "  " + place(x.command.file, x.command.line) + "  " + oneLine(x.command.text, 120) + "\n    when " + oneLine(x.after, 200) + "\n    before " + oneLine(x.before, 200) + "\n";
+        for (auto& x : r.conditions) {
+            const size_t skip = sameStart(x.after, x.before);
+            const std::string dots = skip ? "... " : "";
+            o += "  " + place(x.command.file, x.command.line) + "  " + oneLine(x.command.text, 120) + "\n    when " + dots + oneLine(x.after.substr(skip), 200) + "\n    before " + dots + oneLine(x.before.substr(skip), 200) + "\n";
+            if (!x.also.empty()) o += "    and the same for " + count(x.also.size(), "more command", "more commands") + " in this file\n";
+        }
+        o += "\n";
+    }
+    if (!r.switched.empty()) {
+        o += "Commands that are the same, but what decides whether they run changed, not counted:\n";
+        for (auto& s : r.switched) {
+            const ValueChange& v = s.change;
+            o += "  " + (v.line ? place(v.file, v.line) + "  " : std::string()) + what(s);
+            o += "\n    for " + place(s.command.file, s.command.line) + "  " + oneLine(s.command.text, 120) + "\n";
+            if (!s.also.empty()) o += "    and " + count(s.also.size(), "more command", "more commands") + "\n";
+        }
         o += "\n";
     }
     if (!r.settings.empty()) {
@@ -176,20 +232,34 @@ std::string asJson(const Report& r) {
         for (size_t i = 0; i < f.also.size(); ++i) o += std::string(i ? "," : "") + "{\"file\":" + quote(f.also[i].file) + ",\"line\":" + std::to_string(f.also[i].line) + "}";
         o += "],\"notes\":[";
         for (size_t i = 0; i < c.notes.size(); ++i) o += (i ? "," : "") + quote(c.notes[i]);
-        return o + "]}";
+        o += "]";
+        if (!f.brought.empty()) o += ",\"newFolder\":" + quote(f.brought);
+        return o + "}";
     };
     auto list = [](const auto& v, auto each) {
         std::string o = "[";
         for (size_t i = 0; i < v.size(); ++i) o += (i ? ",\n  " : "\n  ") + each(v[i]);
         return o + (v.empty() ? "]" : "\n ]");
     };
+    auto places = [](const std::vector<Place>& all) {
+        std::string o = "[";
+        for (auto& p : all) o += std::string(o.size() > 1 ? "," : "") + "{\"file\":" + quote(p.file) + ",\"line\":" + std::to_string(p.line) + "}";
+        return o + "]";
+    };
     std::string o = "{\"buildFiles\":" + std::to_string(r.buildFiles);
     o += ",\n \"findings\":" + list(r.findings, finding);
     o += ",\n \"scripts\":" + list(r.scripts, [](const Script& s) {
         return "{\"script\":" + quote(s.file) + ",\"file\":" + quote(s.command.file) + ",\"line\":" + std::to_string(s.command.line) + ",\"command\":" + quote(s.command.text) + "}";
     });
-    o += ",\n \"conditions\":" + list(r.conditions, [](const Conditional& c) {
-        return "{\"file\":" + quote(c.command.file) + ",\"line\":" + std::to_string(c.command.line) + ",\"command\":" + quote(c.command.text) + ",\"before\":" + quote(c.before) + ",\"after\":" + quote(c.after) + "}";
+    o += ",\n \"conditions\":" + list(r.conditions, [&](const Conditional& c) {
+        return "{\"file\":" + quote(c.command.file) + ",\"line\":" + std::to_string(c.command.line) + ",\"command\":" + quote(c.command.text) + ",\"before\":" + quote(c.before) + ",\"after\":" + quote(c.after) + ",\"also\":" + places(c.also) + "}";
+    });
+    o += ",\n \"switched\":" + list(r.switched, [](const Switched& s) {
+        auto& v = s.change;
+        std::string t = "{\"name\":" + quote(v.name) + ",\"file\":" + quote(v.file) + ",\"line\":" + std::to_string(v.line) + ",\"before\":" + quote(v.before) + ",\"after\":" + quote(v.after) +
+            ",\"command\":" + quote(s.command.text) + ",\"commands\":[{\"file\":" + quote(s.command.file) + ",\"line\":" + std::to_string(s.command.line) + "}";
+        for (auto& p : s.also) t += ",{\"file\":" + quote(p.file) + ",\"line\":" + std::to_string(p.line) + "}";
+        return t + "]}";
     });
     o += ",\n \"settings\":" + list(r.settings, finding);
     o += ",\n \"fileWork\":" + list(r.fileWork, finding);
@@ -210,6 +280,7 @@ std::string asGithub(const Report& r, const std::string& token, bool reportOnly)
     // the report holds text from the pull request, so the runner must not act on it
     std::string o = "::stop-commands::" + token + "\n" + asText(r) + "::" + token + "::\n";
     for (auto& f : r.findings) {
+        if (!f.brought.empty()) continue;
         const Command& c = f.command;
         int line = c.line;
         std::string file = c.file;
@@ -221,8 +292,17 @@ std::string asGithub(const Report& r, const std::string& token, bool reportOnly)
         o += std::string(reportOnly ? "::warning" : "::error") + " file=" + escapeProperty(printable(file)) + ",line=" + std::to_string(line) + ",title=" +
             escapeProperty(printable(c.kind) + ", " + change(f)) + "::" + escapeData(clip(msg, 1500)) + "\n";
     }
+    for (auto& [folder, all] : brought(r)) {
+        std::string msg;
+        many(msg, all, 100);
+        const Command& c = all.front()->command;
+        o += std::string(reportOnly ? "::warning" : "::error") + " file=" + escapeProperty(printable(c.file)) + ",line=" + std::to_string(c.line) + ",title=" +
+            escapeProperty("Many new commands in " + printable(folder)) + "::" + escapeData(clip(msg, 1500)) + "\n";
+    }
     for (auto& s : r.scripts)
         o += "::notice file=" + escapeProperty(printable(s.file)) + ",line=1,title=Part of the build::" + escapeData("Named by the command at " + place(s.command.file, s.command.line) + "\n" + oneLine(s.command.text, 300)) + "\n";
+    for (auto& s : r.switched) if (s.change.line)
+        o += "::notice file=" + escapeProperty(printable(s.change.file)) + ",line=" + std::to_string(s.change.line) + ",title=Decides whether a command runs::" + escapeData(what(s) + "\nfor " + place(s.command.file, s.command.line) + "  " + oneLine(s.command.text, 300)) + "\n";
     for (auto& p : r.packages)
         o += "::notice file=" + escapeProperty(printable(p.file)) + ",line=" + std::to_string(p.package.line) + ",title=New NuGet package::" + escapeData(packageName(p.package) + " can bring build commands of its own") + "\n";
     for (auto& u : r.unread)

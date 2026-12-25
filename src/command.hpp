@@ -9,7 +9,7 @@
 
 #include "vars.hpp"
 
-enum class FileType { none, msbuild, cmake, presets, unreal };
+enum class FileType { none, msbuild, cmake, presets, globaljson, unreal };
 FileType fileType(const std::string& path);
 // The same names as git patterns
 std::vector<std::string> buildFilePatterns();
@@ -33,6 +33,7 @@ struct Command {
     Need need = Need::nothing;
     std::string decides = {};    // the part of the text that need is about
     std::string condition = {};  // the conditions around it
+    std::string target = {};     // the target it belongs to, when that one waits for somebody to name it
     int function = -1;           // the CMake function it stands in
     bool unknown = false;
     std::vector<std::string> notes = {};
@@ -67,7 +68,10 @@ struct Package {
     int line = 0;
 };
 struct Link {
-    std::string target;  // what include() or Import names, variables and all
+    std::string target;     // what include() or Import names, variables and all
+    int line = 0;
+    std::string condition = {};
+    bool below = false;     // add_subdirectory, whose variables stay there
 };
 
 // One file on its own, before anything is looked up in other files
@@ -87,8 +91,10 @@ struct Extracted {
 
 Extracted extract(const std::string& path, const std::string& raw);
 Extracted extractMsbuild(const std::string& text);
+Extracted extractResponseFile(const std::string& text);
 Extracted extractCmake(const std::string& path, const std::string& text);
 Extracted extractPresets(const std::string& path, const std::string& text);
+Extracted extractGlobalJson(const std::string& text);
 Extracted extractUnreal(const std::string& text);
 
 // Could this word start something, or reach outside the project, when a shell sees it?

@@ -224,7 +224,12 @@ private:
         if (c.name == "set" && a.size() > 1 && !startsWith(a[0].t, "ENV{")) out.vars.add(a[0].t, until(1, {"CACHE", "PARENT_SCOPE"}), a[0].line, has("CACHE") ? Scope::cache : has("PARENT_SCOPE") ? Scope::file : here);
         else if (c.name == "option") out.vars.add(a[0].t, a.size() > 2 ? a[2].t : "OFF", c.line, Scope::cache);
         else if (c.name == "find_program") out.vars.add(a[0].t, "find_program " + until(1, {"DOC", "REQUIRED"}), c.line, Scope::cache);
-        else if ((c.name == "list" || c.name == "string") && a.size() > 2 && (a[0].t == "APPEND" || a[0].t == "PREPEND" || a[0].t == "CONCAT"))
+        else if (c.name == "string" && a.size() > 2 && (a[0].t == "APPEND" || a[0].t == "PREPEND" || a[0].t == "CONCAT")) {
+            // nothing goes between the pieces
+            std::string all;
+            for (size_t i = 2; i < a.size(); ++i) all += a[i].t;
+            out.vars.add(a[1].t, all, c.line, here, a[0].t == "APPEND");
+        } else if (c.name == "list" && a.size() > 2 && (a[0].t == "APPEND" || a[0].t == "PREPEND"))
             out.vars.add(a[1].t, join(a, 2, a.size()), c.line, here, a[0].t == "APPEND");
         else if ((c.name == "list" && a[0].t == "INSERT" && a.size() > 3)) out.vars.add(a[1].t, join(a, 3, a.size()), c.line, here, true);
         else if (c.name == "string" && a[0].t == "REPLACE" && a.size() > 4) out.vars.add(a[3].t, join(a, 4, a.size()) + " with " + shown(a[1]) + " -> " + shown(a[2]), c.line, here);
@@ -456,8 +461,17 @@ private:
         const std::string& n = c.name;
         options(c);
         if (n == "execute_process") commands(c, executeWords, 0);
-        else if (n == "add_custom_command") commands(c, customCommandWords, 0);
-        else if (n == "add_custom_target") commands(c, customTargetWords, a.size() > 1 && a[1].t == "ALL" ? 2 : 1);
+        else if (n == "add_custom_command") { commands(c, customCommandWords, 0); needs(c, customCommandWords); }
+        else if (n == "add_custom_target") {
+            const bool all = a.size() > 1 && a[1].t == "ALL";
+            const size_t first = out.commands.size();
+            commands(c, customTargetWords, all ? 2 : 1);
+            for (size_t i = first; i < out.commands.size(); ++i) out.commands[i].target = a[0].t;
+            if (all) use("target " + a[0].t, "ALL", c.line);
+            needs(c, customTargetWords);
+        }
+        else if (n == "add_dependencies") for (size_t i = 1; i < a.size(); ++i) use("target " + a[i].t, "add_dependencies of " + a[0].t, a[i].line);
+        else if (n == "add_subdirectory" && !a.empty()) out.links.push_back({a[0].t, c.line, condition(), true});
         else if (n == "externalproject_add_step") commands(c, stepWords, 0);
         else if (n == "exec_program") command(n, a, 0, a.size(), c.line);
         else if (n == "try_run") add(n, join(a, 0, a.size()), c.line);
@@ -496,7 +510,7 @@ private:
                 look(k);
             }
         } else if (n == "include" && !a.empty()) {
-            out.links.push_back({a[0].t});
+            out.links.push_back({a[0].t, c.line, condition()});
             const std::string l = lower(a[0].t);
             const size_t slash = l.find_last_of('/'), dot = l.rfind('.');
             if (dot != std::string::npos && (slash == std::string::npos || dot > slash) && !endsWith(l, "}") && fileType(l) != FileType::cmake)
@@ -508,7 +522,9 @@ private:
             size_t i = 0;
             while (i < a.size() && a[i].t != "PROPERTY" && a[i].t != "PROPERTIES") ++i;
             const bool pairs = i < a.size() && a[i].t == "PROPERTIES";
+            const size_t targets = i;
             for (++i; i + 1 < a.size(); i += 2) {
+                if (a[i].t == "EXCLUDE_FROM_ALL") for (size_t k = 0; k < targets; ++k) use("target " + a[k].t, "EXCLUDE_FROM_ALL " + a[i + 1].t, a[i].line);
                 if (toolName(a[i].t)) {
                     std::vector<Arg> v = pairs ? std::vector<Arg>{a[i + 1]} : std::vector<Arg>(a.begin() + static_cast<long>(i) + 1, a.end());
                     setting(a[i].t, v, 0);
@@ -526,10 +542,19 @@ private:
             else if (std::any_of(a.begin(), a.end(), [](const Arg& x) { return x.t == "${ARGN}"; })) parse.from = f.params.size();
             f.parses.push_back(std::move(parse));
         } else if (!common.count(n)) {
+            use("function " + n, "a call", c.line);
             ::Call call{n, {}, c.line + shift, function, condition()};
             for (auto& x : a) call.args.push_back(shown(x));
             out.calls.push_back(std::move(call));
         }
+    }
+
+    // Somebody names this target or function. Kept as a variable, so that a change is found like any other.
+    void use(const std::string& what, const std::string& by, int line) { out.vars.add(what, by, line + shift, Scope::cache); }
+
+    void needs(const Statement& c, const Words& words) {
+        for (size_t i = 0; i < c.a.size(); ++i)
+            if (c.a[i].t == "DEPENDS") for (++i; i < c.a.size() && !words.count(c.a[i].t); ++i) use("target " + c.a[i].t, "DEPENDS of " + (c.name == "add_custom_target" ? c.a[0].t : c.name), c.a[i].line);
     }
 
     // if, else, function and their ends. True when there is nothing more to see in it.
@@ -538,11 +563,20 @@ private:
         if (n == "if") ifs.push_back({join(c.a, 0, c.a.size()), ""});
         else if (n == "elseif" && !ifs.empty()) ifs.back().second = "elseif " + join(c.a, 0, c.a.size());
         else if (n == "else" && !ifs.empty()) ifs.back().second = "else";
-        else if (n == "endif" && !ifs.empty()) ifs.pop_back();
+        else if (n == "while") ifs.push_back({join(c.a, 0, c.a.size()), ""});
+        else if ((n == "endif" || n == "endwhile") && !ifs.empty()) ifs.pop_back();
+        else if (n == "return") {
+            // if(NOT DOCS) return() endif() is a condition for all that follows
+            const std::string when = around();
+            std::string& all = left[function >= 0];
+            const std::string rest = when.empty() ? "behind return()" : "not (" + when + ")";
+            if (all.find(rest) == std::string::npos) all += (all.empty() ? "" : " and ") + rest;
+        }
         else if ((n == "function" || n == "macro") && !c.a.empty()) {
             Function f{lower(c.a[0].t), {}, {}, c.line, INT_MAX, n == "macro"};
             for (size_t i = 1; i < c.a.size(); ++i) f.params.push_back(c.a[i].t);
             function = static_cast<int>(out.functions.size());
+            left[1].clear();
             out.functions.push_back(std::move(f));
         } else if (n == "endfunction" || n == "endmacro") {
             if (function >= 0) out.functions[static_cast<size_t>(function)].end = c.line;
@@ -552,6 +586,11 @@ private:
         return true;
     }
     std::string condition() const {
+        const std::string& gone = left[function >= 0];
+        const std::string in = around();
+        return gone.empty() || in.empty() ? gone + in : gone + " and " + in;
+    }
+    std::string around() const {
         std::string s;
         for (auto& [first, now] : ifs) s += (s.empty() ? "" : " and ") + (now.empty() ? first : now == "else" ? "not (" + first + ")" : now.substr(7));
         return s;
@@ -567,6 +606,7 @@ private:
 
     Extracted& out;
     std::vector<std::pair<std::string, std::string>> ifs;
+    std::string left[2];  // what holds once a return() was passed, in the file and in the function
     int function = -1;
     std::string prefix;
     int shift = 0, depth = 0;
@@ -658,7 +698,8 @@ Extracted extractCmake(const std::string& path, const std::string& text) {
         // config.h.cmake is a header to fill in. CMake could not run it either.
         std::string name = p.substr(p.find_last_of('/') + 1);
         name.erase(name.rfind(".cmake") == std::string::npos ? 0 : name.rfind(".cmake"));
-        for (auto* e : {".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".in", ".xml", ".pc", ".rc", ".json", ".plist", ".py", ".sh", ".txt", ".yml", ".html"})
+        for (auto* e : {".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".in", ".xml", ".pc", ".rc", ".json", ".plist", ".py", ".sh", ".txt", ".yml", ".html",
+                ".iss", ".iss6", ".ini", ".cfg", ".conf", ".desktop", ".service", ".pod", ".md", ".yaml", ".nsi", ".nsh", ".wxs", ".qrc", ".bat", ".ps1", ".spec", ".java", ".cs", ".js", ".css", ".svg", ".tex"})
             out.notScript = out.notScript || endsWith(name, e);
         out.error = lex.error;
         out.errorLine = lex.line;

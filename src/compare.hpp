@@ -30,6 +30,7 @@ struct Finding {
     std::string was;        // the command it seems to replace
     std::vector<ValueChange> changes;
     std::vector<Place> also;  // other commands changed by the same variable
+    std::string brought = {};  // a folder that had no build files before and brings many commands at once
 };
 struct Moved {
     Command command;
@@ -38,6 +39,13 @@ struct Moved {
 struct Conditional {
     Command command;
     std::string before, after;
+    std::vector<Place> also;  // others in the file whose condition changed in the same way
+};
+// Something decides now that a command runs, or may run, that is the same as before
+struct Switched {
+    ValueChange change;
+    Command command;          // the first of them
+    std::vector<Place> also;  // the others
 };
 struct Script {
     std::string file;  // changed, and named in a command that is not
@@ -59,6 +67,7 @@ struct Report {
     // seen, but not counted
     std::vector<Script> scripts;
     std::vector<Conditional> conditions;
+    std::vector<Switched> switched;
     std::vector<Finding> settings;  // only a number, an on/off value or names of source files in the arguments changed
     std::vector<Finding> fileWork;
     std::vector<Moved> moved;

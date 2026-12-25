@@ -5,6 +5,7 @@
 #include "compare.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <set>
 #include <sstream>
@@ -17,7 +18,7 @@ static const struct {
 } known[] = {{".vcxproj", FileType::msbuild}, {".csproj", FileType::msbuild}, {".vbproj", FileType::msbuild}, {".fsproj", FileType::msbuild},
     {".props", FileType::msbuild}, {".targets", FileType::msbuild}, {".proj", FileType::msbuild}, {".vcxitems", FileType::msbuild},
     {".projitems", FileType::msbuild}, {".shproj", FileType::msbuild}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
-    {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal}};
+    {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal}};
 
 FileType fileType(const std::string& path) {
     const std::string p = lower(path);
@@ -25,6 +26,7 @@ FileType fileType(const std::string& path) {
         if (endsWith(p, k.tail)) return k.type;
     // CMakePresets.json can include files of any name, most say what they are
     if (endsWith(p, ".json") && p.find("preset") != std::string::npos) return FileType::presets;
+    if (p.substr(p.find_last_of('/') + 1) == "global.json") return FileType::globaljson;
     return FileType::none;
 }
 
@@ -32,6 +34,7 @@ std::vector<std::string> buildFilePatterns() {
     std::vector<std::string> out;
     for (auto& k : known) out.push_back(std::string("*") + k.tail);
     out.push_back("*preset*.json");
+    out.push_back("*global.json");
     return out;
 }
 
@@ -42,9 +45,10 @@ Extracted extract(const std::string& path, const std::string& raw) {
     if (!text) { out.error = "not a text file"; return out; }
     if (tidy(*text).empty()) return out;
     switch (fileType(path)) {
-        case FileType::msbuild: return extractMsbuild(*text);
+        case FileType::msbuild: return endsWith(lower(path), ".rsp") ? extractResponseFile(*text) : extractMsbuild(*text);
         case FileType::cmake: return extractCmake(path, *text);
         case FileType::presets: return extractPresets(path, *text);
+        case FileType::globaljson: return extractGlobalJson(*text);
         case FileType::unreal: return extractUnreal(*text);
         case FileType::none: break;
     }
@@ -57,9 +61,9 @@ std::set<std::string> texts(const std::vector<Value>* v) {
     if (v) for (auto& x : *v) s.insert(x.text);
     return s;
 }
-const std::vector<Value>* valuesOf(const Command& c, const std::string& name) {
-    auto it = c.values.find(name);
-    return it == c.values.end() ? nullptr : &it->second;
+const std::vector<Value>* valuesOf(const Values& all, const std::string& name) {
+    auto it = all.find(name);
+    return it == all.end() ? nullptr : &it->second;
 }
 
 const std::string& shownText(const Command& c) { return c.matters.empty() ? c.text : c.matters; }
@@ -72,19 +76,16 @@ std::string key(const Command& c) {
     return k;
 }
 
-std::vector<ValueChange> valueChanges(const Command& was, const Command& now) {
+std::vector<ValueChange> valueChanges(const Values& was, const Values& now, bool inBoth = false) {
     std::vector<ValueChange> out;
-    if (was.folder != now.folder)
-        out.push_back({fileType(now.file) == FileType::msbuild ? "WorkingDirectory" : "WORKING_DIRECTORY", now.file, now.folderLine, was.folder, now.folder});
     std::set<std::string> names;
-    for (auto& [n, v] : was.values) names.insert(n);
-    for (auto& [n, v] : now.values) names.insert(n);
+    for (auto& [n, v] : was) names.insert(n);
+    for (auto& [n, v] : now) names.insert(n);
     for (auto& n : names) {
         auto *a = valuesOf(was, n), *b = valuesOf(now, n);
         const auto ta = texts(a), tb = texts(b);
         if (ta == tb) continue;
-        // the text names another variable now, that change is listed by itself
-        if (was.folder != now.folder && (!a || !b)) continue;
+        if (inBoth && (!a || !b)) continue;
         ValueChange c{b ? b->front().name : a->front().name, "", 0, "", ""};
         for (auto& t : ta) if (!tb.count(t)) c.before += (c.before.empty() ? "" : " | ") + t;
         if (b) for (auto& x : *b) if (!ta.count(x.text)) {
@@ -97,15 +98,24 @@ std::vector<ValueChange> valueChanges(const Command& was, const Command& now) {
     }
     return out;
 }
+std::vector<ValueChange> valueChanges(const Command& was, const Command& now) {
+    if (was.folder == now.folder) return valueChanges(was.values, now.values);
+    // the text names another variable then, that change is listed by itself
+    auto out = valueChanges(was.values, now.values, true);
+    out.insert(out.begin(), {fileType(now.file) == FileType::msbuild ? "WorkingDirectory" : "WORKING_DIRECTORY", now.file, now.folderLine, was.folder, now.folder});
+    return out;
+}
 
-double likeness(const std::string& a, const std::string& b) {
+double likeness(const Command& was, const Command& now) {
+    // an SDK package is written name/version
+    if (now.kind == "SDK package") return lower(was.text.substr(0, was.text.find('/'))) == lower(now.text.substr(0, now.text.find('/')));
     auto words = [](const std::string& s) {
         std::multiset<std::string> w;
         std::istringstream is(s);
         for (std::string x; is >> x;) w.insert(x);
         return w;
     };
-    const auto x = words(a), y = words(b);
+    const auto x = words(was.text), y = words(now.text);
     std::vector<std::string> both;
     std::set_intersection(x.begin(), x.end(), y.begin(), y.end(), std::back_inserter(both));
     return x.empty() && y.empty() ? 1 : 2.0 * static_cast<double>(both.size()) / static_cast<double>(x.size() + y.size());
@@ -125,6 +135,28 @@ void group(std::vector<Finding>& all) {
         out.push_back(std::move(f));
     }
     all = std::move(out);
+}
+
+// A copy of another project brings hundreds. They are easier to read by folder.
+void bundle(std::vector<Finding>& all, const Snapshot& before) {
+    const size_t many = 10;
+    std::set<std::string> known{""};
+    for (auto& f : before.files)
+        for (size_t s = f.path.find('/'); s != std::string::npos; s = f.path.find('/', s + 1)) known.insert(f.path.substr(0, s));
+    std::map<std::string, std::vector<Finding*>> folders;
+    for (auto& f : all) {
+        const std::string& p = f.command.file;
+        for (size_t s = p.find('/'); s != std::string::npos; s = p.find('/', s + 1))
+            if (!known.count(p.substr(0, s))) { folders[p.substr(0, s)].push_back(&f); break; }
+    }
+    for (auto& [top, inside] : folders) {
+        if (inside.size() < many) continue;
+        // name the folder that holds all of them, not the one above it
+        std::string folder = inside.front()->command.file;
+        do folder.resize(folder.rfind('/'));
+        while (folder != top && !std::all_of(inside.begin(), inside.end(), [&](const Finding* x) { return startsWith(x->command.file, folder + "/"); }));
+        for (auto* f : inside) f->brought = folder;
+    }
 }
 
 bool scriptName(const std::string& path) {
@@ -177,14 +209,54 @@ bool onlySetting(Project& p, int file, const Finding& f) {
         if (!plainChange(c)) return false;
         names.insert(p.read(file).vars.key(c.name));
     }
-    auto touches = [&](const std::string& t) {
-        for (auto& [n, v] : p.behind(file, t)) if (names.count(n)) return true;
+    auto touches = [&](const std::string& t, bool program = false) {
+        for (auto& [n, v] : p.behind(file, t, program)) if (names.count(n)) return true;
         return false;
     };
-    if (touches(f.command.decides) || touches(f.command.folder)) return false;
-    for (auto& w : words(f.command.text))
+    if (touches(f.command.decides, true) || touches(f.command.folder)) return false;
+    // a script may be named in a variable that holds the whole command line
+    std::string all = f.command.text;
+    for (auto& [n, vs] : p.behind(file, f.command.text)) for (auto& v : vs) all += " " + v.text;
+    for (auto& w : words(all))
         if (scriptName(lower(w)) && touches(w)) return false;
     return true;
+}
+
+// Could this change turn a condition around? A path or a version number is not what an option is set to.
+bool switches(const ValueChange& c) {
+    static const std::set<std::string> off{"off", "0", "no", "false", "n", "ignore", "notfound", "|", "\"\""};
+    auto plain = [](const std::string& w) {
+        return std::all_of(w.begin(), w.end(), [](char x) { return std::isalnum(static_cast<unsigned char>(x)) || x == '_' || x == '-' || x == ';'; });
+    };
+    // an option that is off now and was not there before changes nothing
+    for (auto* side : {&c.before, &c.after}) {
+        const auto all = words(*side);
+        if (std::all_of(all.begin(), all.end(), [&](const std::string& w) { return w == "|" || plain(w); }) &&
+            std::any_of(all.begin(), all.end(), [&](const std::string& w) { return !off.count(lower(w)); })) return true;
+    }
+    return false;
+}
+
+// What is different between two conditions, without the parts at both ends that are the same
+std::string turn(const std::string& before, const std::string& after) {
+    auto parts = [](const std::string& s) {
+        std::vector<std::string> out;
+        for (size_t from = 0; from <= s.size() && s != "always";) {
+            const size_t e = std::min(s.find(" and ", from), s.size());
+            out.push_back(s.substr(from, e - from));
+            from = e + 5;
+        }
+        return out;
+    };
+    auto a = parts(before), b = parts(after);
+    while (!a.empty() && !b.empty() && a.back() == b.back()) { a.pop_back(); b.pop_back(); }
+    size_t same = 0;
+    while (same < a.size() && same < b.size() && a[same] == b[same]) ++same;
+    std::string out;
+    for (size_t i = same; i < a.size(); ++i) out += a[i] + '\x1e';
+    out += '\x1f';
+    for (size_t i = same; i < b.size(); ++i) out += b[i] + '\x1e';
+    return out;
 }
 
 // Changed scripts by their last path part
@@ -247,7 +319,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
 
     // Files to look at: the changed ones, and those that can see a changed one
     struct Pair {
-        int file = -1;
+        int file = -1, old = -1;
         std::vector<Command> was, now;
     };
     std::vector<Pair> pairs;
@@ -278,6 +350,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         if (const int o = old.empty() ? -1 : was.find(old); o >= 0) {
             if (!was.read(o).error.empty()) rep.beyond.push_back("the old version of " + path + " could not be read, so every command in it counts as new");
             p.was = was.commands(o, wraps);
+            p.old = o;
         }
         pairs.push_back(std::move(p));
     }
@@ -297,19 +370,46 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         for (auto& c : p.was) if (!here.count(key(c))) gone[key(c)].push_back(c.file);
     }
 
+    std::map<std::string, size_t> known, turned;
+    auto switched = [&](const Command& c, ValueChange v) {
+        // one return() near the top is news for every include() below it
+        const std::string where = v.name + '\x1f' + v.file, what = v.name == "file" && !v.before.empty() ? turn(v.before, v.after) : std::to_string(v.line) + '\x1f' + v.before + '\x1f' + v.after;
+        auto [it, first] = known.emplace(where + '\x1f' + what, rep.switched.size());
+        if (first) rep.switched.push_back({std::move(v), c, {}});
+        else rep.switched[it->second].also.push_back({c.file, c.line});
+    };
+
     std::set<std::string> fresh;  // commands reported anyway
     for (auto& p : pairs) {
-        std::map<std::string, std::set<std::string>> old;  // with the conditions around them
+        std::map<std::string, std::map<std::string, const Command*>> old;  // with the conditions around them
         std::set<std::string> here, said;
-        for (auto& c : p.was) old[key(c)].insert(c.condition);
+        for (auto& c : p.was) old[key(c)].emplace(c.condition, &c);
         for (auto& c : p.now) here.insert(key(c));
         for (auto& c : p.now) {
             const std::string k = key(c);
             if (auto o = old.find(k); o != old.end()) {
-                if (!o->second.count(c.condition) && c.cls != Command::Class::files && said.insert(k + c.condition).second) {
+                if (c.cls == Command::Class::files) continue;
+                const auto same = o->second.find(c.condition);
+                if (same == o->second.end()) {
+                    if (!said.insert(k + c.condition).second) continue;
                     std::string b;
-                    for (auto& x : o->second) b += (b.empty() ? "" : " | ") + (x.empty() ? "always" : x);
-                    rep.conditions.push_back({c, b, c.condition.empty() ? "always" : c.condition});
+                    for (auto& [x, command] : o->second) b += (b.empty() ? "" : " | ") + (x.empty() ? "always" : x);
+                    const std::string when = c.condition.empty() ? "always" : c.condition;
+                    auto [it, first] = turned.emplace(c.file + '\x1f' + turn(b, when), rep.conditions.size());
+                    if (first) rep.conditions.push_back({c, b, when, {}});
+                    else rep.conditions[it->second].also.push_back({c.file, c.line});
+                } else if (p.old >= 0 && said.insert(k).second) {
+                    const auto gates = now.gates(p.file, c);
+                    for (auto& v : valueChanges(was.behind(gates), now.behind(gates))) if (switches(v)) switched(c, std::move(v));
+                    const auto callers = was.callers(p.old, *same->second);
+                    for (auto& v : valueChanges(callers, now.callers(p.file, c))) {
+                        // one more caller says little, unless all others were behind a condition
+                        const auto had = texts(valuesOf(callers, v.name));
+                        if (v.after.empty() || (!had.empty() && (v.name != "file" || had.count("always")))) continue;
+                        v.before.clear();
+                        for (auto& t : had) v.before += (v.before.empty() ? "" : " | ") + t;
+                        switched(c, std::move(v));
+                    }
                 }
                 continue;
             }
@@ -338,7 +438,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                 const Command* before = nullptr;
                 for (auto& o : p.was) {
                     if (o.kind != c.kind || here.count(key(o))) continue;
-                    if (const double l = likeness(o.text, c.text); l >= best) { best = l; before = &o; }
+                    if (const double l = likeness(o, c); l >= best) { best = l; before = &o; }
                 }
                 if (before) {
                     f.was = before->text;
@@ -373,5 +473,6 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         std::stable_sort(v->begin(), v->end(), order);
         group(*v);
     }
+    bundle(rep.findings, before);
     return rep;
 }
