@@ -1,0 +1,246 @@
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms: see NOTICE
+
+#include "git.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <csignal>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <cerrno>
+#endif
+
+#ifdef _WIN32
+static std::wstring wide(const std::string& s) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+// The quoting CommandLineToArgvW undoes
+static std::wstring quoted(const std::wstring& a) {
+    std::wstring o = L"\"";
+    size_t slashes = 0;
+    for (wchar_t c : a) {
+        if (c == L'\\') { ++slashes; continue; }
+        o.append(c == L'"' ? slashes * 2 + 1 : slashes, L'\\');
+        slashes = 0;
+        o += c;
+    }
+    o.append(slashes * 2, L'\\');
+    return o + L"\"";
+}
+
+struct Git::Child {
+    HANDLE process = nullptr, in = nullptr, out = nullptr;
+    explicit Child(const std::vector<std::string>& args) {
+        std::wstring line;
+        for (auto& a : args) line += (line.empty() ? L"" : L" ") + quoted(wide(a));
+        SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+        HANDLE inRead = nullptr, outWrite = nullptr;
+        if (!CreatePipe(&inRead, &in, &sa, 0) || !CreatePipe(&out, &outWrite, &sa, 0)) throw GitError("cannot create a pipe");
+        SetHandleInformation(in, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(out, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOW si{};
+        si.cb = sizeof si;
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = inRead;
+        si.hStdOutput = outWrite;
+        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        PROCESS_INFORMATION pi{};
+        const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+        CloseHandle(inRead);
+        CloseHandle(outWrite);
+        if (!ok) { CloseHandle(in); CloseHandle(out); throw GitError("cannot start git, is it installed?"); }
+        CloseHandle(pi.hThread);
+        process = pi.hProcess;
+    }
+    size_t read(char* b, size_t n) {
+        DWORD got = 0;
+        return ReadFile(out, b, static_cast<DWORD>(n), &got, nullptr) ? got : 0;
+    }
+    bool write(const std::string& s) {
+        DWORD put = 0;
+        return WriteFile(in, s.data(), static_cast<DWORD>(s.size()), &put, nullptr) && put == s.size();
+    }
+    int finish() {
+        if (in) { CloseHandle(in); in = nullptr; }
+        if (!process) return -1;
+        WaitForSingleObject(process, INFINITE);
+        DWORD code = 1;
+        GetExitCodeProcess(process, &code);
+        CloseHandle(process);
+        CloseHandle(out);
+        process = nullptr;
+        return static_cast<int>(code);
+    }
+    ~Child() { finish(); }
+};
+#else
+struct Git::Child {
+    pid_t pid = -1;
+    int in = -1, out = -1;
+    explicit Child(const std::vector<std::string>& args) {
+        int a[2], b[2];
+        if (pipe(a) != 0) throw GitError("cannot create a pipe");
+        if (pipe(b) != 0) { close(a[0]); close(a[1]); throw GitError("cannot create a pipe"); }
+        std::vector<char*> argv;
+        for (auto& x : args) argv.push_back(const_cast<char*>(x.c_str()));
+        argv.push_back(nullptr);
+        pid = fork();
+        if (pid == 0) {
+            dup2(a[0], 0);
+            dup2(b[1], 1);
+            for (int fd : {a[0], a[1], b[0], b[1]}) close(fd);
+            execvp(argv[0], argv.data());
+            _exit(127);
+        }
+        close(a[0]);
+        close(b[1]);
+        in = a[1];
+        out = b[0];
+        // so the next child does not hold these open
+        fcntl(in, F_SETFD, FD_CLOEXEC);
+        fcntl(out, F_SETFD, FD_CLOEXEC);
+        if (pid < 0) { close(in); close(out); throw GitError("cannot start git"); }
+    }
+    size_t read(char* p, size_t n) {
+        for (;;) {
+            const ssize_t r = ::read(out, p, n);
+            if (r >= 0) return static_cast<size_t>(r);
+            if (errno != EINTR) return 0;
+        }
+    }
+    bool write(const std::string& s) {
+        size_t done = 0;
+        while (done < s.size()) {
+            const ssize_t r = ::write(in, s.data() + done, s.size() - done);
+            if (r > 0) done += static_cast<size_t>(r);
+            else if (errno != EINTR) return false;
+        }
+        return true;
+    }
+    int finish() {
+        if (in >= 0) { close(in); in = -1; }
+        if (pid < 0) return -1;
+        close(out);
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        pid = -1;
+        return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+    }
+    ~Child() { finish(); }
+};
+#endif
+
+static void setEnv(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
+Git::Git(std::string d) : dir(std::move(d)) {
+#ifndef _WIN32
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
+    // Do not go online for objects a partial clone left out, say they are missing
+    setEnv("GIT_NO_LAZY_FETCH", "1");
+    setEnv("GIT_OPTIONAL_LOCKS", "0");
+}
+Git::~Git() = default;
+
+std::vector<std::string> Git::command(std::vector<std::string> args) const {
+    std::vector<std::string> all{"git", "--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", dir};
+    all.insert(all.end(), args.begin(), args.end());
+    return all;
+}
+
+std::string Git::run(std::vector<std::string> args, int& code) const {
+    Child c(command(std::move(args)));
+    std::string o;
+    char b[65536];
+    while (const size_t n = c.read(b, sizeof b)) o.append(b, n);
+    code = c.finish();
+    if (code == 127) throw GitError("cannot start git, is it installed?");
+    return o;
+}
+
+static std::string oneId(std::string s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+    const bool ok = (s.size() == 40 || s.size() == 64) && s.find_first_not_of("0123456789abcdef") == std::string::npos;
+    return ok ? s : "";
+}
+
+std::string Git::tree(const std::string& rev) {
+    int code = 0;
+    const std::string id = oneId(run({"rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{tree}"}, code));
+    if (code || id.empty()) throw GitError("git does not know '" + rev + "' here. In a shallow clone, fetch more history first");
+    return id;
+}
+
+std::string Git::mergeBase(const std::string& a, const std::string& b) {
+    for (auto& r : {a, b}) tree(r);
+    int code = 0;
+    const std::string id = oneId(run({"merge-base", "--", a, b}, code));
+    if (code || id.empty()) throw GitError("'" + a + "' and '" + b + "' have no common commit here. In a shallow clone, fetch more history first");
+    return id;
+}
+
+std::vector<ChangedFile> Git::changed(const std::string& from, const std::string& to, const std::vector<std::string>& patterns) {
+    int code = 0;
+    std::vector<std::string> args{"diff-tree", "-r", "-z", patterns.empty() ? "--no-renames" : "-M", "--raw", "--no-abbrev", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", from, to, "--"};
+    for (auto& p : patterns) args.push_back(":(icase)" + p);
+    const std::string o = run(std::move(args), code);
+    if (code) throw GitError("git could not compare the two versions. A partial clone has to fetch the build files first");
+    std::vector<ChangedFile> out;
+    size_t i = 0;
+    auto field = [&] {
+        const size_t e = o.find('\0', i);
+        if (e == std::string::npos) throw GitError("git's list of changes ends in the middle");
+        std::string f = o.substr(i, e - i);
+        i = e + 1;
+        return f;
+    };
+    while (i < o.size()) {
+        const std::string h = field();
+        char m1[8], m2[8], a[65], b[65], st[8];
+        if (std::sscanf(h.c_str(), ":%7s %7s %64s %64s %7s", m1, m2, a, b, st) != 5) throw GitError("cannot read git's list of changes");
+        ChangedFile c{m1, m2, a, b, st[0], field(), ""};
+        c.newPath = st[0] == 'R' || st[0] == 'C' ? field() : c.oldPath;
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+
+std::string Git::blob(const std::string& id) {
+    if (!cat) cat = std::make_unique<Child>(command({"cat-file", "--batch"}));
+    const GitError gone("git object " + id + " is not in this clone. A partial clone has to fetch it first");
+    if (!cat->write(id + "\n")) throw gone;
+    std::string head;
+    char c = 0;
+    while (cat->read(&c, 1) == 1 && c != '\n') head += c;
+    char type[16];
+    unsigned long long size = 0;
+    char got[65];
+    if (c != '\n' || std::sscanf(head.c_str(), "%64s %15s %llu", got, type, &size) != 3) throw gone;
+    std::string s(static_cast<size_t>(size), '\0');
+    size_t done = 0;
+    while (done < s.size()) {
+        const size_t n = cat->read(s.data() + done, s.size() - done);
+        if (!n) throw GitError("git stopped in the middle of an object");
+        done += n;
+    }
+    if (cat->read(&c, 1) != 1) throw GitError("git stopped in the middle of an object");
+    return s;
+}
