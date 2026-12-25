@@ -64,12 +64,14 @@ Project::Project(const Snapshot& s) : files(s.files) {
     seenCache.resize(n);
     includedCache.resize(n);
     looked.resize(n);
+    returned.resize(n);
     for (size_t i = 0; i < n; ++i) {
         const int f = static_cast<int>(i);
         byPath[files[i].path] = f;
         byName[lower(lastPart(files[i].path))].push_back(f);
         const FileType type = fileType(files[i].path);
         for (auto& v : files[i].read->cache) given[v.name].push_back(v);
+        sought.insert(files[i].read->sought.begin(), files[i].read->sought.end());
         for (auto& [name, vs] : files[i].read->vars.all()) {
             sets[type][name].push_back(f);
             if (type == FileType::cmake) for (auto& v : vs) if (v.scope == Value::Scope::cache) {
@@ -79,6 +81,45 @@ Project::Project(const Snapshot& s) : files(s.files) {
         }
     }
     connect();
+    giveBack();
+}
+
+// function(f out) set(${out} x PARENT_SCOPE) endfunction() and then f(TOOL)
+void Project::giveBack() {
+    struct Out {
+        size_t argument;
+        std::vector<Value> values;
+    };
+    std::map<std::string, std::vector<Out>> by;
+    for (size_t i = 0; i < files.size(); ++i)
+        for (auto& fn : files[i].read->functions) for (size_t p = 0; p < fn.params.size(); ++p) {
+            auto* own = files[i].read->vars.find("${" + fn.params[p] + "}");
+            if (!own) continue;
+            Out o{p, {}};
+            for (Value v : *own) {
+                if (v.line < fn.line || v.line > fn.end) continue;
+                v.file = files[i].path;
+                v.scope = Value::Scope::file;
+                // a variable of the function itself means nothing to the caller
+                const auto names = files[i].read->vars.names(v.text);
+                const bool whole = names.size() == 1 && v.text == "${" + names[0] + "}";
+                const auto inner = whole ? inside(static_cast<int>(i), fn, names[0]) : std::vector<Value>{};
+                if (inner.empty()) o.values.push_back(v);
+                for (auto& x : inner) { v.text = x.text; v.line = x.line; o.values.push_back(v); }
+            }
+            if (!o.values.empty()) by[fn.name].push_back(std::move(o));
+        }
+    if (by.empty()) return;
+    for (size_t i = 0; i < files.size(); ++i)
+        for (auto& c : files[i].read->calls)
+            if (auto it = by.find(c.name); it != by.end())
+                for (auto& o : it->second) if (o.argument < c.args.size() && c.args[o.argument].find('$') == std::string::npos) {
+                    auto& to = returned[i][c.args[o.argument]];
+                    for (auto& v : o.values) {
+                        to.push_back(v);
+                        to.back().name = c.args[o.argument];
+                    }
+                }
 }
 
 int Project::find(const std::string& path) const {
@@ -157,6 +198,11 @@ void Project::connect() {
         }
         const std::string name = lower(lastPart(files[i].path));
         const FileType type = fileType(files[i].path);
+        // MSBuild reads a.csproj.user along with a.csproj
+        if (endsWith(name, "proj.user")) if (const int of = find(files[i].path.substr(0, files[i].path.size() - 5)); of >= 0) {
+            link(of, f);
+            entries[i].push_back({of, 1, ""});
+        }
         auto nearest = [&](const std::string& wanted, bool self) {
             auto it = byName.find(wanted);
             if (it == byName.end()) return -1;
@@ -170,7 +216,7 @@ void Project::connect() {
         };
         if (type == FileType::cmake && name == "cmakelists.txt") {
             if (const int up = nearest("cmakelists.txt", false); up >= 0) users[i].push_back(up);
-        } else if (type == FileType::msbuild && !endsWith(name, ".props") && !endsWith(name, ".targets")) {
+        } else if (type == FileType::msbuild && !endsWith(name, ".props") && !endsWith(name, ".targets") && !endsWith(name, ".user")) {
             for (auto* auto_ : {"directory.build.props", "directory.build.targets", "directory.packages.props", "directory.build.rsp"})
                 if (const int up = nearest(auto_, true); up >= 0) link(f, up);
         }
@@ -224,6 +270,10 @@ std::vector<Value> Project::lookup(int file, const std::string& key) {
         for (auto& v : out) v.file = path(file);
         // set(FLAGS ${FLAGS} more) still depends on what was there
         outside = usesItself(e.vars, key, *own);
+    }
+    if (auto it = returned[static_cast<size_t>(file)].find(key); it != returned[static_cast<size_t>(file)].end()) {
+        outside = outside && !out.empty();
+        out.insert(out.end(), it->second.begin(), it->second.end());
     }
     if (outside) {
         const FileType type = fileType(path(file));
@@ -328,6 +378,7 @@ std::string Project::unresolved(int file, const std::string& text, std::set<std:
         if (!done.insert(k).second) continue;
         const auto vs = lookup(file, k);
         if (vs.empty()) {
+            if (startsWith(k, "ENV{")) continue;
             if (cm ? cmakeOwn(k) : msbuildOwn(k)) continue;
             if (fn) {
                 if (k == "ARGN" || k == "ARGV" || std::find(fn->params.begin(), fn->params.end(), k) != fn->params.end()) continue;
@@ -488,7 +539,7 @@ Wrappers Project::wrappers() {
         if (e.functions.empty()) continue;
         withFunctions.push_back(f);
         for (auto& c : e.commands) {
-            if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list || c.need == Command::Need::outside) continue;
+            if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list || c.need == Command::Need::outside || c.need == Command::Need::script) continue;
             Wrapper w{path(f) + ":" + std::to_string(c.line), c.kind, c.cls, {}, {}, {}, {}};
             const Function& fn = e.functions[static_cast<size_t>(c.function)];
             // for a download the whole address counts, github.com/${who} is anybody
@@ -517,24 +568,36 @@ Wrappers Project::wrappers() {
     return out;
 }
 
+// The folder of a file means another one when its value is used elsewhere. ${//a/b} stands for a/b in the repository.
+static std::string fromThere(const Value& v) {
+    std::string t = v.text;
+    std::vector<std::string> own{"${CMAKE_CURRENT_LIST_DIR}", "$(MSBuildThisFileDirectory)"};
+    if (lower(lastPart(v.file)) == "cmakelists.txt") own.push_back("${CMAKE_CURRENT_SOURCE_DIR}");
+    for (auto& o : own)
+        for (size_t at; (at = t.find(o)) != std::string::npos;) t.replace(at, o.size(), "${//" + folder(v.file) + "}/");
+    return t;
+}
+
 std::set<std::string> Project::filled(int file, const std::string& text) {
     const Vars& v = read(file).vars;
-    const bool ms = fileType(path(file)) == FileType::msbuild;
+    const FileType type = fileType(path(file));
+    const bool ms = type == FileType::msbuild;
     std::set<std::string> out, done;
     std::vector<std::string> todo{text};
+    for (size_t at; !ms && (at = todo[0].find("$CACHE{")) != std::string::npos;) todo[0].erase(at + 1, 5);
     while (!todo.empty() && done.size() < 200) {
         const std::string t = todo.back();
         todo.pop_back();
         if (t.size() > 2000 || !done.insert(t).second) continue;
         bool any = false;
         for (auto& n : v.names(t)) {
-            const std::string how = (ms ? "$(" : "${") + n + (ms ? ")" : "}");
+            const std::string how = (ms ? "$(" : type == FileType::presets ? "$env{" : "${") + n + (ms ? ")" : "}");
             const size_t at = t.find(how);
             if (at == std::string::npos) continue;
             for (auto& x : lookup(file, v.key(n))) {
                 // one that only repeats itself says nothing
                 if (x.text.empty() || x.text == "\"\"" || x.text.find(how) != std::string::npos) continue;
-                todo.push_back(t.substr(0, at) + x.text + t.substr(at + how.size()));
+                todo.push_back(t.substr(0, at) + (x.file.empty() || x.file == path(file) ? x.text : fromThere(x)) + t.substr(at + how.size()));
                 any = true;
             }
             if (any) break;
@@ -544,26 +607,55 @@ std::set<std::string> Project::filled(int file, const std::string& text) {
     return out;
 }
 
+// Where the system and package managers put things
+static const char* const searched[] = {"/usr/", "/opt/homebrew/", "/opt/local/"};
+
+// One by one, from a list of CMake or from an environment variable, where : or ; stands between them
+static std::vector<std::string> folders(const std::string& text, bool environment) {
+    std::vector<std::string> out;
+    for (auto& w : words(text)) {
+        std::string one;
+        for (size_t i = 0; i < w.size(); ++i) {
+            const bool drive = one.size() == 1 && std::isalpha(static_cast<unsigned char>(one[0])) && i + 1 < w.size() && (w[i + 1] == '/' || w[i + 1] == '\\');
+            if (w[i] != ';' && w[i] != '|' && (w[i] != ':' || !environment || drive)) { one += w[i]; continue; }
+            if (!one.empty()) out.push_back(one);
+            one.clear();
+        }
+        if (!one.empty()) out.push_back(one);
+    }
+    return out;
+}
+
 // Does this path lead to a place that is not in the repository? here: it starts in the folder of the file for sure
-bool Project::outside(int file, const std::string& raw, bool here) {
+bool Project::outside(int file, const std::string& raw, bool here, bool built) {
     std::string t = raw;
     std::replace(t.begin(), t.end(), '\\', '/');
-    if (startsWith(t, "$ENV{") || startsWith(t, "/") || (t.size() > 2 && std::isalpha(static_cast<unsigned char>(t[0])) && t[1] == ':' && t[2] == '/')) return true;
+    if (startsWith(t, "$ENV{") || startsWith(t, "$env{") || startsWith(t, "$penv{") || startsWith(t, "${sourceParentDir}") || startsWith(t, "/") || (t.size() > 2 && std::isalpha(static_cast<unsigned char>(t[0])) && t[1] == ':' && t[2] == '/')) return true;
     if (fileType(path(file)) == FileType::cmake)
-        for (auto* built : {"${CMAKE_BINARY_DIR}", "${CMAKE_CURRENT_BINARY_DIR}", "${PROJECT_BINARY_DIR}"}) if (startsWith(t, built)) return true;
+        for (auto* dir : {"${CMAKE_BINARY_DIR}", "${CMAKE_CURRENT_BINARY_DIR}", "${PROJECT_BINARY_DIR}"}) if (startsWith(t, dir)) return built;
     std::string dir = folder(path(file));
     if (startsWith(t, "$")) {
         const size_t end = t.find_first_of("})");
         if (end == std::string::npos) return false;
         const std::string from = lower(t.substr(0, end + 1));
-        if (from == "${cmake_source_dir}" || from == "${cmake_home_directory}") {
+        if (startsWith(from, "${//")) {
+            dir = t.substr(4, end - 4);
+            here = true;
+        } else if (from == "${cmake_source_dir}" || from == "${cmake_home_directory}") {
             // the highest CMakeLists.txt above this file
             for (std::string up = dir; !up.empty();) {
                 up = folder(up);
                 if (find((up.empty() ? "" : up + "/") + "CMakeLists.txt") >= 0) dir = up;
             }
             here = false;
-        } else if (from == "${cmake_current_list_dir}" || from == "$(msbuildthisfiledirectory)") here = true;
+        } else if (from == "${sourcedir}") {
+            // a preset that another one includes still starts from the folder of that one
+            for (std::string up = dir;; up = folder(up)) {
+                if (find((up.empty() ? "" : up + "/") + "CMakePresets.json") >= 0) { dir = up; break; }
+                if (up.empty()) break;
+            }
+            here = true;
+        } else if (from == "${filedir}" || from == "${cmake_current_list_dir}" || from == "$(msbuildthisfiledirectory)") here = true;
         else if (from == "${project_source_dir}" || from == "$(msbuildprojectdirectory)") here = false;
         else if (from != "${cmake_current_source_dir}") return false;
         t = t.substr(end + 1);
@@ -605,13 +697,32 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         c.notes.insert(c.notes.begin(), why);
     };
     if (c.need == Command::Need::list) return;
+    if (c.need == Command::Need::script) {
+        // what a variable holds may be the command
+        auto starts = [](const std::string& t) { return lower(t).find("execute_process") != std::string::npos || lower(t).find("exec_program") != std::string::npos || lower(t).find("file(download") != std::string::npos; };
+        bool any = starts(c.text);
+        for (auto& [n, vs] : c.values) for (auto& v : vs) any = any || starts(v.text);
+        if (!any) for (auto& t : filled(file, c.text)) any = any || starts(t);
+        if (!any) return;
+        c.need = Command::Need::nothing;
+        c.notes.push_back("CMake code that is written to a file here, to be run later");
+        return;
+    }
     if (c.need == Command::Need::outside) {
-        const bool cm = fileType(c.file) == FileType::cmake, here = !cm || lower(lastPart(c.file)) == "cmakelists.txt";
-        for (auto& t : filled(file, c.text)) {
+        if (!c.package.empty() && !sought.count(c.package)) return;
+        const FileType type = fileType(c.file);
+        const bool cm = type == FileType::cmake, lookedUp = !c.matters.empty();
+        // what a .props file says about a project starts in the folder of that project
+        const bool here = cm ? lower(lastPart(c.file)) == "cmakelists.txt" : c.kind != "ProjectReference" || endsWith(lower(c.file), "proj");
+        for (auto& t : filled(file, c.decides)) {
             // a list can hold several
-            for (auto& one : t == c.text ? std::vector<std::string>{t} : words(t)) if (outside(file, one, here)) {
+            for (auto& one : lookedUp ? folders(t, c.kind.find("ENV{") != std::string::npos || c.kind.find("environment") != std::string::npos) : t == c.text ? std::vector<std::string>{t} : words(t)) {
+                // find_package looks there on its own
+                if (lookedUp && one.find("..") == std::string::npos && std::any_of(std::begin(searched), std::end(searched), [&](const char* s) { return startsWith(one + "/", s); })) continue;
+                if (!outside(file, one, here, c.built)) continue;
                 c.need = Command::Need::nothing;
-                c.notes.push_back(std::string("the ") + (cm ? "CMake" : "build") + " code there is run, and it is not in this repository");
+                c.notes.push_back(lookedUp ? "packages are looked up there, and their CMake code is run. It is not in this repository"
+                    : std::string("the ") + (cm ? "CMake" : "build") + " code there is run, and it is not in this repository");
                 return;
             }
         }
@@ -667,7 +778,7 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
     }
     for (auto& c : out) judge(file, c, w);
     out.erase(std::remove_if(out.begin(), out.end(), [](const Command& c) {
-        if (c.need == Command::Need::outside) return true;
+        if (c.need == Command::Need::outside || c.need == Command::Need::script) return true;
         if (c.need != Command::Need::list) return false;
         for (auto& [n, vs] : c.values)
             for (auto& v : vs) for (auto& x : words(v.text)) if (x == "COMMAND") return false;

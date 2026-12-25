@@ -24,19 +24,39 @@ static bool nameChar(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.' || c == '/' || c == '+';
 }
 
+std::string itemName(std::string_view t) {
+    if (t.size() < 4 || (t[0] != '@' && t[0] != '%') || t[1] != '(') return "";
+    size_t e = 2;
+    while (e < t.size() && (std::isalnum(static_cast<unsigned char>(t[e])) || t[e] == '_')) ++e;
+    // %(FullPath) names no list
+    if (e == 2 || e >= t.size() || (t[0] == '%' && t[e] != '.')) return "";
+    return "@(" + std::string(t.substr(2, e - 2)) + ")";
+}
+
 std::vector<std::string> Vars::names(std::string_view t) const {
     std::vector<std::string> out;
     const char open = style == Style::msbuild ? '(' : '{', close = style == Style::msbuild ? ')' : '}';
     for (size_t p = 0; (p = t.find('$', p)) != std::string_view::npos; ++p) {
-        const size_t b = style == Style::presets ? p + 4 : p + 1;
+        // $CACHE{Name} is the same variable, $ENV{Name} is one of its own
+        const bool env = style == Style::cmake && t.substr(p + 1, 4) == "ENV{";
+        const size_t b = style == Style::presets || env ? p + 4 : style == Style::cmake && t.substr(p + 1, 6) == "CACHE{" ? p + 6 : p + 1;
         if (b >= t.size() || t[b] != open || (style == Style::presets && t.substr(p, 4) != "$env")) continue;
         size_t e = b + 1;
         while (e < t.size() && nameChar(t[e])) ++e;
         // $(Name.Trim()) still reads Name
         std::string_view n = t.substr(b + 1, e - b - 1);
+        if (env && e < t.size() && t[e] == close) n = t.substr(p + 1, e - p);
         if (style == Style::msbuild) n = n.substr(0, n.find_first_of("./+"));
         else if (e >= t.size() || t[e] != close) continue;
         if (!n.empty() && std::find(out.begin(), out.end(), n) == out.end()) out.emplace_back(n);
+    }
+    // the program of a line can come from an item list
+    if (style == Style::msbuild) for (size_t p = 0; p != std::string_view::npos && p < t.size();) {
+        while (p < t.size() && t[p] == '"') ++p;
+        const std::string item = itemName(t.substr(p));
+        if (!item.empty() && std::find(out.begin(), out.end(), item) == out.end()) out.push_back(item);
+        p = t.find('\n', p);
+        if (p != std::string_view::npos) ++p;
     }
     return out;
 }

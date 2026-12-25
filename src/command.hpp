@@ -4,6 +4,7 @@
 
 #pragma once
 #include <climits>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -23,8 +24,9 @@ struct Command {
     // What has to be known before a reader can judge it
     enum class Need {
         nothing, program, address, source,
-        list,    // is there a COMMAND in the variable?
-        outside  // does the path leave the repository?
+        list,     // is there a COMMAND in the variable?
+        outside,  // does the path leave the repository?
+        script    // does the CMake code written to a file start anything once its variables are filled in?
     };
 
     std::string file = {};
@@ -38,6 +40,8 @@ struct Command {
     std::string decides = {};    // the part of the text that need is about
     std::string condition = {};  // the conditions around it
     std::string target = {};     // the target it belongs to, when that one waits for somebody to name it
+    std::string package = {};    // for a folder that only counts when find_package asks for this package
+    bool built = true;           // whether the build folder is outside as well
     int function = -1;           // the CMake function it stands in
     bool unknown = false;
     std::vector<std::string> notes = {};
@@ -89,6 +93,7 @@ struct Extracted {
     std::vector<Function> functions = {};
     std::vector<Call> calls = {};
     std::vector<Package> packages = {}, tools = {};
+    std::set<std::string> sought = {};  // what find_package asks for, in lower case
     std::string error = {};  // set when the file could not be read, so nothing in it was checked
     int errorLine = 0;
     bool notScript = false;  // a template such as config.h.cmake that CMake itself could not run
@@ -115,5 +120,16 @@ bool toolName(const std::string& variable);
 // The same, and what brings in more CMake code or other sources
 bool buildSetting(const std::string& variable);
 bool environmentSetting(const std::string& variable);
-// The options in a text that load a plugin into the compiler or pick another linker
-std::vector<std::string> loadingOptions(const std::string& text);
+// CMake variables with folders in which packages, modules and what belongs to them are looked up
+bool searchFolder(const std::string& variable);
+// MSBuild properties that swap a tool or bring in more build code, in lower case
+bool toolProperty(const std::string& property);
+// A generator toolset for Visual Studio that brings its own MSBuild files
+bool ownToolset(const std::string& toolset);
+// The options in a text that load a plugin into the compiler or pick another linker.
+// flags: the text is for the compiler or linker for sure, so that short options can be told too.
+std::vector<std::string> loadingOptions(const std::string& text, bool flags = false);
+// Is this a variable or property whose text CMake puts into the command line as it is?
+bool rawFlags(const std::string& name);
+// Would a shell start something else when it reads these flags?
+bool shellInFlags(const std::string& flags);

@@ -23,6 +23,9 @@ struct Value {
 };
 using Values = std::map<std::string, std::vector<Value>>;
 
+// The item list a text starts with, @(Name) for @(Name->'x') and %(Name.x), or nothing
+std::string itemName(std::string_view text);
+
 // Every value one file gives a variable. Which one wins depends on conditions we do not evaluate.
 class Vars {
 public:

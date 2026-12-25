@@ -9,6 +9,16 @@
 Extracted extractUnreal(const std::string& text) {
     Extracted out;
     Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
+        if (at.size() == 2 && (lower(at[0]) == "additionalplugindirectories" || lower(at[0]) == "additionalrootdirectories")) {
+            // plugins bring build steps of their own, those in the repository are read
+            Command c;
+            c.kind = at[0];
+            c.text = c.decides = tidy(v);
+            c.line = line;
+            c.need = Command::Need::outside;
+            if (!c.text.empty()) out.commands.push_back(std::move(c));
+            return;
+        }
         for (size_t k = 0; k < at.size(); ++k) {
             const std::string n = lower(at[k]);
             if (n != "prebuildsteps" && n != "postbuildsteps") continue;

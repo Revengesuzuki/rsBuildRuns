@@ -92,7 +92,8 @@ private:
     Reach reach(int file, const Function& fn, const std::string& text, bool program, const Keywords* k) const;
     bool wraps(int file, const Function& fn, const std::string& decides, const std::string& folder, const std::string& text, Wrapper& w) const;
     std::string relevant(int file, const Call& c, const Wrapper& w, const Reach& r, bool withNames);
-    bool outside(int file, const std::string& path, bool here);
+    bool outside(int file, const std::string& path, bool here, bool built = true);
+    void giveBack();
     void judge(int file, Command& c, const Wrappers& w);
 
     std::vector<Snapshot::File> files;
@@ -108,4 +109,6 @@ private:
     std::map<FileType, std::unordered_map<std::string, std::vector<int>>> sets;  // variable to the files that set it
     std::unordered_map<std::string, std::vector<Value>> cache, given;  // given: by a preset
     std::vector<std::unordered_map<std::string, std::vector<Value>>> looked;
+    std::vector<std::unordered_map<std::string, std::vector<Value>>> returned;  // set by a function that was given their name
+    std::set<std::string> sought;  // packages that some find_package asks for
 };

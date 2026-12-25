@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #include <algorithm>
+#include <set>
 
 #include "command.hpp"
 #include "text.hpp"
@@ -15,11 +16,6 @@ bool anyOf(const XmlNode& n, std::initializer_list<const char*> names) {
     return false;
 }
 
-// Properties that swap a tool or bring in more build code, in lower case
-bool toolProperty(const std::string& l) {
-    return endsWith(l, "toolexe") || endsWith(l, "toolpath") || l == "executablepath" || startsWith(l, "custombefore") || startsWith(l, "customafter") || startsWith(l, "forceimport") || startsWith(l, "directorybuild");
-}
-
 // The program of each line: the first word, or what is in the first quotes
 std::string programs(const std::string& cmd) {
     std::string out;
@@ -28,7 +24,7 @@ std::string programs(const std::string& cmd) {
         const size_t end = std::min(cmd.find('\n', from), cmd.size());
         std::string l = cmd.substr(from, end - from);
         from = end + 1;
-        while (!l.empty() && l[0] == '@') l.erase(0, 1);
+        while (l.size() > 1 && l[0] == '@' && l[1] != '(') l.erase(0, 1);
         if (l.empty()) continue;
         out += l[0] == '"' ? l.substr(0, l.find('"', 1)) : l.substr(0, l.find(' '));
         out += '\n';
@@ -43,6 +39,7 @@ public:
     void read(const XmlNode& root) {
         properties(root);
         walk(root, nullptr, false, "");
+        items(root);
         // Visual Studio can switch an event off and keep its text
         for (auto& c : out.commands)
             if (auto* use = out.vars.find(c.kind + "UseInBuild"))
@@ -53,10 +50,18 @@ private:
     void properties(const XmlNode& n) {
         if (n.is("PropertyGroup"))
             for (auto& k : n.kids) {
+                if (k.kids.empty() && !tidy(k.text).empty()) if (const auto list = itemName(tidy(k.text)); !list.empty()) lists.insert(lower(list));
                 if (k.kids.empty()) out.vars.add(k.name, k.text, k.textLine ? k.textLine : k.line);
                 if (endsWith(lower(k.name), "dependson")) use(k.text, k.name, k.textLine ? k.textLine : k.line);
             }
         for (auto& k : n.kids) properties(k);
+    }
+    // Item lists that a command starts with
+    void items(const XmlNode& n) {
+        if (n.is("ItemGroup"))
+            for (auto& k : n.kids) if (const std::string list = "@(" + k.name + ")"; lists.count(lower(list)))
+                if (auto* a = k.attr("Include")) out.vars.add(list, a->value, a->line);
+        for (auto& k : n.kids) items(k);
     }
 
     // Somebody names these targets. Kept as a variable, so that a change is found like any other.
@@ -90,9 +95,14 @@ private:
             c->unknown = true;
             c->notes.push_back("the program comes from an item list");
         }
+        for (auto& list : out.vars.names(c->text)) if (list[0] == '@') lists.insert(lower(list));
     }
     void tool(const std::string& kind, const std::string& raw, int line) {
         if (Command* c = add(kind, raw, line)) c->decides = c->text;
+    }
+    // A path that only counts when it leaves the repository
+    void path(const std::string& kind, const std::string& raw, int line) {
+        if (Command* c = add(kind, raw, line)) { c->need = Command::Need::outside; c->decides = c->text; }
     }
     static int lineOf(const XmlNode& n) { return n.textLine ? n.textLine : n.line; }
 
@@ -119,6 +129,7 @@ private:
 
     void item(const XmlNode& n) {
         if (n.is("Analyzer")) { if (auto* a = n.attr("Include")) if (Command* c = add("Analyzer", a->value, a->line)) c->notes.push_back("loaded into the compiler"); }
+        if (n.is("ProjectReference")) if (auto* a = n.attr("Include")) path("ProjectReference", a->value, a->line);
         if (anyOf(n, {"PackageReference", "GlobalPackageReference", "PackageVersion"})) package(n);
         if (auto* a = n.attr("Command")) addShell(n.name, a->value, a->line);
         const std::string mine = condition;
@@ -134,7 +145,8 @@ private:
         const std::string l = lower(n.name);
         if (l == "prebuildevent" || l == "prelinkevent" || l == "postbuildevent" || (startsWith(l, "nmake") && endsWith(l, "commandline")))
             addShell(n.name, n.text, lineOf(n));
-        else if (l == "restoresources" || l == "restoreadditionalprojectsources") add("package source", n.text, lineOf(n), Command::Class::download);
+        else if (l == "msbuildprojectextensionspath" || l == "baseintermediateoutputpath") path("folder of generated targets", n.text, lineOf(n));
+        else if (l == "restoresources" || l == "restoreadditionalprojectsources" || l == "restorefallbackfolders" || l == "restoreadditionalprojectfallbackfolders" || l == "restorepackagespath" || l == "restoreconfigfile") add("package source", n.text, lineOf(n), Command::Class::download);
         else if (toolProperty(l))
             tool("tool setting " + n.name, n.text, lineOf(n));
     }
@@ -187,7 +199,7 @@ private:
         }
         if (!hidden(p->value)) {
             // whether the path leaves the repository is known once all files are read
-            if (Command* c = add("Import", p->value, p->line)) { c->need = Command::Need::outside; c->decides = c->text; }
+            path("Import", p->value, p->line);
             return;
         }
         if (Command* c = add("Import", p->value, p->line)) c->notes.push_back("imported as build code, but its name is not one rsBuildRuns reads");
@@ -224,6 +236,13 @@ private:
             auto* l = n.attr("Lines");
             add("WriteLinesToFile", a->value + (l ? "\n" + l->value : ""), a->line);
         }
+        // the same file under a name that MSBuild picks up
+        if (n.is("Copy")) if (auto *from = n.attr("SourceFiles"), *to = n.attr("DestinationFiles"); from && to && fileType(tidy(to->value)) == FileType::msbuild && hidden(from->value))
+            add("Copy", from->value + " " + to->value, to->line);
+        // a text that a task puts into a property
+        for (auto [task, value] : {std::pair{"CreateProperty", "Value"}, {"ReadLinesFromFile", "File"}, {"XmlPeek", "XmlInputPath"}})
+            if (auto* a = n.is(task) ? n.attr(value) : nullptr)
+                for (auto& k : n.kids) if (auto* name = k.is("Output") ? k.attr("PropertyName") : nullptr) out.vars.add(name->value, a->value, a->line);
         for (auto* name : {"ToolExe", "ToolPath"})
             if (auto* a = n.attr(name)) tool(n.name + " " + name, a->value, a->line);
     }
@@ -243,6 +262,9 @@ private:
         if (n.is("CallTarget")) if (auto* a = n.attr("Targets")) use(a->value, "CallTarget", a->line);
         if (n.is("Project")) for (auto* first : {"DefaultTargets", "InitialTargets"}) if (auto* a = n.attr(first)) use(a->value, first, a->line);
         if (parent && parent->is("packageSources") && n.is("add")) { if (auto* a = n.attr("value"); a && lower(a->value).find("://api.nuget.org/v3/") == std::string::npos) add("package source", a->value, a->line, Command::Class::download); }
+        else if (parent && n.is("add") && (parent->is("fallbackPackageFolders") || (parent->is("config") && n.attr("key") && lower(n.attr("key")->value) == "globalpackagesfolder"))) {
+            if (auto* a = n.attr("value")) if (Command* c = add("package folder", a->value, a->line, Command::Class::download)) c->notes.push_back("packages that lie there are used as they are");
+        }
         else if (parent && parent->is("PropertyGroup")) property(n);
         else if (parent && anyOf(*parent, {"ItemGroup", "ItemDefinitionGroup"})) item(n);
         else if (n.is("UsingTask")) usingTask(n);
@@ -257,8 +279,18 @@ private:
 
     Extracted& out;
     std::string condition, target;
+    std::set<std::string> lists;  // the names of these, in lower case
 };
 }  // namespace
+
+bool toolProperty(const std::string& l) {
+    // imported by the .NET SDK or by the targets of Visual Studio
+    static const std::set<std::string> imports{"aftermicrosoftnetsdktargets", "beforemicrosoftnetsdktargets", "beforetargetframeworkinferencetargets", "codeanalysistargets",
+        "nugetrestoretargets", "nugetpropsfile", "directorypackagespropspath", "illinktargetspath", "vstesttargets", "mstesttoolstargets", "reportingservicestargets",
+        "microsoftnetbuildextensionstargets", "csharpdesigntimetargetspath", "visualbasicdesigntimetargetspath", "fsharpdesigntimetargetspath", "languagetargets", "vctargetspath"};
+    return endsWith(l, "toolexe") || endsWith(l, "toolpath") || l == "executablepath" || l == "compilerresponsefile" || imports.count(l) || startsWith(l, "custombefore") ||
+        startsWith(l, "customafter") || startsWith(l, "forceimport") || startsWith(l, "directorybuild");
+}
 
 Extracted extractMsbuild(const std::string& text) {
     Extracted out;
