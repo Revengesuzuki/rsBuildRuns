@@ -169,7 +169,7 @@ std::string asJson(const Report& r) {
     return o + ",\n \"summary\":" + quote(summary(r)) + "}\n";
 }
 
-std::string asGithub(const Report& r, const std::string& token) {
+std::string asGithub(const Report& r, const std::string& token, bool reportOnly) {
     // the report holds text from the pull request, so the runner must not act on it
     std::string o = "::stop-commands::" + token + "\n" + asText(r) + "::" + token + "::\n";
     for (auto& f : r.findings) {
@@ -180,7 +180,7 @@ std::string asGithub(const Report& r, const std::string& token) {
         std::string msg;
         one(msg, f);
         msg = msg.substr(msg.find('\n') + 1);
-        o += "::error file=" + escapeProperty(printable(c.file)) + ",line=" + std::to_string(line) + ",title=" +
+        o += std::string(reportOnly ? "::warning" : "::error") + " file=" + escapeProperty(printable(c.file)) + ",line=" + std::to_string(line) + ",title=" +
             escapeProperty(printable(c.kind) + ", " + change(f)) + "::" + escapeData(clip(msg, 1500)) + "\n";
     }
     for (auto& u : r.unread)

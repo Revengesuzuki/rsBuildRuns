@@ -10,5 +10,5 @@
 std::string asText(const Report& r);
 std::string asJson(const Report& r);
 // Workflow commands that put the findings on the lines of the pull request
-std::string asGithub(const Report& r, const std::string& stopToken);
+std::string asGithub(const Report& r, const std::string& stopToken, bool reportOnly = false);
 std::string asMarkdown(const Report& r);
