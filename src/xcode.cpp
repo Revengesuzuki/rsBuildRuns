@@ -161,12 +161,15 @@ void path(Extracted& out, const char* kind, std::string t, int line, const std::
 
 bool startedFolder(const std::string& folder) {
     std::string t = tidy(folder);
+    if (startsWith(t, "$HOME/")) t = "$(HOME)" + t.substr(5);
     // $(HOME:standardizepath), and a//b or a/./b
     if (startsWith(t, "$(") || startsWith(t, "${")) if (const size_t e = t.find_first_of(":)}"); e != std::string::npos && t[e] == ':')
         if (const size_t to = t.find(t[1] == '(' ? ')' : '}', e); to != std::string::npos) t.erase(e, to - e);
     for (auto* same : {"//", "/./"}) for (size_t at; (at = t.find(same)) != std::string::npos;) t.replace(at, std::string(same).size(), "/");
-    for (auto* h : {"~", "$(HOME)", "${HOME}", "$(USER_LIBRARY_DIR)", "$(USER_APPS_DIR)", "/Users/", "/Library/Launch", "$(LOCAL_LIBRARY_DIR)/Launch"}) if (startsWith(t, h)) return true;
-    return t.find(".git/hooks") != std::string::npos || t.find("../Library/Launch") != std::string::npos;
+    // the disk of a Mac mostly does not tell capital letters from small ones
+    t = lower(t);
+    for (auto* h : {"~", "$(home)", "${home}", "$(user_library_dir)", "$(user_apps_dir)", "/users/", "/library/launch", "$(local_library_dir)/launch"}) if (startsWith(t, h)) return true;
+    return t.find(".git/hooks") != std::string::npos || t.find("../library/launch") != std::string::npos;
 }
 
 bool sdkFolder(const std::string& text) {
@@ -231,13 +234,18 @@ void setting(Extracted& out, const std::string& written, const std::string& valu
     const std::string name = tidy(written.substr(0, written.find('['))), text = tidy(value);
     out.vars.add(name, text, line, Value::Scope::file, false, target);
     if (text.empty() || text == "\"\"") return;
-    if ((name == "CONFIGURATION_BUILD_DIR" || name == "SYMROOT" || name == "DSTROOT" || name == "TARGET_BUILD_DIR")) {
+    if ((name == "CONFIGURATION_BUILD_DIR" || name == "SYMROOT" || name == "DSTROOT" || name == "TARGET_BUILD_DIR" || name == "BUILD_DIR" || name == "BUILD_ROOT")) {
         if (startedFolder(text)) push(out, "folder for the product " + name, text, line).notes.push_back("not part of the build, but something else can run it from there");
         else place(out, "folder for the product " + name, text, line);
         return;
     }
     if (name == "DEPLOYMENT_LOCATION" && text == "YES") {
         push(out, name, "$(DSTROOT)$(INSTALL_PATH)", line).notes.push_back("it is set to YES, so every build puts the product there");
+        return;
+    }
+    if (name == "DEPLOYMENT_LOCATION") {
+        place(out, name, text, line);
+        if (!out.commands.empty() && out.commands.back().kind == name && out.commands.back().line == line) out.commands.back().notes.push_back("every build puts the product into $(DSTROOT)$(INSTALL_PATH)");
         return;
     }
     // a name such as macosx is one of Xcode's own. The settings of an SDK count for the whole build.
@@ -367,7 +375,7 @@ struct Pbx {
                 Command& c = push(out, isa, files + to, n.at("dstPath"));
                 if (!known) { c.need = Command::Need::place; c.decides = tidy(to); }
                 c.condition = user == users.end() ? "in no target" : "";
-                c.notes.push_back(to.find(".git/hooks") != std::string::npos ? "git runs what lies there" : "not part of the build, but something else can run it from there");
+                c.notes.push_back(lower(to).find(".git/hooks") != std::string::npos ? "git runs what lies there" : "not part of the build, but something else can run it from there");
             } else if (isa == "PBXBuildFile") {
                 if (auto* s = n.get("settings")) if (auto* f = s->get("COMPILER_FLAGS")) for (auto& o : loads(flat(*f), true)) push(out, "compiler option", o, f->line).decides = o;
             } else if (auto* f = n.get("additionalCompilerFlagsByRelativePath")) {
@@ -509,7 +517,7 @@ Extracted extractScheme(const std::string& file, const std::string& text) {
         if (how == "absolute" && !startsWith(t, "/")) t = "/" + t;
         if (endsWith(lower(t), ".xcodeproj")) {
             if (said.insert(t).second) path(out, kind, t, line, up);
-            if (workspace) out.links.push_back({up + t + "/project.pbxproj", line, "", false, false, true});
+            if (workspace) out.links.push_back({up + t + "/project.pbxproj", line, "", false, false, "", true});
         }
         // a folder can be a package, and one of the same name wins over the address in Package.swift
         else if (workspace && t.substr(t.find_last_of('/') + 1).find('.') == std::string::npos && t.find("..") != std::string::npos && said.insert(t).second) path(out, "Swift package in a folder", t, line, up);

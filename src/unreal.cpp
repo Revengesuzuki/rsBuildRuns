@@ -7,6 +7,7 @@
 #include "command.hpp"
 #include "json.hpp"
 #include "text.hpp"
+#include "xml.hpp"
 
 Extracted extractUnreal(const std::string& text) {
     Extracted out;
@@ -71,5 +72,55 @@ Extracted extractUnreal(const std::string& text) {
     }
     for (auto& [n, p] : plugins) if (!p.name.empty()) out.links.push_back({p.name + ".uplugin", p.line, p.on ? "" : "switched off"});
     if (waits) for (auto& c : out.commands) c.condition = "only when something switches the plugin on";
+    return out;
+}
+
+// BuildConfiguration.xml, and the *_UPL.xml files that put code into the Gradle project for Android
+Extracted extractUnrealXml(const std::string& path, const std::string& text) {
+    Extracted out;
+    const bool settings = endsWith(lower(path), "buildconfiguration.xml");
+    const XmlResult x = parseXml(text);
+    if (!x.error.empty()) {
+        out.error = x.error;
+        out.errorLine = x.errorLine;
+        return out;
+    }
+    const XmlNode* root = nullptr;
+    for (auto& k : x.root.kids) if (k.is(settings ? "Configuration" : "root")) root = &k;
+    if (!root) { out.other = true; return out; }
+    auto add = [&](const std::string& kind, const std::string& what, int line, const char* note) {
+        Command c;
+        c.kind = kind;
+        c.text = c.decides = tidy(what);
+        c.line = line;
+        c.notes.push_back(note);
+        if (!c.text.empty()) out.commands.push_back(std::move(c));
+    };
+    if (settings) {
+        for (auto& section : root->kids) for (auto& k : section.kids) {
+            const std::string n = lower(k.name), v = lower(tidy(k.text));
+            bool counts = v.find_first_of("/\\") != std::string::npos;
+            for (auto* e : {"path", "exe", "executable", "command", "dir", "directory", "servername", "serveraddress"}) counts = counts || endsWith(n, e);
+            if (counts) add("setting of UnrealBuildTool " + section.name + "/" + k.name, k.text, k.textLine ? k.textLine : k.line, "it names a program, a folder or another computer for the build");
+        }
+        return out;
+    }
+    // everything below one of these ends up in a file of Gradle
+    auto all = [](auto&& self, const XmlNode& n) -> std::string {
+        std::string s = n.text;
+        for (auto& a : n.attrs) s += " " + a.value;
+        for (auto& k : n.kids) s += "\n" + self(self, k);
+        return s;
+    };
+    auto walk = [&](auto&& self, const XmlNode& n) -> void {
+        const std::string l = lower(n.name);
+        if (endsWith(l, "gradleadditions") || l == "gradleproperties") { add("Gradle code in " + n.name, all(all, n), n.line, "Gradle runs it while the package for Android is made"); return; }
+        if (l == "copyfile" || l == "copydir") if (auto *from = n.attr("src"), *to = n.attr("dst"); from && to) {
+            const std::string t = lower(to->value), f = lower(from->value);
+            if (t.find("gradlew") != std::string::npos || t.find("gradle-wrapper") != std::string::npos || endsWith(t, ".gradle") || endsWith(f, ".gradle") || endsWith(t, ".gradle.kts")) add(n.name, from->value + " " + to->value, to->line, "Gradle runs it while the package for Android is made");
+        }
+        for (auto& k : n.kids) self(self, k);
+    };
+    walk(walk, *root);
     return out;
 }

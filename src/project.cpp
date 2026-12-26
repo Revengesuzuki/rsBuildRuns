@@ -71,6 +71,7 @@ Project::Project(const Snapshot& s) : files(s.files), others(s.others) {
         byName[lower(lastPart(files[i].path))].push_back(f);
         const FileType type = fileType(files[i].path);
         for (auto& v : files[i].read->cache) given[v.name].push_back(v);
+        for (auto& c : files[i].read->commands) if (c.function >= 0 && c.need == Command::Need::place) putsFiles.insert(files[i].read->functions[static_cast<size_t>(c.function)].name);
         sought.insert(files[i].read->sought.begin(), files[i].read->sought.end());
         for (auto& [name, vs] : files[i].read->vars.all()) {
             if (type == FileType::cmake) for (auto& v : vs) if (startsWith(v.text, "find_program ")) for (auto& w : words(v.text)) asksFor.insert(lower(w));
@@ -203,9 +204,10 @@ void Project::connect() {
             if (l.apart) {
                 std::string t = l.target, dir = folder(files[i].path);
                 std::replace(t.begin(), t.end(), '\\', '/');
-                while (startsWith(t, "./")) t = t.substr(2);
+                for (auto* here : {"$(msbuildthisfiledirectory)", "$(msbuildprojectdirectory)"}) if (startsWith(lower(t), here)) t = t.substr(t.find(')') + 1);
+                while (startsWith(t, "./") || startsWith(t, "/")) t = t.substr(t.find('/') + 1);
                 while (startsWith(t, "../") && !dir.empty()) { t = t.substr(3); dir = folder(dir); }
-                if (const int to = find((dir.empty() ? "" : dir + "/") + t); to >= 0 && to != f) entries[static_cast<size_t>(to)].push_back({f, l.line, l.condition});
+                if (const int to = find((dir.empty() ? "" : dir + "/") + t); to >= 0 && to != f) entries[static_cast<size_t>(to)].push_back({f, l.line, l.condition, l.targets});
                 continue;
             }
             if (l.above) {
@@ -457,6 +459,7 @@ std::vector<Gate> Project::gates(int file, const Command& c) const {
     std::set<int> done{file};
     for (size_t i = 0; i < todo.size(); ++i)
         for (auto& e : entries[static_cast<size_t>(todo[i])]) {
+            if (!e.targets.empty()) continue;
             if (!e.condition.empty()) out.push_back({path(e.from), e.condition});
             if (done.insert(e.from).second) todo.push_back(e.from);
         }
@@ -480,10 +483,16 @@ Values Project::callers(int file, const Command& c) {
         }
     };
     if (!c.target.empty()) add("target " + c.target);
+    // <MSBuild Projects="b.proj" Targets="T"/> in another project
+    if (!c.target.empty()) for (auto& e : entries[static_cast<size_t>(file)]) if ([&] {
+        for (auto& t : e.targets.empty() ? std::set<std::string>{} : filled(e.from, e.targets)) if ((";" + lower(t) + ";").find(";" + lower(c.target) + ";") != std::string::npos) return true;
+        return false;
+    }())
+        out["target " + c.target].push_back({"asked for by another project", e.line, "target " + c.target, path(e.from)});
     if (c.function >= 0) add("function " + read(file).functions[static_cast<size_t>(c.function)].name);
     // MSBuild takes these by their name
     if (!startsWith(lower(lastPart(path(file))), "directory."))
-        for (auto& e : entries[static_cast<size_t>(file)]) out["file"].push_back({e.condition.empty() ? "always" : e.condition, e.line, "file", path(e.from)});
+        for (auto& e : entries[static_cast<size_t>(file)]) if (e.targets.empty()) out["file"].push_back({e.condition.empty() ? "always" : e.condition, e.line, "file", path(e.from)});
     return out;
 }
 
@@ -601,12 +610,13 @@ Reach Project::reach(int file, const Function& fn, const std::string& text, bool
 }
 
 // Do the function's own arguments end up in this command?
-bool Project::wraps(int file, const Function& fn, const std::string& decides, const std::string& folder, const std::string& text, Wrapper& w) const {
+bool Project::wraps(int file, const Function& fn, const std::string& decides, const std::string& folder, const std::string& text, const std::string& name, Wrapper& w) const {
     const bool known = keywords(file, fn, w.keywords);
     if (!known) w.keywords = {};
     const Keywords* k = known ? &w.keywords : nullptr;
     w.program = reach(file, fn, decides, w.cls != Command::Class::download, k);
     w.folder = reach(file, fn, folder, false, k);
+    w.name = reach(file, fn, name, false, k);
     w.text = reach(file, fn, text + "\n" + folder, false, k);
     return w.program.any() || w.text.any();
 }
@@ -659,7 +669,7 @@ Wrappers Project::wrappers() {
     auto note = [&](const std::string& name, Wrapper w) {
         auto& v = out[name];
         for (auto& x : v)
-            if (x.program == w.program && x.folder == w.folder && x.text == w.text && x.keywords == w.keywords && x.cls == w.cls) return;
+            if (x.program == w.program && x.folder == w.folder && x.name == w.name && x.text == w.text && x.keywords == w.keywords && x.cls == w.cls) return;
         v.push_back(std::move(w));
         fresh.insert(name);
     };
@@ -670,11 +680,24 @@ Wrappers Project::wrappers() {
         if (e.functions.empty()) continue;
         withFunctions.push_back(f);
         for (auto& c : e.commands) {
-            if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list || c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options || c.need == Command::Need::value || c.need == Command::Need::handed) continue;
-            Wrapper w{path(f) + ":" + std::to_string(c.line), c.kind, c.cls, {}, {}, {}, {}};
+            if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list || c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options || c.need == Command::Need::value || c.need == Command::Need::handed || c.need == Command::Need::place) continue;
+            Wrapper w{path(f) + ":" + std::to_string(c.line), c.kind, c.cls, {}, {}, {}, {}, {}};
+            // the arguments may only pick the name of a script that this function writes itself. What is in it is one more command here.
+            // A .cmake file in the build folder has to be written or copied by something, and that is looked at as well.
+            std::string decides, name;
+            for (size_t from = 0; from < c.decides.size();) {
+                const size_t end = std::min(c.decides.find('\n', from), c.decides.size());
+                const std::string one = c.decides.substr(from, end - from);
+                const bool own = endsWith(one, ".cmake") && (startsWith(one, "${CMAKE_BINARY_DIR}/") || startsWith(one, "${CMAKE_CURRENT_BINARY_DIR}/") || startsWith(one, "${PROJECT_BINARY_DIR}/"));
+                if (own) name += one + "\n";
+                else if (!e.made.count({c.function, one})) decides += one + "\n";
+                // or the file that the script is made from
+                for (auto& x : e.placed) if (x.function == c.function && x.to == one) decides += x.from + "\n";
+                from = end + 1;
+            }
             const Function& fn = e.functions[static_cast<size_t>(c.function)];
             // for a download the whole address counts, github.com/${who} is anybody
-            if (wraps(f, fn, c.cls == Command::Class::download ? c.text : c.decides, asksGit(c) ? "" : c.folder, c.text, w)) note(fn.name, std::move(w));
+            if (wraps(f, fn, c.cls == Command::Class::download ? c.text : decides, asksGit(c) ? "" : c.folder, c.text + "\n" + decides, name, w)) note(fn.name, std::move(w));
         }
     }
     // a function that hands its arguments to such a function
@@ -689,9 +712,9 @@ Wrappers Project::wrappers() {
                 if (fn.name == c.name) continue;
                 const auto inner = out[c.name];
                 for (auto& x : inner) {
-                    Wrapper w{x.where, x.kind, x.cls, {}, {}, {}, {}};
+                    Wrapper w{x.where, x.kind, x.cls, {}, {}, {}, {}, {}};
                     const std::string decides = relevant(f, c, x, x.program, false);
-                    if (wraps(f, fn, x.cls == Command::Class::download ? decides : programs(decides), relevant(f, c, x, x.folder, false), relevant(f, c, x, x.text, false), w)) note(fn.name, std::move(w));
+                    if (wraps(f, fn, x.cls == Command::Class::download ? decides : programs(decides), relevant(f, c, x, x.folder, false), relevant(f, c, x, x.text, false), relevant(f, c, x, x.name, false), w)) note(fn.name, std::move(w));
                 }
             }
         }
@@ -867,10 +890,14 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
     if (c.cls == Command::Class::files) {
         bool plain = !e.vars.find("CMAKE_COMMAND");
         for (auto& [n, vs] : c.values)
-            for (auto& v : vs) plain = plain && !shellWord(v.text) && v.text.find("$ENV{") == std::string::npos;
+            for (auto& v : vs) plain = plain && (startsWith(v.text, "find_") || (!shellWord(v.text) && v.text.find("$ENV{") == std::string::npos));  // what find_file gives back is a path
         // the operation itself can be in a variable
         if (const auto w = words(c.text); w.size() > 2 && w[1] == "-E" && !fileOperation(w[2]))
             for (auto& one : filled(file, w[2])) plain = plain && fileOperation(one);
+        if (plain && c.text.find('$') != std::string::npos) for (auto& t : filled(file, c.text)) for (auto& one : words(t)) if (plain && runsThere(one)) {
+            plain = false;
+            c.notes.push_back("not part of the build, but something else can run it from there");
+        }
         if (!plain) c.cls = Command::Class::run;
     }
     if (!c.folder.empty())
@@ -897,7 +924,12 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         return;
     }
     if (c.need == Command::Need::place) {
-        for (auto& t : filled(file, c.decides)) if (c.kind.find("SDK") != std::string::npos ? sdkFolder(t) : startedFolder(t)) {
+        const FileType type = fileType(c.file);
+        auto counts = [&](const std::string& t) {
+            if (type == FileType::msbuild || type == FileType::cmake) return runsThere(t) || (type == FileType::msbuild && !endsWith(c.kind, " into a folder") && fileType(t) == FileType::msbuild);
+            return c.kind == "DEPLOYMENT_LOCATION" ? t == "YES" : c.kind.find("SDK") != std::string::npos ? sdkFolder(t) : startedFolder(t);
+        };
+        for (auto& t : filled(file, c.decides)) if (counts(t)) {
             c.need = Command::Need::nothing;
             c.notes.push_back("with its variables filled in it is " + t);
             return;
@@ -965,7 +997,7 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
                 }
                 if (!outside(file, one, here, c.built)) continue;
                 c.need = Command::Need::nothing;
-                c.notes.push_back(c.kind.find("PKG_CONFIG") != std::string::npos ? "pkg-config takes options for the compiler from there. It is not in this repository" : lookedUp ? "packages are looked up there, and their CMake code is run. It is not in this repository"
+                c.notes.push_back(c.kind.find("PKG_CONFIG") != std::string::npos || c.kind == "cmake_pkg_config" ? "pkg-config takes options for the compiler from there. It is not in this repository" : lookedUp ? "packages are looked up there, and their CMake code is run. It is not in this repository"
                     : std::string("the ") + (cm ? "CMake" : "build") + " code there is run, and it is not in this repository");
                 return;
             }
@@ -989,6 +1021,17 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
     const Extracted& e = read(file);
     std::vector<Command> out = e.commands;
     for (auto& c : e.calls) {
+        if (putsFiles.count(c.name) && std::any_of(c.args.begin(), c.args.end(), [](const std::string& a) { return runsThere(a); })) {
+            Command k;
+            k.kind = c.name + "()";
+            for (auto& a : c.args) k.text += (k.text.empty() ? "" : " ") + a;
+            k.line = c.line;
+            k.function = c.function;
+            k.condition = c.condition;
+            k.notes.push_back("a function of this project that puts files somewhere. Something else can run what lies there");
+            out.push_back(std::move(k));
+            continue;
+        }
         auto it = w.find(c.name);
         if (it == w.end()) continue;
         // the first one that says something is enough, the text is the same for all
@@ -996,7 +1039,12 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
         std::string matters;
         for (auto& x : it->second) {
             // the function's own command is judged where it stands, here only what this call decides
-            if (relevant(file, c, x, x.program, false).empty() && relevant(file, c, x, x.folder, false).empty() && !hasOption(relevant(file, c, x, x.text, false))) continue;
+            if (relevant(file, c, x, x.program, false).empty() && relevant(file, c, x, x.folder, false).empty() && !hasOption(relevant(file, c, x, x.text, false))) {
+                // a/../../b is more than a name
+                bool leaves = false;
+                if (const std::string name = relevant(file, c, x, x.name, false); !name.empty()) for (auto& t : filled(file, name)) leaves = leaves || t.find_first_of("/\\") != std::string::npos || t.find("..") != std::string::npos;
+                if (!leaves) continue;
+            }
             std::string t = relevant(file, c, x, x.text, true);
             if (!best || t.size() > matters.size()) { best = &x; matters = std::move(t); }
         }
