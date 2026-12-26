@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <set>
 
 #include "command.hpp"
 #include "json.hpp"
 #include "text.hpp"
+#include "yaml.hpp"
 
 bool nativeSetting(const std::string& option) {
     const std::string l = lower(option);
@@ -81,27 +83,151 @@ void settings(const std::vector<std::string>& at, const std::string& v, int line
     }
 }
 
-// What the CMake extension of VS Code reads from .vscode/settings.json and .vscode/cmake-kits.json
-void code(const std::vector<std::string>& at, const std::string& v, int line, bool kits, const std::string& path, Extracted& out, const std::function<Command*(const std::string&, const std::string&, int)>& add, const std::function<void(const std::string&, const std::string&, const std::string&, int)>& variable) {
-    if (at.size() < (kits ? 2u : 1u)) return;
-    const std::string& field = at[kits ? 1 : 0];
-    const std::string& last = at.back().empty() && at.size() > 1 ? at[at.size() - 2] : at.back();
-    // {"X": "y"}, {"X": {"type": "PATH", "value": "y"}} and {"X": ["y", "z"]}
-    const size_t under = kits ? 2 : 1;
-    if (field == "cmake.configureSettings" || field == "cmakeSettings") {
-        if (at.size() <= under || at.back() == "type") return;
-        out.cache.push_back({tidy(v), line, at[under], path, Value::Scope::cache});
-        variable("setting ", at[under], v, line);
-    } else if (field == "environmentVariables" || field == "cmake.environment" || field == "cmake.configureEnvironment" || field == "cmake.buildEnvironment") {
-        if (environmentSetting(last, v)) add("setting environment " + last, v, line);
-    } else if (field == "cmake.configureArgs" || field == "cmake.buildArgs" || field == "cmake.buildToolArgs") {
-        const std::string d = startsWith(v, "-D") ? v.substr(2) : "", n = d.substr(0, d.find_first_of(":=")), to = d.find('=') == std::string::npos ? "" : d.substr(d.find('=') + 1);
-        if (!n.empty()) variable("setting " + field + " ", n, to, line);
-        else if (nativeSetting(v) || startsWith(v, "-C") || startsWith(v, "--toolchain")) add("setting " + field, v, line);
-    } else if (field == "compilers" || field == "toolchainFile" || field == "environmentSetupScript" || field == "cmake.cmakePath" || field == "cmake.ctestPath" || field == "cmake.additionalKits") {
-        if (v != "cmake" && v != "ctest" && v != "${workspaceFolder}/.vscode/cmake-kits.json") add("setting " + (last == field ? field : field + " " + last), v, line);
+// Where the way to a value goes on behind this name, {"cmake.x": 1} or {"cmake": {"x": 1}}, or 0
+size_t behind(const std::vector<std::string>& at, const std::string& name, size_t from = 0) {
+    std::string all;
+    for (size_t k = from; k < at.size(); ++k) {
+        all += (k == from ? "" : ".") + at[k];
+        if (all == name) return k + 1;
+        if (all.size() >= name.size()) return 0;
     }
+    return 0;
 }
+
+// What VS Code and its extensions for CMake, make and C++ read from the folder .vscode
+struct Editor {
+    const std::string& path;
+    Extracted& out;
+    std::function<Command*(const std::string&, const std::string&, int)> add;
+    std::function<void(const std::string&, const std::string&, const std::string&, int)> variable;
+    std::string last = {};  // the word in front, in the same list
+    std::vector<std::string> list = {};
+
+    // the words of one list are one command
+    void word(const std::string& kind, const std::string& v, int line) {
+        if (!out.commands.empty() && out.commands.back().kind == kind && at.back().empty() && at == list) {
+            Command& c = out.commands.back();
+            c.text = c.decides = c.text + " " + tidy(v);
+        } else add(kind, v, line);
+    }
+    void setting(const std::string& name, const std::string& v, int line) {
+        out.cache.push_back({tidy(v), line, name, path, Value::Scope::cache});
+        variable("setting ", name, v, line);
+    }
+    // {"PATH": "x"}, and in VS Code {"PATH": null} to leave one out
+    void environment(const std::string& kind, const std::string& name, const std::string& v, int line) {
+        if (environmentSetting(name, v)) add(kind + " " + name, v, line);
+    }
+    // {"buildType": {"choices": {"debug": {"settings": {"X": "y"}, "env": {"X": "y"}}}}}
+    void variant(const std::vector<std::string>& way, const std::string& v, int line) {
+        if (way.size() < 5 || way[1] != "choices") return;
+        if (way[3] == "settings") { if (way.back() != "type") setting(way[4], v, line); }
+        else if (way[3] == "env") environment("environment of a variant,", way[4], v, line);
+    }
+    void option(const std::string& field, const std::string& v, int line) {
+        const std::string whole = last == "-D" ? "-D" + v : v;
+        const std::string d = startsWith(whole, "-D") ? whole.substr(2) : "", n = d.substr(0, d.find_first_of(":=")), to = d.find('=') == std::string::npos ? "" : d.substr(d.find('=') + 1);
+        if (!n.empty()) variable("setting " + field + " ", n, to, line);
+        else if (last == "-C" || last == "-f" || last == "--toolchain" || last == "-I") add("setting " + field, last + " " + v, line);
+        else if (v != "-C" && v != "-f" && v != "-D" && v != "-I" && v != "--toolchain" && (nativeSetting(v) || startsWith(v, "-C") || startsWith(v, "--toolchain"))) add("setting " + field, v, line);
+        last = v;
+    }
+    // a compiler that the C++ extension starts to ask for its folders, as soon as the folder is open and trusted
+    void asked(const std::string& v, int line) {
+        if (ownProgram(v) || !loadingOptions(v, true).empty()) add("compiler that the C++ extension starts", v, line);
+    }
+    bool outside(const std::string& v) const {
+        std::string t = v;
+        for (auto* here : {"${workspaceFolder}", "${workspaceRoot}"}) if (startsWith(t, here)) t = "." + t.substr(std::string(here).size());
+        int depth = 0;
+        for (size_t from = 0; from <= t.size();) {
+            const size_t e = std::min(t.find_first_of("/\\", from), t.size());
+            const std::string one = t.substr(from, e - from);
+            from = e + 1;
+            depth += one == ".." ? -1 : one == "." || one.empty() ? 0 : 1;
+            if (depth < 0) return true;
+        }
+        return startsWith(t, "/") || startsWith(t, "~") || startsWith(t, "\\") || startsWith(t, "${env") || startsWith(t, "${userHome}") || (t.size() > 2 && t[1] == ':');
+    }
+
+    // it only picks how the shell starts
+    static bool usualArgument(const std::string& v) {
+        static const std::set<std::string> ok{"-l", "--login", "-i", "-il", "-li", "-nologo", "-noprofile", "-noexit", "-executionpolicy", "-ep", "bypass", "remotesigned", "/d"};
+        return ok.count(lower(v)) > 0;
+    }
+    // ${config:x} in one of them is what x says in the same file
+    void settle() {
+        for (auto& c : out.commands) for (int deep = 0; deep < 5; ++deep) {
+            const size_t p = c.text.find("${config:"), e = p == std::string::npos ? p : c.text.find('}', p);
+            if (e == std::string::npos) break;
+            std::string by;
+            for (auto& v : out.cache) if (v.name == c.text.substr(p + 2, e - p - 2)) by = v.text;
+            c.text = c.decides = c.text.substr(0, p) + by + c.text.substr(e + 1);
+        }
+    }
+
+    std::vector<std::string> at = {};
+    void read(const std::vector<std::string>& way, const std::string& v, int line, const std::string& file) {
+        at = way;
+        if (at != list) last.clear();
+        if (file == "cmake-kits.json") kit(v, line);
+        else if (startsWith(file, "cmake-variants.")) variant(at, v, line);
+        else if (file == "c_cpp_properties.json") { if (at.size() == 3 && at[0] == "configurations" && at[2] == "compilerPath") asked(v, line); }
+        else settings(v, line);
+        list = at;
+    }
+    void kit(const std::string& v, int line) {
+        if (at.size() < 2) return;
+        const std::string& f = at[1];
+        const std::string& name = at.back().empty() ? at[at.size() - 2] : at.back();
+        if (f == "cmakeSettings" && at.size() > 2) { if (at.back() != "type") setting(at[2], v, line); }
+        else if (f == "environmentVariables") environment("setting environment", name, v, line);
+        else if (f == "compilers" || f == "toolchainFile" || f == "environmentSetupScript") add("setting " + (name == f ? f : f + " " + name), v, line);
+        else if (f == "preferredGenerator" && name == "toolset" && ownToolset(v)) add("setting toolset", v, line);
+    }
+    void settings(const std::string& v, int line) {
+        // a task can ask for any of them, ${config:my.tool}
+        std::string whole;
+        for (auto& p : at) whole += (whole.empty() || p.empty() ? "" : ".") + p;
+        out.cache.push_back({tidy(v), line, "config:" + whole, path, Value::Scope::cache});
+        size_t k = 0;
+        auto is = [&](const char* name) { return (k = behind(at, name)) > 0; };
+        if (is("cmake.configureSettings")) { if (k < at.size() && at.back() != "type") setting(at[k], v, line); }
+        else if (is("cmake.environment") || is("cmake.configureEnvironment") || is("cmake.cpackEnvironment") || is("cmake.buildEnvironment")) { if (k < at.size()) environment("setting environment", at[k], v, line); }
+        else if (is("cmake.configureArgs")) option("cmake.configureArgs", v, line);
+        else if (is("cmake.buildArgs")) option("cmake.buildArgs", v, line);
+        else if (is("cmake.buildToolArgs")) option("cmake.buildToolArgs", v, line);
+        else if (is("cmake.defaultVariants")) variant({at.begin() + static_cast<long>(k), at.end()}, v, line);
+        else if (is("cmake.toolset")) { if (ownToolset(v)) add("setting cmake.toolset", v, line); }
+        else if (is("cmake.sourceDirectory")) { if (outside(v)) add("setting cmake.sourceDirectory", v, line); }
+        else if (is("cmake.additionalKits")) { if (v != "${workspaceFolder}/.vscode/cmake-kits.json") add("setting cmake.additionalKits", v, line); }
+        else if (is("C_Cpp.default.compilerPath")) asked(v, line);
+        else if (is("makefile.makePath")) { if (v != "make") add("setting makefile.makePath", v, line); }
+        else if (is("makefile.configurations")) {
+            if (at.size() > k + 1 && at[k + 1] == "makeArgs") option("makefile.configurations", v, line);
+            else if (at.size() > k + 1 && at[k + 1] == "makePath" && v != "make") add("setting makefile.configurations makePath", v, line);
+        }
+        // tasks that run whenever CMake configures
+        for (auto* name : {"cmake.preConfigureTask", "cmake.postConfigureTask"}) if (is(name)) out.cache.push_back({"the CMake extension, " + std::string(name), line, "target " + v, path, Value::Scope::cache});
+        for (auto* name : {"cmake.installPrefix", "cmake.buildDirectory"}) if (is(name) && (runsThere(v) || gitFolder(v))) add("folder for the product " + std::string(name), v, line);
+        for (auto* name : {"cmake.cmakePath", "cmake.ctestPath", "cmake.cpackPath", "cmake.cacheInit", "cmake.additionalCompilerSearchDirs", "cmake.mingwSearchDirs", "cmake.emscriptenSearchDirs", "makefile.preConfigureArgs", "makefile.postConfigureArgs", "makefile.preConfigureScript", "makefile.postConfigureScript"})
+            if (is(name) && v != "cmake" && v != "ctest" && v != "cpack") add("setting " + std::string(name), v, line);
+        // the shell that every task runs in, and its environment
+        for (std::string system : {"linux", "osx", "windows"}) {
+            const std::string by = "terminal.integrated.";
+            if (is((by + "env." + system).c_str())) { if (k < at.size()) environment("environment of every task,", at[k], v, line); }
+            else if (is((by + "automationProfile." + system).c_str()) || is((by + "profiles." + system).c_str())) {
+                const bool one = at.size() > k && at[k] != "path" && at[k] != "args" && at[k] != "env";
+                const size_t field = k + (one ? 1 : 0);
+                if (field >= at.size()) continue;
+                if (at[field] == "env" && field + 1 < at.size()) environment("environment of every task,", at[field + 1], v, line);
+                else if ((at[field] == "path" && ownProgram(v)) || (at[field] == "args" && !usualArgument(v))) add("shell for every task, " + at[field], v, line);
+            }
+            else if (is((by + "automationShell." + system).c_str()) || is((by + "shell." + system).c_str())) add("shell for every task", v, line);
+            else if (is((by + "shellArgs." + system).c_str()) && !usualArgument(v)) word("arguments of the shell for every task", v, line);
+        }
+    }
+};
 }  // namespace
 
 Extracted extractPresets(const std::string& path, const std::string& text) {
@@ -158,10 +284,11 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
         std::string& all = waits[place];
         all += (all.empty() ? "" : " ") + (at.size() > 3 && !at.back().empty() ? at.back() + " " : "") + v;
     };
-    const bool kits = name == "cmake-kits.json", workspace = endsWith(name, ".code-workspace"), editor = kits || workspace || endsWith(lower(path), ".vscode/settings.json");
+    const bool workspace = endsWith(name, ".code-workspace"), yaml = endsWith(name, ".yaml") || endsWith(name, ".yml"), own = name == "cmake-kits.json" || startsWith(name, "cmake-variants.") || name == "c_cpp_properties.json", editor = own || workspace || endsWith(lower(path), ".vscode/settings.json");
+    Editor code{path, out, add, cacheVariable};
     auto read = [&](const std::vector<std::string>& at, const std::string& v, int line) {
-        if (workspace) { if (at.size() > 1 && at[0] == "settings") code({at.begin() + 1, at.end()}, v, line, false, path, out, add, cacheVariable); return; }
-        if (editor) { code(at, v, line, kits, path, out, add, cacheVariable); return; }
+        if (workspace) { if (at.size() > 1 && at[0] == "settings") code.read({at.begin() + 1, at.end()}, v, line, name); return; }
+        if (editor) { if (!at.empty()) code.read(at, v, line, name); return; }
         if (name == "cmakesettings.json") { settings(at, v, line, variable, path, out, add, cacheVariable); return; }
         if (at.size() == 2 && at[0] == "include") {
             out.links.push_back({v});
@@ -231,19 +358,25 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
         if (at.size() > 2 && at[2] == "condition" && endsWith(at[0], "Presets")) condition(at, v, {at[0], (*nth)[1]});
     };
     j.comments = editor;
-    const bool ok = j.file();
-    for (size_t i = 0; i < out.commands.size(); ++i) if (const auto w = waits.find(of[i]); w != waits.end() && w->second != "true") out.commands[i].condition = w->second == "false" ? "switched off" : "with the condition " + w->second;
+    Yaml y{text, [&](const std::vector<std::string>& at, const std::string& v, int line) { if (!at.empty()) code.read(at, v, line, name); }};
+    const bool ok = yaml ? y.file() : j.file();
+    if (editor && ok) code.settle();
+    for (size_t i = 0; i < std::min(of.size(), out.commands.size()); ++i) if (const auto w = waits.find(of[i]); w != waits.end() && w->second != "true") out.commands[i].condition = w->second == "false" ? "switched off" : "with the condition " + w->second;
     // only these names are fixed, any other .json file has to look like one
-    bool presets = kits || (editor && text.find("\"cmake.") != std::string::npos) || name == "cmakesettings.json" || name == "cmakepresets.json" || name == "cmakeuserpresets.json";
+    // the settings of the editor are left alone when they are broken and hold nothing for a build
+    bool presets = own || (editor && ((ok && !out.commands.empty()) || text.find("cmake") != std::string::npos || text.find("terminal.integrated.") != std::string::npos || text.find("makefile.") != std::string::npos)) || name == "cmakesettings.json" || name == "cmakepresets.json" || name == "cmakeuserpresets.json";
     for (auto* word : {"\"configurePresets\"", "\"buildPresets\"", "\"packagePresets\"", "\"workflowPresets\"", "\"cmakeMinimumRequired\""})
         presets = presets || text.find(word) != std::string::npos;
     if (!presets) {
+        // a task can still ask for one of them
+        auto asked = std::move(out.cache);
         out = {};
+        if (editor && ok) out.cache = std::move(asked);
         out.other = true;
     } else if (!ok) {
         out = {};
-        out.error = j.error;
-        out.errorLine = j.line;
+        out.error = yaml ? y.error : j.error;
+        out.errorLine = yaml ? y.line : j.line;
     }
     return out;
 }

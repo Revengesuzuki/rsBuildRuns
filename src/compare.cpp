@@ -23,7 +23,11 @@ static const struct {
     {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {"msbuild.rsp", FileType::msbuild}, {"dotnet-tools.json", FileType::tools}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal},
     {".pbxproj", FileType::xcode}, {".xcconfig", FileType::xcode}, {".xcscheme", FileType::scheme}, {".xcbkptlist", FileType::scheme}, {".xcworkspacedata", FileType::scheme}, {"package.resolved", FileType::swiftpins}, {"configuration/mirrors.json", FileType::swiftsources}, {"configuration/registries.json", FileType::swiftsources},
     {"vcpkg.json", FileType::vcpkg}, {"vcpkg-configuration.json", FileType::vcpkg}, {"buildconfiguration.xml", FileType::unreal}, {"upl.xml", FileType::unreal}, {"apl.xml", FileType::unreal},
-    {".vscode/tasks.json", FileType::tasks}, {".code-workspace", FileType::tasks}, {"tasks.vs.json", FileType::tasks}, {".vscode/settings.json", FileType::presets}, {".vscode/cmake-kits.json", FileType::presets}};
+    {".vscode/tasks.json", FileType::tasks}, {".code-workspace", FileType::tasks}, {"tasks.vs.json", FileType::tasks}, {".vscode/settings.json", FileType::presets}, {".vscode/cmake-kits.json", FileType::presets},
+    {".vscode/launch.json", FileType::tasks}, {".vscode/c_cpp_properties.json", FileType::presets}, {"cmake-variants.yaml", FileType::presets}, {"cmake-variants.yml", FileType::presets}, {"cmake-variants.json", FileType::presets},
+    // project files of other environments, see older.cpp
+    {".uvmpw", FileType::msbuild}, {".eww", FileType::msbuild}, {".custom_argvars", FileType::msbuild}, {".emproject", FileType::msbuild}, {".hzp", FileType::msbuild}, {".cbp", FileType::msbuild}, {".project", FileType::msbuild}, {".settings/org.eclipse.cdt.core.prefs", FileType::msbuild},
+    {"nbproject/configurations.xml", FileType::msbuild}, {".xcsettings", FileType::scheme}};
 
 FileType fileType(const std::string& path) {
     const std::string p = lower(path);
@@ -39,9 +43,16 @@ FileType fileType(const std::string& path) {
     // A_UPL_Android.xml, and the scripts of BuildGraph, which lie in a folder Build in most cases
     if (endsWith(name, ".xml") && (name.find("_upl_") != std::string::npos || name.find("graph") != std::string::npos || ("/" + p).find("/build/") != std::string::npos)) return FileType::unreal;
     if (name == "global.json") return FileType::globaljson;
+    if (endsWith(name, ".launch") && ("/" + p).find("/.externaltoolbuilders/") != std::string::npos) return FileType::msbuild;
     // one for a certain version of Swift wins over the plain one
     if (name == "package.swift" || (startsWith(name, "package@swift-") && endsWith(name, ".swift"))) return FileType::swiftpackage;
     return FileType::none;
+}
+
+bool olderProject(const std::string& path) {
+    const std::string l = lower(path);
+    for (auto* tail : {".vcproj", ".vsprops", ".vdproj", ".cproject", ".uvproj", ".uvprojx", ".ewp", ".uvmpw", ".eww", ".custom_argvars", ".emproject", ".hzp", ".cbp", ".project", ".prefs", ".launch", "nbproject/configurations.xml"}) if (endsWith(l, tail)) return true;
+    return false;
 }
 
 std::vector<std::string> buildFilePatterns() {
@@ -53,6 +64,7 @@ std::vector<std::string> buildFilePatterns() {
     out.push_back("*graph*.xml");
     out.push_back("*build/*.xml");
     out.push_back("*global.json");
+    out.push_back("*.externaltoolbuilders/*.launch");
     out.push_back("*packages.*lock.json");
     out.push_back("*package.swift");
     out.push_back("*package@swift-*.swift");
@@ -91,10 +103,12 @@ Extracted extract(const std::string& path, const std::string& raw) {
     if (tidy(*text).empty()) return out;
     switch (fileType(path)) {
         case FileType::msbuild:
-            for (auto* tail : {".vcproj", ".vsprops", ".vdproj", ".cproject", ".uvproj", ".uvprojx", ".ewp"}) if (endsWith(lower(path), tail)) return extractOlder(path, *text);
+            if (olderProject(path)) return extractOlder(path, *text);
             // Delphi, Keil and others use such endings as well, and not all of them are XML
             if (endsWith(lower(path), "proj") && std::none_of(std::begin(known), std::end(known), [&](auto& k) { return endsWith(lower(path), k.tail); }) && !isProject(*text)) { out.other = true; return out; }
             if (endsWith(lower(path), ".rsp")) return extractResponseFile(*text);
+            // a makefile that the makefiles of Eclipse include
+            if (endsWith(lower(path), "makefile.targets") && (*text)[text->find_first_not_of(" \t\r\n")] != '<') { out.other = true; return out; }
             out = extractMsbuild(*text);
             // the tools of Unreal look for projects with these names, one of them only below a folder Build
             for (auto [tail, by] : {std::pair{".ubtplugin.csproj", "UnrealBuildTool"}, {".automation.csproj", "AutomationTool"}}) if (endsWith(lower(path), tail) && out.error.empty() && (tail[1] == 'u' || ("/" + lower(path)).find("/build/") != std::string::npos)) {
@@ -114,14 +128,18 @@ Extracted extract(const std::string& path, const std::string& raw) {
         case FileType::unreal: return endsWith(lower(path), ".xml") ? extractUnrealXml(path, *text) : extractUnreal(*text);
         case FileType::lock: return extractLock(*text);
         case FileType::xcode: return endsWith(lower(path), ".xcconfig") ? extractXcconfig(*text) : extractXcode(*text);
-        case FileType::scheme: return extractScheme(path, *text);
+        case FileType::scheme: return endsWith(lower(path), ".xcsettings") ? extractWorkspaceSettings(*text) : extractScheme(path, *text);
         case FileType::swiftpins: return extractSwiftPins(*text);
         case FileType::swiftpackage: return extractSwiftPackage(*text);
         case FileType::swiftsources: return extractSwiftSources(*text);
         case FileType::vcpkg: return extractVcpkg(path, *text);
         case FileType::tasks: {
+            if (endsWith(lower(path), "launch.json")) return extractLaunch(*text);
             out = extractTasks(*text);
             if (!endsWith(lower(path), ".code-workspace") || !out.error.empty()) return out;
+            Extracted start = extractLaunch(*text);
+            std::move(start.commands.begin(), start.commands.end(), std::back_inserter(out.commands));
+            for (auto& [n, vs] : start.vars.all()) for (auto& v : vs) out.vars.add(n, v.text, v.line);
             Extracted more = extractPresets(path, *text);
             std::move(more.commands.begin(), more.commands.end(), std::back_inserter(out.commands));
             out.cache = std::move(more.cache);
@@ -184,7 +202,7 @@ std::vector<ValueChange> valueChanges(const Values& was, const Values& now, bool
 // A variable that is gone counts while something still asks for it. Otherwise the part that used it is gone too.
 void dropUnasked(std::vector<ValueChange>& all, const Command& now) {
     const FileType type = fileType(now.file);
-    const Vars v(type == FileType::msbuild ? Vars::Style::msbuild : type == FileType::xcode || type == FileType::swiftpackage ? Vars::Style::xcode : Vars::Style::cmake);
+    const Vars v(type == FileType::msbuild || type == FileType::unreal ? Vars::Style::msbuild : type == FileType::tasks ? Vars::Style::editor : type == FileType::xcode || type == FileType::swiftpackage ? Vars::Style::xcode : Vars::Style::cmake);
     std::set<std::string> asked;
     auto ask = [&](const std::string& text) { for (auto& n : v.names(text)) asked.insert(v.key(n)); };
     ask(now.text);

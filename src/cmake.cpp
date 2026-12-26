@@ -301,8 +301,8 @@ private:
         } else if (c.name == "list" && a.size() > 2 && (a[0].t == "APPEND" || a[0].t == "PREPEND"))
             out.vars.add(a[1].t, join(a, 2, a.size()), c.line + shift, here, a[0].t == "APPEND");
         else if ((c.name == "list" && a[0].t == "INSERT" && a.size() > 3)) out.vars.add(a[1].t, join(a, 3, a.size()), c.line + shift, here, true);
-        else if (c.name == "string" && a[0].t == "REPLACE" && a.size() > 4) given(a[3].t, join(a, 4, a.size()) + " with " + shown(a[1]) + " -> " + shown(a[2]), c.line, here);
-        else if (c.name == "string" && a.size() > 5 && a[0].t == "REGEX" && a[1].t == "REPLACE") given(a[4].t, join(a, 5, a.size()) + " with " + shown(a[2]) + " -> " + shown(a[3]), c.line, here);
+        else if (c.name == "string" && a[0].t == "REPLACE" && a.size() > 4) replaced(a[3].t, join(a, 4, a.size()), shown(a[1]), shown(a[2]), c.line, here);
+        else if (c.name == "string" && a.size() > 5 && a[0].t == "REGEX" && a[1].t == "REPLACE") replaced(a[4].t, join(a, 5, a.size()), shown(a[2]), shown(a[3]), c.line, here);
         else if (c.name == "string" && a[0].t == "JOIN" && a.size() > 3) given(a[2].t, join(a, 3, a.size()) + " with JOIN " + shown(a[1]), c.line, here);
         else if (c.name == "project") {
             for (size_t i = 1; i + 1 < a.size(); ++i)
@@ -337,19 +337,25 @@ private:
     void given(const std::string& name, const std::string& value, int line, Scope scope) {
         out.vars.add(name, value, line + shift, scope);
         out.vars.work(name);
-        got.push_back({name, value, line});
+        got.push_back({name, value, line, std::string::npos, std::string::npos});
+    }
+    // The file can have " with " and " -> " in it as well, so the places of our own are kept
+    void replaced(const std::string& name, const std::string& value, const std::string& old, const std::string& by, int line, Scope scope) {
+        given(name, value + " with " + old + " -> " + by, line, scope);
+        got.back().with = value.size();
+        got.back().to = value.size() + 6 + old.size();
     }
     // The same settings that assigned() looks for. string(JOIN "" CMAKE_C_COMPILER_LAUNCHER a b) is as good as set().
     void filledIn() {
         const auto all = std::move(got);
         got.clear();
-        for (auto& [n, v, line] : all) {
+        for (auto& [n, v, line, ownWith, ownTo] : all) {
             const std::string own = "${" + n + "}";
             // the last one is from this program, one further in front can be from the file
             static const Words ways{"REVERSE", "REPEAT", "SUBSTRING", "MATCH", "MATCHALL", "GET", "LENGTH", "FIND", "SUBLIST", "JOIN", "POP_FRONT", "POP_BACK", "TRANSFORM", "GLOB", "GLOB_RECURSE", "READ", "STRINGS", "SORT", "FILTER", "REMOVE_ITEM", "REMOVE_AT", "REMOVE_DUPLICATES",
                 "STRIP", "TOLOWER", "TOUPPER", "GENEX_STRIP", "MAKE_C_IDENTIFIER", "HEX", "ASCII", "CONFIGURE", "RANDOM", "TIMESTAMP", "UUID", "load_cache"};
-            const size_t to = v.rfind(" -> ");
-            size_t with = v.rfind(" with ", to);
+            const size_t to = ownTo;
+            size_t with = to == std::string::npos ? v.rfind(" with ") : ownWith;
             if (with != std::string::npos && to == std::string::npos) {
                 const std::string way = v.substr(with + 6, v.find(' ', with + 6) - with - 6);
                 if (!ways.count(way) && !startsWith(way, "REPLACE_") && !startsWith(way, "REMOVE_") && !startsWith(way, "INSERT")) with = std::string::npos;
@@ -1273,6 +1279,8 @@ private:
         if (c.name == "export" || c.name == "generate_export_header") for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i].t == "FILE" || a[i].t == "EXPORT_FILE_NAME") lands(c.name, join(a, 0, i + 1) + " ", a[i + 1].t, a[i].line);
         const Output o = output(c);
         if (o.to.empty() || tidy(o.from).empty()) return;
+        // a list of files, in a build folder that somebody checked in
+        if (o.from == "${CMAKE_INSTALL_MANIFEST_CONTENT}" && endsWith(o.to, "/install_local_manifest.txt")) return;
         const std::string kind = c.name == "file" ? "file(" + a[0].t + ")" : c.name;
         if (!o.text || o.more || !startsCode(o.from)) spoiled.insert(o.to);
         if (!o.text && function >= 0) out.placed.push_back({function, o.to, o.from});
@@ -1390,6 +1398,7 @@ private:
     struct Got {
         std::string name, value;
         int line;
+        size_t with = std::string::npos, to = std::string::npos;  // where the value ends and what it was replaced with begins
     };
     std::vector<Got> got;                        // what the last statement gave a value to
     std::set<std::pair<int, std::string>> made;  // read in one piece, and by which function
@@ -1644,6 +1653,8 @@ static bool rpmMacro(const std::string& v) {
 
 // Settings of CPack that rpmbuild, NSIS or WiX run or load while the package is made, but only with something like this in them
 bool packageCommand(const std::string& n, const std::string& v) {
+    // ctest_build() hands these to make
+    if (n == "CTEST_BUILD_FLAGS") return makeOptions(v);
     if (!startsWith(n, "CPACK_")) return false;
     // rpmbuild fills these in wherever they stand
     if (v.find("%(") != std::string::npos || v.find("%{lua:") != std::string::npos || v.find("%include") != std::string::npos || v.find("%{load:") != std::string::npos) return true;

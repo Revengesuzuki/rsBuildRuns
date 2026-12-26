@@ -10,8 +10,8 @@
 #include "text.hpp"
 
 static std::shared_ptr<const Extracted> readFile(Git& git, const std::string& id, const std::string& path, ReadCache& cache) {
-    // what a scheme says depends on how deep it lies
-    auto& e = cache[id + "/" + (fileType(path) == FileType::scheme ? path : path.substr(path.find_last_of('/') + 1))];
+    // the same text can mean something else in another folder: settings.json in .vscode, or a scheme that lies deeper
+    auto& e = cache[id + "/" + path];
     if (!e) e = std::make_shared<const Extracted>(extract(path, git.blob(id)));
     return e;
 }

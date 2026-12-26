@@ -37,7 +37,21 @@ std::string programs(const std::string& cmd) {
 
 // In lower case, like the names of properties below
 bool event(const std::string& l) {
-    return l == "prebuildevent" || l == "prelinkevent" || l == "postbuildevent" || (startsWith(l, "nmake") && endsWith(l, "commandline"));
+    return l == "prebuildevent" || l == "prelinkevent" || l == "postbuildevent" || ((startsWith(l, "nmake") || startsWith(l, "remote")) && endsWith(l, "commandline"));
+}
+// Does a path that starts in the folder of MSBuild or Visual Studio go up out of it?
+bool leavesTools(const std::string& path) {
+    const std::string l = lower(path);
+    if (!startsWith(l, "$(vctargetspath") && !startsWith(l, "$(msbuildextensionspath") && !startsWith(l, "$(msbuildtoolspath") && !startsWith(l, "$(msbuildbinpath")) return false;
+    int depth = 0;
+    for (size_t from = std::min(l.find(')'), l.size() - 1) + 1; from < l.size();) {
+        const size_t e = std::min(l.find_first_of("/\\", from), l.size());
+        const std::string one = l.substr(from, e - from);
+        from = e + 1;
+        depth += one == ".." ? -1 : one.empty() || one == "." ? 0 : 1;
+        if (depth < 0) return true;
+    }
+    return false;
 }
 // 'x.targets' in $([MSBuild]::GetPathOfFileAbove('x.targets', '..')), or the path as it is
 std::string fileIn(const std::string& path) {
@@ -118,7 +132,8 @@ private:
             for (auto& k : n.kids) {
                 if (k.kids.empty() && !tidy(k.text).empty()) if (const auto list = itemName(tidy(k.text)); !list.empty()) lists.insert(lower(list));
                 if (k.kids.empty()) out.vars.add(k.name, k.text, k.textLine ? k.textLine : k.line);
-                if (endsWith(lower(k.name), "dependson")) use(k.text, k.name, k.textLine ? k.textLine : k.line);
+                // BeforeClCompileTargets and the like are such lists for a C++ project
+                if (endsWith(lower(k.name), "dependson") || (endsWith(lower(k.name), "targets") && k.text.find_first_of("/\\.") == std::string::npos)) use(k.text, k.name, k.textLine ? k.textLine : k.line);
             }
         for (auto& k : n.kids) properties(k);
     }
@@ -340,6 +355,10 @@ private:
         // regsvr32 starts the library that was just built
         for (auto& k : n.kids) if (k.is("RegisterOutput") && lower(tidy(k.text)) == "true") if (Command* c = add("RegisterOutput", "true", lineOf(k))) c->notes.push_back("the build starts the library it has made to register it");
         for (auto* name : {"AdditionalProtocArguments", "ProtocOptions"}) if (const std::string value = more(n, name); !value.empty()) plugins(name, value, n.line);
+        if (n.is("GradlePackage") || n.is("AntPackage")) for (auto* name : {"ToolName", "AdditionalOptions", "GradleDirectory", "AntDirectory"}) if (const std::string value = more(n, name); !value.empty()) tool("tool setting " + n.name + "/" + name, value, n.line);
+        // what NASM, ISPC and others that come as a build customization start for each of their files
+        for (auto& k : n.kids) if (k.is("CommandLineTemplate")) addShell(n.name + " CommandLineTemplate", k.text, lineOf(k));
+        if (n.is("BuildLog")) for (auto& k : n.kids) if (k.is("Path")) lands("log of the build", k.text, lineOf(k), false);
         for (auto& k : n.kids) if (k.is("PREfastAdditionalPlugins")) tool("plugin for the compiler", k.text, lineOf(k));
         if (n.is("WixExtension")) if (auto* a = n.attr("Include")) {
             const std::string from = more(n, "HintPath").empty() ? a->value : more(n, "HintPath");
@@ -376,6 +395,11 @@ private:
         else if (l.find("[system.diagnostics.process]::start(") != std::string::npos) { if (Command* c = add("property function", n.text, lineOf(n))) c->notes.push_back("MSBuild only does that when MSBUILDENABLEALLPROPERTYFUNCTIONS is set"); }
         given(n.name, n.text, lineOf(n), "");
         const std::string name = lower(n.name);
+        // $(VCTargetsPath)\Platforms\$(Platform)\PlatformToolsets\$(PlatformToolset)\Toolset.props is imported, wherever that leads
+        if ((name == "platformtoolset" || name == "applicationtype" || name == "applicationtyperevision" || name == "configurationtype" || name == "_nonlegacyplatform") && (n.text.find("..") != std::string::npos || n.text.find("$(") != std::string::npos))
+            if (Command* c = add("part of the path to the targets of Visual Studio, " + n.name, n.text, lineOf(n))) { c->decides = c->text; if (n.text.find("..") == std::string::npos) c->need = Command::Need::place; }
+        // Qt adds this line to every project
+        if (name == "qtmsbuild" && lower(tidy(n.text)) != "$(msbuildprojectdirectory)\\qtmsbuild") tool("tool setting " + n.name, n.text, lineOf(n));
         if (name == "registerforcominterop" && lower(tidy(n.text)) == "true") if (Command* c = add(n.name, "true", lineOf(n))) c->notes.push_back("the build starts code of the assembly it has made to register it");
         if (name == "transformonbuild" && lower(tidy(n.text)) == "true") if (Command* c = add(n.name, "true", lineOf(n))) c->notes.push_back("text templates are programs, and they run in every build now");
         // the SDK for JavaScript starts these
@@ -438,6 +462,7 @@ private:
             const bool above = lower(where).find("::getpathoffileabove(") != std::string::npos;
             out.links.push_back({(above && where.find("..") != std::string::npos ? "../" : "") + name, p->line, condition, false, above});
             if (startsWith(where, "\\\\") || where.find("://") != std::string::npos) add("Import", where, p->line, Command::Class::download);
+            else if (leavesTools(where)) { if (Command* c = add("Import", where, p->line)) { c->decides = c->text; c->notes.push_back("it leaves the folder that comes with MSBuild"); } }
             // whether the path leaves the repository is known once all files are read
             else if (!hidden(rewrittenName(where) ? where : name)) path("Import", where, p->line);
             else if (Command* c = add("Import", where, p->line)) c->notes.push_back("imported as build code, but its name is not one rsBuildRuns reads");
@@ -891,12 +916,12 @@ bool toolProperty(const std::string& l) {
         // the package that most projects with .proto files use starts these
         "protobuf_protocfullpath", "grpc_pluginfullpath",
         // the MSBuild files of vcpkg start what is there
-        "wixtoolpath", "wixtargetspath", "wixtaskspath", "wixtooldir", "wixextdir", "androidsdkdirectory", "androidndkdirectory", "javasdkdirectory",
+        "userrootdir", "vctoolsinstalldir", "vcinstalldir", "windowssdkdir", "commonexecutablepath", "cudatoolkitcustomdir", "wixtoolpath", "wixtargetspath", "wixtaskspath", "wixtooldir", "wixextdir", "androidsdkdirectory", "androidndkdirectory", "javasdkdirectory",
         // publishing with a compiler for native code, and the tools that cut out unused code
         "ilctoolspath", "ilcbuildtaskspath", "cpplinker", "cppcompilerandlinker", "cppcompilerandlinkeralternative", "cpplibcreator", "objcopyname", "objcopynamealternative", "linkerflavor", "xcrun", "_commandprobe", "illinktasksassembly", "emscriptensdktoolspath",
         "vcpkgroot", "_zvcpkgroot", "_zvcpkgexecutable"};
     return endsWith(l, "toolexe") || endsWith(l, "toolpath") || l == "executablepath" || l == "compilerresponsefile" || imports.count(l) || startsWith(l, "custombefore") ||
-        startsWith(l, "customafter") || startsWith(l, "forceimport") || startsWith(l, "directorybuild");
+        startsWith(l, "customafter") || startsWith(l, "forceimport") || startsWith(l, "vc_executablepath") || startsWith(l, "windowssdk_executablepath") || startsWith(l, "directorybuild");
 }
 
 // <Microsoft.Build.Tasks.Exec/> and <Tasks.Exec/> are Exec
@@ -921,6 +946,20 @@ Extracted extractMsbuild(const std::string& text) {
 }
 
 // Directory.Build.rsp holds options that every msbuild and dotnet build below its folder gets
+// The words of a line in a response file. The first is without its quotes, the second has them.
+static std::vector<std::pair<std::string, std::string>> responseWords(const std::string& l) {
+    std::vector<std::pair<std::string, std::string>> out;
+    bool quote = false, in = false;
+    for (char c : l) {
+        if (!quote && (c == ' ' || c == '\t')) { in = false; continue; }
+        if (!in) { out.emplace_back(); in = true; }
+        out.back().second += c;
+        if (c == '"') quote = !quote;
+        else out.back().first += c;
+    }
+    return out;
+}
+
 Extracted extractResponseFile(const std::string& text) {
     Extracted out;
     out.vars = Vars(Vars::Style::msbuild);
@@ -940,7 +979,7 @@ Extracted extractResponseFile(const std::string& text) {
         from = end + (text.compare(end, 2, "\r\n") == 0 ? 2 : 1);
         ++line;
         if (startsWith(l, "#")) continue;
-        for (auto& w : words(l)) {
+        for (auto& [w, written] : responseWords(l)) {
             if (startsWith(w, "@")) { add("response file", w, "that file was not read"); continue; }
             if (!startsWith(w, "-") && !startsWith(w, "/")) {
                 // without a project on the command line this one is built
@@ -960,10 +999,16 @@ Extracted extractResponseFile(const std::string& text) {
                 std::replace(list.begin(), list.end(), ';', ' ');
                 for (auto& t : words(list)) out.vars.add("target " + t, "-target", line);
             } else if (option == "property" || option == "p" || option == "restoreproperty" || option == "rp") {
-                for (size_t at = 0; at <= value.size();) {
-                    const size_t e = std::min(value.find_first_of(";,", at), value.size());
-                    const std::string one = unescaped(value.substr(at, e - at));
-                    at = e + 1;
+                // -p:A="b;c" is one value, -p:A=b;C=d and "-p:A=b;C=d" are two
+                std::vector<std::string> all(1);
+                bool quote = false;
+                for (char c : startsWith(written, "\"") ? value : written.substr(std::min(written.find(':'), written.size() - 1) + 1)) {
+                    if (c == '"') quote = !quote;
+                    else if (!quote && (c == ';' || c == ',')) all.emplace_back();
+                    else all.back() += c;
+                }
+                for (auto& raw : all) {
+                    const std::string one = unescaped(raw);
                     const size_t eq = one.find('=');
                     if (eq == std::string::npos) continue;
                     out.vars.add(one.substr(0, eq), one.substr(eq + 1), line);

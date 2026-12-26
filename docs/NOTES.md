@@ -4,12 +4,12 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.18.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.19.0, 27 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
 1. `git.cpp` lists what changed and reads files as git objects. Nothing is checked out.
-2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp`, `unreal.cpp`, `xcode.cpp`, `swiftpackage.cpp`, `packages.cpp`, `tasks.cpp` and `older.cpp` read one file each and know nothing about other files.
+2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp`, `unreal.cpp`, `xcode.cpp`, `swiftpackage.cpp`, `packages.cpp`, `tasks.cpp` and `older.cpp` (project files of Eclipse, Keil and others as well) read one file each and know nothing about other files.
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
 
@@ -193,6 +193,19 @@ For whoever picks this up next. The README says what the program does, this says
 - Of the commands a breakpoint gives to the debugger, `po` and the like do not count, only those that start something or load code.
 - Any `.xml` file below a folder `build` is opened to look for `<BuildGraph>`. Others are ignored.
 - The name of a triplet leads to a file of that name when `triplet` is in its path. It is listed like a project that a solution did not have.
+- A file is remembered by its content and its path. Until 0.18.0 it was the content and the last part of the path, so the same text in `presets/settings.json` hid what was in `.vscode/settings.json`.
+- A task of a kind that an extension brings is shown with every field that is not only for display, because nobody can say from here what the extension does with it.
+- `config:my.tool` is kept as a cache variable of that name, so a task that says `${config:my.tool}` finds it. The settings of VS Code in a file without anything for a build are only kept for that.
+- `ownProgram()` is for the debugger, the shell and the compiler that VS Code starts: a bare name or a path of the system is what everybody has.
+- `yaml.hpp` reads what people write by hand. Anchors, tags and a second document are errors, so that nothing behind them goes unseen.
+- Project files of other environments have the type `msbuild`, and `olderProject()` tells them apart. CodeLite and Eclipse share the ending `.project`, the outermost element decides.
+- Eclipse prints the text that announces a step with `echo '...'`, so a quote in it ends the text and a command can follow.
+- Code::Blocks runs what stands in backticks in an option to get more options.
+- `PlatformToolset` and `ApplicationType` are parts of a path that Visual Studio imports from. They count with `..` in them.
+- In a response file, `-p:A="b;c"` is one property and `"-p:A=b;C=d"` are two. That was tried. Until 0.18.0 the part behind the `;` was lost.
+- A DOCTYPE that defines nothing is read over, since `.emProject` and `.xcsettings` start with one. Any other still makes a file unreadable.
+- `makefile.targets` is a makefile of Eclipse unless it starts with `<`.
+- What a file is replaced with, in `string(REPLACE)`, is kept by its place in `Got`, because the text of the file can have ` with ` and ` -> ` in it.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -220,7 +233,7 @@ Use a full clone, or fetch the build files first (`git clone --filter=blob:none 
 
 What it finds in other people's projects stays out of this repository until they have been told.
 
-`tests/measured.txt` lists the projects that were used, as hashes. A project is good for a fair measurement once. After that it can still show what a change to the program does.
+`docs/MEASURED.md` has the numbers of every version, the README only the last ones. `tests/measured.txt` lists the projects that were used, as hashes. A project is good for a fair measurement once. After that it can still show what a change to the program does.
 
 For what is missed there is `misses`. Without arguments it runs with the tests: a list of ways to bring in a command unseen. With a clone it makes single changes to that project's build files in memory, and every one that is not found is printed:
 
@@ -238,8 +251,9 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 - `/B1`, `/B2` and `/Bx` of the compiler of Visual Studio, and `cuda=` with a folder, were not tried either.
 - The settings of CPack for Android, new in CMake 4.5, and those for Inno Setup were not tried.
 - What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
-- `cmake-variants.yaml` of the CMake extension can set cache variables and is not read, there is no reader for YAML here.
-- `launch.json` starts programs when somebody debugs. Its `preLaunchTask` could be listed like a `dependsOn`.
-- `CustomBuildProductsPath` in a `WorkspaceSettings.xcsettings` can move the products of Xcode, and is not read.
-- Nobody has opened a project with the new kinds in Xcode, Eclipse, Keil, IAR or an old Visual Studio to see that the commands run.
+- `launch.vs.json` of Visual Studio folders is not read.
+- The files of IAR and Keil for the debugger (`.ini`, `.mac`) can start programs, and are not read.
+- The settings of the VS Code extensions for C#, Python, Meson and Rust are not read.
+- Variables of a preset or a kit in `launch.json` are not followed.
+- Nobody has opened a project with the new kinds in Xcode, Eclipse, Keil, IAR, Embedded Studio, MPLAB X, Code::Blocks, CodeLite or an old Visual Studio to see that the commands run.
 - A comment on the pull request is not planned, the annotations do the job without a token.
