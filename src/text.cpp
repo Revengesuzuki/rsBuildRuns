@@ -66,6 +66,17 @@ size_t longestPadding(std::string_view s) {
     return best;
 }
 
+std::string unescaped(std::string_view s) {
+    std::string out;
+    auto digit = [&](size_t i) { return i < s.size() && std::isxdigit(static_cast<unsigned char>(s[i])); };
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '%' || !digit(i + 1) || !digit(i + 2)) { out += s[i]; continue; }
+        out += static_cast<char>(std::stoi(std::string(s.substr(i + 1, 2)), nullptr, 16));
+        i += 2;
+    }
+    return out;
+}
+
 void appendUtf8(std::string& o, unsigned long c) {
     if (c > 0x10FFFF || (c >= 0xD800 && c < 0xE000)) c = 0xFFFD;
     if (c < 0x80) o += static_cast<char>(c);

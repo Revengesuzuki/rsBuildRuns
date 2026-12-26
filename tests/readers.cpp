@@ -953,6 +953,74 @@ static void plainUses() {
     same(swift("let p = Process()\np.arguments = [\"a\"]\n\n\n\n\n\n\n\n\np.launchPath = \"/x\"\nlet q = 1"), "1 code in Package.swift | let p = Process()\np.arguments = [\"a\"]\np.launchPath = \"/x\"\n", "one program is one finding");
 }
 
+// What came with 0.12.0, mostly the cases that must stay quiet
+static void solutions() {
+    const std::string kind = "Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = ";
+    auto sln = [&](const std::string& after) { return found(diff("s/a.sln", "Global\n", "\n" + after + "\nEndProject\nGlobal\n")); };
+    same(sln(kind + "\"a\", \"b\\a.csproj\", \"{1}\""), "", "project of the solution");
+    same(sln(kind + "\"a\", \"..\\..\\a.csproj\", \"{1}\""), "2 project in a solution | ..\\..\\a.csproj\n", "project outside");
+    same(sln(kind + "\"a\", \"a.csproj\" , \"a.txt\", \"{1}\""), "2 project in a solution | a.txt\n", "a name with quotes in it");
+    same(sln("Project(\"{2150e333-8fdc-42a3-9474-1a3956d46de8}\") = \"docs\", \"..\\..\\docs.txt\", \"{1}\""), "", "a folder of the solution");
+    same(sln("Project(\"\") = \""), "", "half a line");
+    same(sln("Project(\",\",\",\",\","), "", "only quotes");
+    same(diff("a.slnf", "", "{,}").unread.size(), size_t(1), "a filter that does not parse");
+    same(found(diff("a.slnf", "", "{\"solution\": {\"path\": \"b\\\\a.sln\", \"projects\": [\"..\\\\x.csproj\"]}}")), "", "a filter for a solution that is here");
+    const std::string exec = "<Project><Target Name='T' BeforeTargets='Build'><Exec Command='a'/></Target></Project>";
+    // two projects of one solution do not see the properties of each other
+    const Files both{{"a.slnx", "<Solution><Project Path='a/a.csproj'/><Project Path='b/b.csproj'/></Solution>"}, {"a/a.csproj", "<Project><Target Name='T'><Exec Command='$(X)'/></Target></Project>"}, {"b/b.csproj", "<Project/>"}};
+    Files after = both;
+    after["b/b.csproj"] = "<Project><PropertyGroup><X>a</X></PropertyGroup></Project>";
+    same(found(two(both, after)), "", "property of another project in the solution");
+    // one more solution for a project says nothing
+    Files more{{"a.slnx", "<Solution><Project Path='a.csproj'/></Solution>"}, {"a.csproj", exec}};
+    Files second = more;
+    second["b.slnx"] = "<Solution><Project Path='./a.csproj'/></Solution>";
+    same(two(more, second).switched.size(), size_t(0), "a project in a second solution");
+    same(two({{"a.csproj", exec}}, more).switched.size(), size_t(1), "a project in its first solution");
+}
+static void propertiesOfOthers() {
+    same(proj("<Project><Target><MSBuild Projects='b.csproj' Properties='Configuration=Release;Platform=$(P)'/><MSBuild Projects='$(X);@(Y)' Properties='$(Z)'/></Target></Project>"), "", "ordinary properties");
+    same(proj("<Project><PropertyGroup><Z>A=1;B=2</Z></PropertyGroup><Target><MSBuild Projects='b.csproj' Properties='$(Z)'/></Target></Project>"), "", "ordinary properties in a property");
+    same(proj("<Project><Import Project=\"$(Dir.Replace('\\','/'))/a.props\"/><Import Project=\"$([MSBuild]::GetPathOfFileAbove('a.props', '$(MSBuildThisFileDirectory)../'))\"/></Project>"), "", "import with other slashes");
+    same(proj("<Project><Import Project=\"$(Name.Substring(1))\"/></Project>"), "1 Import | $(Name.Substring(1))\n", "import with a name nobody can read");
+    same(found(diff("Directory.Build.rsp", "", "-p:A=1,B=2;C=3\n-p:X=a%2Cb\n")), "", "ordinary options");
+    // the next file of that name, not the one next to this file
+    const Files above{{"a/x.props", "<Project><Import Project=\"$([MSBuild]::GetPathOfFileAbove('x.props', '$(MSBuildThisFileDirectory)../'))\"/><Target Name='T'><Exec Command='$(X)'/></Target></Project>"}, {"x.props", "<Project/>"}};
+    Files after = above;
+    after["x.props"] = "<Project><PropertyGroup><X>a</X></PropertyGroup></Project>";
+    same(found(two(above, after)), "1 Exec | $(X) | variable\n", "property from the file above");
+    same(found(diff("nuget.config", "", "<configuration><packageSources><add key='b' value='https://example.invalid/b' allowInsecureConnections='true' disableTLSCertificateValidation='false'/></packageSources></configuration>")), "1 package source | https://example.invalid/b\n", "an address with encryption");
+}
+static void certificates() {
+    same(cmake("project(x)\nset(CMAKE_TLS_VERIFY ON)\nset(ENV{NODE_TLS_REJECT_UNAUTHORIZED} 1)\nset(ENV{npm_config_strict_ssl} true)"), "", "certificates that are checked");
+    same(cmake("project(x)\nset(CMAKE_TLS_VERIFY false)"), "2 tool setting CMAKE_TLS_VERIFY | false\n", "certificates that are not checked");
+    same(cmake("project(x)\nfile(DOWNLOAD https://example.invalid/a b TLS_VERIFY ON EXPECTED_HASH SHA256=0)", "project(x)\nfile(DOWNLOAD https://example.invalid/a b EXPECTED_HASH SHA256=0)"), "", "check that is on anyway");
+    same(cmake("project(x)\nset(VCPKG_INSTALL_OPTIONS --binarysource=clear --clean-after-build)"), "", "vcpkg without finished packages");
+}
+static void otherLanguages() {
+    same(cmake("project(x)\nset(CMAKE_OBJCXX_COMPILER ${CMAKE_CXX_COMPILER})"), "", "the same compiler for another language");
+    same(cmake("project(x)\nset(CMAKE_OBJCXX_COMPILER ${CMAKE_CXX_COMPILER})\nforeach(CMAKE_CXX_COMPILER a)\nendforeach()"), "2 tool setting CMAKE_OBJCXX_COMPILER | ${CMAKE_CXX_COMPILER}\n", "a compiler that a loop sets");
+    same(diff("a/vcpkg.json", "", "# text\n{}").exitCode(), 0, "template of a vcpkg.json");
+    same(diff("a/vcpkg.json", "", "{\"name\": @NAME@}").exitCode(), 2, "vcpkg.json that does not parse");
+}
+static void settingsOfXcode() {
+    same(pbx("D = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = macosx; CONFIGURATION_BUILD_DIR = \"$(BUILD_DIR)/x\"; SYMROOT = build; ENABLE_USER_SCRIPT_SANDBOXING = NO; }; };"), "", "ordinary settings");
+    same(pbx("C = {isa = PBXCopyFilesBuildPhase; dstPath = \"\"; dstSubfolderSpec = 10; files = (); };"), "", "frameworks copied into the product");
+    same(pbx("F = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = \"<group>\"; };"), "", "folder of the project");
+    same(found(diff("a.xcworkspace/contents.xcworkspacedata", "", "<Workspace><FileRef location='group:Packages/b'/><FileRef location='group:../README.md'/><FileRef location='group:a.xcodeproj'/></Workspace>")), "", "ordinary workspace");
+}
+static void manifests() {
+    auto swift = [](const std::string& s) { return found(diff("Package.swift", "", s)); };
+    same(swift("let a = 4 / 2, b = 8 / 4\nlet c = [1/2, 3/4]\nlet system = \"x\"\nlet d = system\nfunc f(system: Bool = true, open: Int) {}\nenum E { case system }\nlet e = E.system"), "", "names that start nothing");
+    same(swift("let a = #/\"\"\"/#\nlet b = /\"\"\"/\nlet c = \"\\(f(\"(\", \"\\(\")\")\"))\"\nsystem(\"a\")").substr(0, 25), "4 code in Package.swift |", "quotes and brackets that end nothing");
+    // both start within eight lines, so they are one finding
+    same(diff("Package.swift", "", "import Foundation\nsystem(\"a\")\n\n\nsystem(\"b\")\n").findings.size(), size_t(1), "two commands close together");
+    same(diff("Package.swift", "", "import Foundation\nsystem(\"a\")\n" + std::string(20, '\n') + "system(\"b\")\n").findings.size(), size_t(2), "two commands apart");
+    const std::string lib = "func lib(_ name: String, sum: String = \"0\") -> Target {\n    .binaryTarget(name: name, url: \"https://example.invalid/\\(name).zip\", checksum: sum)\n}\nlet package = Package(name: \"a\", targets: [";
+    same(found(diff("Package.swift", lib + "lib(\"a\")])", lib + "lib(\"a\"), lib(\"b\", sum: \"1\")])")), "2 binaryTarget | a | b https://example.invalid/a | b.zip 0 | 1\n", "a call of a function of the manifest");
+    for (auto* broken : {"\"\\(", "\"\\(\"\\(\"\\(", "let (a, b", "func f<", "func f(", "for x in", "x.map {", "[].map { a, b", "#/", "`", "{ in }", "let (a) = (", "@_silgen_name(\"", "$", ".{", "let a: B, c: D ="}) swift(broken);
+}
+
 int main() {
     quietAgain();
     quiet();
@@ -988,6 +1056,12 @@ int main() {
     vcpkg();
     unreadable();
     moves();
+    solutions();
+    propertiesOfOthers();
+    certificates();
+    otherLanguages();
+    settingsOfXcode();
+    manifests();
     output();
     return done();
 }

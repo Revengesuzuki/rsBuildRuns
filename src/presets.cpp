@@ -15,19 +15,21 @@ bool nativeSetting(const std::string& option) {
     const std::string l = lower(option);
     // $(shell x) runs wherever make reads it
     if (l == "-f" || l.find("$(") != std::string::npos) return true;
-    for (auto* n : {"--eval", "--file=", "--makefile=", "--directory=", "--include-dir=", "cc=", "cxx=", "shell=", "make=", "cmake_command=", "makefiles=", "-logger:", "/logger:", "-l:", "/l:", "-dl:", "/dl:", "@"}) if (startsWith(l, n)) return true;
+    for (auto* n : {"--eval", "--file=", "--makefile=", "--directory=", "--include-dir=", "cc=", "cxx=", "shell=", "make=", "cmake_command=", "makefiles=", "-logger:", "/logger:", "-l:", "/l:", "-dl:", "/dl:", "-distributedlogger:", "/distributedlogger:", "@"}) if (startsWith(l, n)) return true;
     // -Cfolder, but not a -C that waits for the next one
     if (option.size() > 2 && (startsWith(option, "-C") || startsWith(option, "-I"))) return true;
-    for (auto* n : {"-p:", "/p:", "-property:", "/property:"}) if (startsWith(l, n)) {
+    // CXX_FLAGS=-fplugin=x wins over what CMake wrote into the makefile
+    if (const size_t eq = option.find('='); eq != std::string::npos && option[0] != '-' && option[0] != '/' && (!loadingOptions(option.substr(eq + 1), true).empty() || xcodeTool(option.substr(0, eq)))) return true;
+    for (auto* n : {"-p:", "/p:", "-property:", "/property:", "-rp:", "/rp:", "-restoreproperty:", "/restoreproperty:"}) if (startsWith(l, n)) {
         const std::string name = l.substr(l.find(':') + 1, l.find('=') == std::string::npos ? std::string::npos : l.find('=') - l.find(':') - 1);
-        if (toolProperty(name) || name == "prebuildevent" || name == "postbuildevent") return true;
+        if (startingProperty(name)) return true;
     }
     return l.find("toolexe=") != std::string::npos || l.find("toolpath=") != std::string::npos;
 }
 
 // Options that vcpkg gets for all packages
 bool handsOn(const std::string& variable, const std::string& value) {
-    if (variable == "VCPKG_INSTALL_OPTIONS") return value.find("--overlay-") != std::string::npos;
+    if (variable == "VCPKG_INSTALL_OPTIONS") return vcpkgOptions(value);
     if (!startsWith(variable, "VCPKG_CMAKE_CONFIGURE_OPTIONS")) return false;
     std::string list = value;
     std::replace(list.begin(), list.end(), ';', ' ');
@@ -89,7 +91,7 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
         }
     };
     auto cacheVariable = [&](const std::string& kind, const std::string& n, const std::string& v, int line) {
-        if (buildSetting(n) || endsWith(n, "_EXECUTABLE") || handsOn(n, v)) add(kind + n, v, line);
+        if (buildSetting(n) || endsWith(n, "_EXECUTABLE") || handsOn(n, v) || uncheckedSetting(n, v)) add(kind + n, v, line);
         else if (searchFolder(n)) search(kind + n, n, v, line);
         else if (n == "FETCHCONTENT_BASE_DIR") { if (Command* c = add("folder of fetched projects", v, line)) { c->need = Command::Need::outside; c->built = false; } }
         else if (const std::string package = packageOf(n); !package.empty()) search(kind + n, n, v, line, package);
@@ -127,7 +129,7 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
             else for (auto& o : loadingOptions(v, endsWith(at[3], "FLAGS"))) add("compiler option", o, line);
         } else if (field == "nativeToolOptions" && at.size() == 4) {
             // the file of make -f is the next one
-            if (last == "-f" || last == "-C" || last == "-I" || last == "-E" || last == "--directory" || last == "--file") add("preset nativeToolOptions", last + " " + v, line);
+            if (last == "-f" || last == "-C" || last == "-I" || last == "-E" || last == "--directory" || last == "--file" || last == "-xcconfig" || last == "-toolchain") add("preset nativeToolOptions", last + " " + v, line);
             else if (v != "-f" && nativeSetting(v)) add("preset nativeToolOptions", v, line);
             last = v;
         }

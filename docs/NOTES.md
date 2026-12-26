@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.11.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.12.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -96,6 +96,19 @@ For whoever picks this up next. The README says what the program does, this says
 - `overlay-ports` and `overlay-triplets` count wherever they lead. What is in such a folder decides over a package that everybody else gets from the registry.
 - A `port-version` is a number in JSON, that is what `onOther` in `json.hpp` is for.
 - The action needs the merge commit with both parents. It stops when it does not have it, because a wrong base would hide commits.
+- A name for a file that a property function changes, `Replace`, `ChangeExtension` and the like, cannot be read here, so such an import counts. `Replace('\', '/')` does not.
+- `Properties="$(X)"` is a finding when the value of `X`, filled in, names a property that would count by itself. The value alone is not, nobody can tell what it is for.
+- `%2E` is read as a dot in paths and in properties for another project, because MSBuild does so.
+- A solution, a workspace and a `.uproject` only say that something is built. The project does not see properties through them, that is what `Link::apart` is for. A project in a second solution is no news.
+- A line of a `.sln` is read from its end. MSBuild takes the longest name it can, and that can have quotes and commas in it.
+- When a list in a project of Xcode has a name twice, the last one counts, as in Apple's own reader.
+- `ENABLE_USER_SCRIPT_SANDBOXING = NO` does not count. It brings no command, and many tools for packages ask for it.
+- A `~/Library` folder as the place for a product counts, although plug-ins for audio programs do that on purpose.
+- A setting that turns off the check of certificates counts, although it starts nothing: whoever is on the way can then decide what is downloaded. One that turns it on does not.
+- In `Package.swift`, what a call hands to a function of the manifest is one more value of the parameter, and so is a list for the names of a loop or of the code behind `.map`. Parameters of the same name in two functions share their values.
+- Commands in `Package.swift` that start within eight lines of each other are one finding. Before 0.12.0 the second was left out, together with what stood below the eighth line.
+- Code inside a text comes at the end of the list of words in `swiftpackage.cpp`, so that brackets in it cannot close anything outside.
+- Another commit for Microsoft's registry of vcpkg is listed and not counted, though GitHub hands out commits of any fork under that address. Nobody can tell the two apart from here.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -135,7 +148,5 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 
 - `include_external_msproject` and `VS_PACKAGE_REFERENCES`. Both need Visual Studio to try them.
 - Environment variables of tools that were not here to try: `CL`, `LINK`, `EM_CONFIG`, `ComSpec`.
-- A plugin of Unreal that a `.uproject` switches on, when its `PreBuildSteps` were there before.
-- `CMAKE_TLS_VERIFY`, `GIT_SSL_NO_VERIFY` and the like, which turn off the check of certificates.
 - `CMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN` and files that instrumentation of CMake 4 reads from `.cmake/instrumentation`.
 - A comment on the pull request is not planned, the annotations do the job without a token.

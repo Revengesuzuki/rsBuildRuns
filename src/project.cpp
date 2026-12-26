@@ -194,14 +194,23 @@ void Project::connect() {
             std::string dir = folder(files[i].path);
             if (!self) { if (dir.empty()) return -1; dir = folder(dir); }
             for (;;) {
-                for (int c : it->second) if (folder(files[static_cast<size_t>(c)].path) == dir) return c;
+                for (int c : it->second) if (c != f && folder(files[static_cast<size_t>(c)].path) == dir) return c;
                 if (dir.empty()) return -1;
                 dir = folder(dir);
             }
         };
         for (auto& l : files[i].read->links) {
+            if (l.apart) {
+                std::string t = l.target, dir = folder(files[i].path);
+                std::replace(t.begin(), t.end(), '\\', '/');
+                while (startsWith(t, "./")) t = t.substr(2);
+                while (startsWith(t, "../") && !dir.empty()) { t = t.substr(3); dir = folder(dir); }
+                if (const int to = find((dir.empty() ? "" : dir + "/") + t); to >= 0 && to != f) entries[static_cast<size_t>(to)].push_back({f, l.line, l.condition});
+                continue;
+            }
             if (l.above) {
-                if (const int up = nearest(lower(l.target), false); up >= 0) {
+                const bool next = startsWith(l.target, "../");
+                if (const int up = nearest(lower(lastPart(l.target)), !next); up >= 0) {
                     link(f, up);
                     entries[static_cast<size_t>(up)].push_back({f, l.line, l.condition});
                 }
@@ -639,7 +648,7 @@ Wrappers Project::wrappers() {
         if (e.functions.empty()) continue;
         withFunctions.push_back(f);
         for (auto& c : e.commands) {
-            if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list || c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options || c.need == Command::Need::value) continue;
+            if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list || c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options || c.need == Command::Need::value || c.need == Command::Need::handed) continue;
             Wrapper w{path(f) + ":" + std::to_string(c.line), c.kind, c.cls, {}, {}, {}, {}};
             const Function& fn = e.functions[static_cast<size_t>(c.function)];
             // for a download the whole address counts, github.com/${who} is anybody
@@ -867,6 +876,14 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         c.notes.insert(c.notes.begin(), why);
     };
     if (c.need == Command::Need::list) return;
+    if (c.need == Command::Need::handed) {
+        for (auto& t : filled(file, c.decides)) for (auto& [name, value] : handedProperties(t)) {
+            c.need = Command::Need::nothing;
+            c.notes.push_back("with its variables filled in there is " + name + "=" + value);
+            return;
+        }
+        return;
+    }
     if (c.need == Command::Need::script) {
         // what a variable holds may be the command
         auto starts = [](const std::string& t) { return lower(t).find("execute_process") != std::string::npos || lower(t).find("exec_program") != std::string::npos || lower(t).find("file(download") != std::string::npos; };
@@ -962,7 +979,7 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
     }
     for (auto& c : out) judge(file, c, w);
     out.erase(std::remove_if(out.begin(), out.end(), [](const Command& c) {
-        if (c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options) return true;
+        if (c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options || c.need == Command::Need::handed) return true;
         if (c.need == Command::Need::value) return c.values.empty();
         if (c.need != Command::Need::list) return false;
         for (auto& [n, vs] : c.values)

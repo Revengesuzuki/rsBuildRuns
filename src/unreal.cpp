@@ -2,12 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
+#include <map>
+
 #include "command.hpp"
 #include "json.hpp"
 #include "text.hpp"
 
 Extracted extractUnreal(const std::string& text) {
     Extracted out;
+    // the plugins it names, and whether it is one that has to be named
+    struct Plugin {
+        std::string name;
+        int line = 0;
+        bool on = true;
+    };
+    std::map<int, Plugin> plugins;
+    bool waits = false;
     Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
         if (at.size() == 2 && (lower(at[0]) == "additionalplugindirectories" || lower(at[0]) == "additionalrootdirectories")) {
             // plugins bring build steps of their own, those in the repository are read
@@ -29,6 +39,11 @@ Extracted extractUnreal(const std::string& text) {
             out.commands.push_back(std::move(c));
             return;
         }
+        if (at.size() == 3 && lower(at[0]) == "plugins" && lower(at[2]) == "name") {
+            plugins[j.nth[1]].name = v;
+            plugins[j.nth[1]].line = line;
+            return;
+        }
         for (size_t k = 0; k < at.size(); ++k) {
             const std::string n = lower(at[k]);
             if (n != "prebuildsteps" && n != "postbuildsteps") continue;
@@ -42,10 +57,17 @@ Extracted extractUnreal(const std::string& text) {
             return;
         }
     }};
+    j.onOther = [&](const std::vector<std::string>& at, const std::string& v, int) {
+        if (at.size() == 3 && lower(at[0]) == "plugins" && lower(at[2]) == "enabled") plugins[j.nth[1]].on = v == "true";
+        else if (at.size() == 1 && lower(at[0]) == "enabledbydefault") waits = v == "false";
+    };
     if (!j.file()) {
         out.commands.clear();
         out.error = j.error;
         out.errorLine = j.line;
+        return out;
     }
+    for (auto& [n, p] : plugins) if (!p.name.empty()) out.links.push_back({p.name + ".uplugin", p.line, p.on ? "" : "switched off"});
+    if (waits) for (auto& c : out.commands) c.condition = "only when something switches the plugin on";
     return out;
 }
