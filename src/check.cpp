@@ -10,7 +10,8 @@
 #include "text.hpp"
 
 static std::shared_ptr<const Extracted> readFile(Git& git, const std::string& id, const std::string& path, ReadCache& cache) {
-    auto& e = cache[id + "/" + path.substr(path.find_last_of('/') + 1)];
+    // what a scheme says depends on how deep it lies
+    auto& e = cache[id + "/" + (fileType(path) == FileType::scheme ? path : path.substr(path.find_last_of('/') + 1))];
     if (!e) e = std::make_shared<const Extracted>(extract(path, git.blob(id)));
     return e;
 }
