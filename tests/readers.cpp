@@ -185,7 +185,7 @@ static void vcpkg() {
     r = diff("vcpkg-configuration.json", "{\"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.invalid/a\", \"baseline\": \"0\", \"packages\": [\"b\"]}]}",
         "{\"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.invalid/a\", \"baseline\": \"0\", \"packages\": [\"b\"]},\n{\"packages\": [\"c\"], \"baseline\": \"1\", \"reference\": \"main\", \"repository\": \"https://example.invalid/d\", \"kind\": \"git\"}],\n\"overlay-ports\": [\"../ports\"]}");
     same(found(r), "2 vcpkg registry | https://example.invalid/d main 1\n2 vcpkg package from a registry | c https://example.invalid/d\n3 vcpkg overlay-ports | ../ports\n", "a second registry");
-    same(found(diff("ports/a/portfile.cmake", "", "vcpkg_from_github(\n OUT_SOURCE_PATH S\n REPO a/b\n REF \"v${VERSION}\"\n SHA512 0123\n HEAD_REF main)\nvcpkg_cmake_configure(SOURCE_PATH ${S})\n")), "3 vcpkg_from_github | a/b v${VERSION}\n", "port");
+    same(found(diff("ports/a/portfile.cmake", "", "vcpkg_from_github(\n OUT_SOURCE_PATH S\n REPO a/b\n REF \"v${VERSION}\"\n SHA512 0123\n HEAD_REF main)\nvcpkg_cmake_configure(SOURCE_PATH ${S})\n")), "3 vcpkg_from_github | a/b v${VERSION} SHA512 0123\n", "port");
     check(asText(diff("ports/a/portfile.cmake", "", "vcpkg_from_github(REPO a/b REF main SHA512 0)")).find("no hash") != std::string::npos, "port without a hash");
 }
 
@@ -1168,7 +1168,42 @@ static void packagesAndPlaces() {
     same(proj("<Project><Target Name=\"Mine\"><Delete Files=\"$(OutDir)a\" /><RemoveDir Directories=\"obj\" /></Target></Project>"), "", "files of the build that are deleted");
 }
 
+// What looks like one of the hiding places and is not
+static void harmless() {
+    const struct {
+        const char *what, *path, *before, *after;
+    } all[] = {
+        {"strip only", "CMakeLists.txt", "", "string(STRIP \"${CMAKE_CXX_COMPILER_LAUNCHER}\" CMAKE_CXX_COMPILER_LAUNCHER)"},
+        {"remove item", "CMakeLists.txt", "", "list(REMOVE_ITEM CMAKE_MODULE_PATH /tmp/x)"},
+        {"filter", "CMakeLists.txt", "", "list(FILTER CMAKE_PREFIX_PATH EXCLUDE REGEX \"^/tmp\")"},
+        {"transform pattern", "CMakeLists.txt", "", "list(TRANSFORM CMAKE_MODULE_PATH REPLACE \"/tmp/x$\" \"\")"},
+        {"native path", "CMakeLists.txt", "", "file(TO_CMAKE_PATH \"$ENV{CMAKE_PREFIX_PATH}\" CMAKE_PREFIX_PATH)"},
+        {"flag replace", "CMakeLists.txt", "", "string(REPLACE \"/W3\" \"/W4\" CMAKE_CXX_FLAGS \"${CMAKE_CXX_FLAGS}\")\nstring(REGEX REPLACE \"-O[0-3]|-g\" \"\" CMAKE_C_FLAGS \"${CMAKE_C_FLAGS}\")\nstring(REGEX REPLACE \"(^| )-Werror( |$)\" \" \" CMAKE_C_FLAGS \"${CMAKE_C_FLAGS}\")"},
+        {"flag regex shell like", "CMakeLists.txt", "", "string(REGEX REPLACE \"a;b && c\" \" \" CMAKE_C_FLAGS \"${CMAKE_C_FLAGS}\")"},
+        {"generated file with config", "CMakeLists.txt", "", "file(GENERATE OUTPUT \"${CMAKE_BINARY_DIR}/$<CONFIG>/x.txt\" CONTENT x)"},
+        {"generated target file dir", "CMakeLists.txt", "", "file(GENERATE OUTPUT \"$<TARGET_FILE_DIR:a>/x.txt\" INPUT a.txt)"},
+        {"copy function", "CMakeLists.txt", "", "function(put d)\n  file(COPY a DESTINATION ${d}/share)\nendfunction()\nput(${CMAKE_BINARY_DIR})"},
+        {"rpm macros usual", "CMakeLists.txt", "", "set(CPACK_RPM_SPEC_MORE_DEFINE \"%define _build_id_links none\\n%define __jar_repack 0\\n%global __requires_exclude ^x$\\n%define __spec_install_post /bin/true\")"},
+        {"cuda version", "CMakeLists.txt", "", "set(CMAKE_GENERATOR_TOOLSET \"v143,cuda=11.8,host=x64\")"},
+        {"sdk from microsoft", "CMakeLists.txt", "", "set(CMAKE_DOTNET_SDK \"Microsoft.NET.Sdk\")"},
+        {"vcpkg manifest dir", "CMakeLists.txt", "", "set(VCPKG_MANIFEST_DIR ${CMAKE_SOURCE_DIR}/deps)"},
+        {"vcpkg flags", "CMakeLists.txt", "", "set(VCPKG_CXX_FLAGS \"/utf-8 /permissive-\")"},
+        {"replace in readme", "ports/a/portfile.cmake", "set(X 1)", "vcpkg_replace_string(\"${SOURCE}/src/a.h\" \"a\" \"b\")"},
+        {"ms combine", "a.csproj", "<Project></Project>", "<Project><PropertyGroup><OutDir>$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)','bin','$(Configuration)'))</OutDir><B>$([System.String]::Format('{0}.{1}','1','2'))</B></PropertyGroup></Project>"},
+        {"ms additional options", "a.vcxproj", "<Project></Project>", "<Project><ItemDefinitionGroup><ClCompile><AdditionalOptions>/bigobj /utf-8 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions></ClCompile><Link><AdditionalOptions>/ignore:4099 -Brepro %(AdditionalOptions)</AdditionalOptions></Link></ItemDefinitionGroup></Project>"},
+        {"ms sysroot in repo", "a.csproj", "<Project></Project>", "<Project><PropertyGroup><SysRoot>$(CustomRoot)</SysRoot></PropertyGroup></Project>"},
+        {"nuget org", "nuget.config", "<configuration></configuration>", "<configuration><packageSources><clear /><add key=\"nuget.org\" value=\"https://api.nuget.org/v3/index.json\" protocolVersion=\"3\" /></packageSources></configuration>"},
+        {"preset usual", "CMakePresets.json", "{\"version\":3,\"configurePresets\":[{\"name\":\"a\"}]}", "{\"version\":3,\"configurePresets\":[{\"name\":\"a\",\"binaryDir\":\"${sourceDir}/out/${presetName}\",\"installDir\":\"$env{OUT}/install\",\"toolset\":{\"value\":\"v143,host=x64\",\"strategy\":\"external\"},\"environment\":{\"OUT\":\"${sourceDir}/out\",\"FLAGS\":\"-O2\"},\"cacheVariables\":{\"CMAKE_CXX_FLAGS\":\"$env{FLAGS} -Wall\"}}],\"buildPresets\":[{\"name\":\"b\",\"nativeToolOptions\":[\"/m\",\"-j8\"]}]}"},
+        {"swift usual", "Package.swift", "import PackageDescription\nlet package = Package(name: \"a\")", "import PackageDescription\nimport Foundation\nlet root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()\nlet v = try? String(contentsOf: root.appendingPathComponent(\"VERSION\"), encoding: .utf8)\nlet on = ProcessInfo.processInfo.environment[\"X\"] != nil\nlet flags: [SwiftSetting] = on ? [.unsafeFlags([\"-Ounchecked\"])] : []\nlet package = Package(name: \"a\", targets: [.target(name: \"a\", path: \"Sources/open\", swiftSettings: flags, linkerSettings: [.linkedLibrary(\"socket\")])])\nfor t in package.targets { t.swiftSettings = (t.swiftSettings ?? []) + [.enableUpcomingFeature(\"x\")] }"},
+    };
+    for (auto& t : all) same(found(diff(t.path, t.before, t.after)), "", t.what);
+    // these made the program read what is not there
+    same(cmake("string(REGEX)\n"), "", "string(REGEX) with nothing behind it");
+    same(found(diff("Directory.Build.rsp", "-m\n", "-m\n-p:MSBuildProjectExtensionsPath=\n")), "", "option without a value");
+}
+
 int main() {
+    harmless();
     writtenByTheBuild();
     quietAgain();
     quiet();
