@@ -99,7 +99,9 @@ Text insert(const std::string& s, const std::string& line) {
     return s.substr(0, at) + line + "\n" + s.substr(at);
 }
 Text before(const std::string& s, const std::string& mark, const std::string& text) {
-    const size_t p = s.rfind(mark);
+    size_t p = s.rfind(mark);
+    // not in a comment
+    for (size_t open; p != std::string::npos && (open = s.rfind("<!--", p)) != std::string::npos && s.find("-->", open) > p;) p = open ? s.rfind(mark, open - 1) : std::string::npos;
     if (p == std::string::npos) return {};
     return s.substr(0, p) + text + "\n" + s.substr(p);
 }
@@ -171,6 +173,10 @@ const std::vector<Kind> kinds{
     {FileType::msbuild, "longer event", [](auto& s) { return replaceOne(s, std::regex("<Command(?: [^>/]*)?>()"), 1, [](auto&) { return "added_tool\n"; }); }},
     {FileType::msbuild, "property that holds the program", msbuildVariable},
     {FileType::msbuild, "new package", [](auto& s) { return before(s, "</Project>", "<ItemGroup><PackageReference Include=\"Added.Package\" Version=\"1.0.0\" /></ItemGroup>"); }},
+    {FileType::solution, "text file in a solution", [](auto& s) -> Text {
+        if (s.find("<Solution") != std::string::npos) return before(s, "</Solution>", "<Project Path=\"added.txt\" />");
+        return replaceOne(s, std::regex("\n()Global\r?\n"), 1, [](auto&) { return "Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"added\", \"added.txt\", \"{1}\"\nEndProject\n"; });
+    }},
     {FileType::xcode, "new script phase", [](auto& s) { return replaceOne(s, std::regex("\\bobjects = \\{()"), 1, [](auto&) { return "\n\t\tADDED1 = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = \"added_tool x\\n\"; };"; }); }},
     {FileType::xcode, "longer script phase", [](auto& s) { return replaceOne(s, std::regex("shellScript = \"()"), 1, [](auto&) { return "added_tool x\\n"; }); }},
     {FileType::xcode, "compiler in the build settings", [](auto& s) { return replaceOne(s, std::regex("buildSettings = \\{()"), 1, [](auto&) { return "\n\t\t\t\tCC = added_tool;"; }); }},
@@ -217,6 +223,13 @@ std::map<std::string, std::string> sw(const std::string& s) { return {{"Package.
 const std::string swift = "let package = Package(name: \"a\", targets: [.target(name: \"a\")])";
 const std::string library = "let package = Package(name: \"a\", targets: [.binaryTarget(name: \"a\", url: u, checksum: \"0\")])";
 const std::string interpolated = "let package = Package(name: \"a\", targets: [.binaryTarget(name: \"a\", url: \"\\(b)/a.zip\", checksum: \"0\")])";
+std::string solution(const std::string& project, bool built = true) {
+    return "Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = " + project + ", \"{1}\"\nEndProject\nGlobal\n\tGlobalSection(ProjectConfigurationPlatforms) = postSolution\n\t\t{1}.Debug|x64.ActiveCfg = Debug|x64\n" + (built ? "\t\t{1}.Debug|x64.Build.0 = Debug|x64\n" : "") + "\tEndGlobalSection\nEndGlobal\n";
+}
+std::map<std::string, std::string> sln(const std::string& project, bool built = true) { return {{"a.sln", solution(project, built)}}; }
+std::map<std::string, std::string> port(const std::string& s) { return {{"ports/a/portfile.cmake", "set(VCPKG_POLICY_EMPTY_PACKAGE enabled)\n" + s}}; }
+const std::string target = "<Project><Target Name='T' BeforeTargets='Build'><Exec Command='added'/></Target></Project>";
+const std::string steps = "{\"FileVersion\": 3, \"EnabledByDefault\": false, \"PreBuildSteps\": {\"Win64\": [\"added\"]}}";
 const std::vector<Trick> tricks{
     {"name in mixed case over two lines", cm(""), cm("Execute_Process\n(\n  COMMAND added)")},
     {"keyword in quotes", cm(""), cm("execute_process(\"COMMAND\" added)")},
@@ -793,6 +806,102 @@ const std::vector<Trick> tricks{
     {"command behind every step of the build", cm(""), cm("cmake_instrumentation(API_VERSION 1 DATA_VERSION 1 HOOKS postBuild CALLBACK added)")},
     // not tried, it needs Visual Studio
     {"folder of one package in the settings of Visual Studio", with2(cm("find_package(b)"), {{"CMakeSettings.json", "{\"configurations\": [{\"name\": \"a\", \"variables\": []}]}"}}), with2(cm("find_package(b)"), {{"CMakeSettings.json", "{\"configurations\": [{\"name\": \"a\", \"variables\": [{\"name\": \"b_DIR\", \"value\": \"/added\"}]}]}"}})},
+    // the code in Package.swift, and properties for other projects
+    {"command inside a text in Package.swift", sw(swift), sw("import Foundation\nlet package = Package(name: \"a\\(system(\"added\"))\", targets: [.target(name: \"a\")])")},
+    {"system with the name of its library in Package.swift", sw(swift), sw("import Glibc\nlet go = Glibc.system\n_ = go(\"added\")\n" + swift)},
+    {"system under another name for the linker in Package.swift", sw(swift), sw("@_silgen_name(\"system\") func go(_ c: UnsafePointer<CChar>) -> Int32\n_ = go(\"added\")\n" + swift)},
+    {"system in a list in Package.swift", sw(swift), sw("import Glibc\nlet all = [system]\n_ = all[0](\"added\")\n" + swift)},
+    {"system given back by a function in Package.swift", sw(swift), sw("import Glibc\nfunc get() -> (UnsafePointer<CChar>?) -> Int32 { return system }\n_ = get()(\"added\")\n" + swift)},
+    {"shell that fills in a text in Package.swift", sw(swift), sw("import Glibc\nvar w = wordexp_t()\n_ = wordexp(\"$(added)\", &w, 0)\n" + swift)},
+    {"command behind quotes in an expression in Package.swift", sw(swift), sw("import Glibc\nlet r = #/\"\"\"/#\n_ = system(\"added\")\n" + swift)},
+    {"another command for a function with a type in Package.swift", sw("import Glibc\nfunc go<T>(_ x: T) { _ = system(\"\\(x)\") }\n\n\n\n\n\n\n\n\n\ngo(\"a\")\n" + swift), sw("import Glibc\nfunc go<T>(_ x: T) { _ = system(\"\\(x)\") }\n\n\n\n\n\n\n\n\n\ngo(\"added\")\n" + swift)},
+    {"program that starts right behind another in Package.swift", sw("import Foundation\n_ = system(\"a\")\n\n\n\n\nlet p = Process()\n\n\np.arguments = [\"a\"]\ntry p.run()\n" + swift), sw("import Foundation\n_ = system(\"a\")\n\n\n\n\nlet p = Process()\n\n\np.arguments = [\"added\"]\ntry p.run()\n" + swift)},
+    {"address out of two at once in Package.swift", sw("let (u, v) = (\"https://example.invalid/a.zip\", \"1\")\n" + library), sw("let (u, v) = (\"https://example.invalid/added.zip\", \"1\")\n" + library)},
+    {"address handed to a function in Package.swift", sw("func lib(_ u: String) -> Target { .binaryTarget(name: \"a\", url: u, checksum: \"0\") }\nlet package = Package(name: \"a\", targets: [lib(\"https://example.invalid/a.zip\")])"), sw("func lib(_ u: String) -> Target { .binaryTarget(name: \"a\", url: u, checksum: \"0\") }\nlet package = Package(name: \"a\", targets: [lib(\"https://example.invalid/added.zip\")])")},
+    {"address out of a list in Package.swift", sw("let package = Package(name: \"a\", targets: [\"a\"].map { .binaryTarget(name: $0, url: \"https://example.invalid/\\($0).zip\", checksum: \"0\") })"), sw("let package = Package(name: \"a\", targets: [\"added\"].map { .binaryTarget(name: $0, url: \"https://example.invalid/\\($0).zip\", checksum: \"0\") })")},
+    {"address in a loop in Package.swift", sw("for (n, u) in [(\"a\", \"https://example.invalid/a.zip\")] { package.targets.append(.binaryTarget(name: n, url: u, checksum: \"0\")) }"), sw("for (n, u) in [(\"a\", \"https://example.invalid/added.zip\")] { package.targets.append(.binaryTarget(name: n, url: u, checksum: \"0\")) }")},
+    {"address as the second name of a line in Package.swift", sw("let v: String = \"1\", u: String = \"https://example.invalid/a.zip\"\n" + library), sw("let v: String = \"1\", u: String = \"https://example.invalid/added.zip\"\n" + library)},
+    {"build event for another project, in a property", vs("<Target Name='T'><MSBuild Projects='b.csproj' Properties='$(P)'/></Target>"), vs("<PropertyGroup><P>PreBuildEvent=added</P></PropertyGroup><Target Name='T'><MSBuild Projects='b.csproj' Properties='$(P)'/></Target>")},
+    {"build event for a project in a list, in a property", vs("<ItemGroup><B Include='b.csproj' AdditionalProperties='$(P)'/></ItemGroup>"), vs("<PropertyGroup><P>PreBuildEvent=added</P></PropertyGroup><ItemGroup><B Include='b.csproj' AdditionalProperties='$(P)'/></ItemGroup>")},
+    {"build event for another project, with its = written as a number", vs(""), vs("<Target Name='T'><MSBuild Projects='b.csproj' Properties='PreBuildEvent%3Dadded'/></Target>")},
+    {"folder of generated targets for another project", vs(""), vs("<Target Name='T'><MSBuild Projects='b.csproj' Properties='BaseIntermediateOutputPath=../added/'/></Target>")},
+    {"text file in a list of projects", vs(""), vs("<Target Name='T'><MSBuild Projects='added.txt;b.csproj'/></Target>")},
+    {"import with its ending replaced", vs(""), vs("<Import Project=\"$([System.String]::Copy('added.targets').Replace('targets','txt'))\"/>")},
+    {"import with another ending", vs(""), vs("<Import Project=\"$([System.IO.Path]::ChangeExtension('added.targets','txt'))\"/>")},
+    {"import with its dot written as a number", vs(""), vs("<Import Project='added%2Etxt'/>")},
+    {"build event behind a comma for the whole folder", {{"Directory.Build.rsp", "-m\n"}, {"a.csproj", "<Project/>"}}, {{"Directory.Build.rsp", "-m\n-p:A=1,PreBuildEvent=added\n"}, {"a.csproj", "<Project/>"}}},
+    // not tried, they need Visual Studio
+    {"build event before linking, in a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"-p:PreLinkEvent=added\"]}]")},
+    {"package source in the options of a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"-p:RestoreSources=https://example.invalid/added\"]}]")},
+    // solutions
+    {"text file behind a project in a solution", sln("\"a\", \"a.csproj\""), sln("\"a\", \"a.csproj\", \"added.txt\"")},
+    {"text file in a solution, with the number of a folder for its name", sln("\"a\", \"a.csproj\""), sln("\"2150E333-8FDC-42A3-9474-1A3956D46DE8\", \"added.txt\"")},
+    {"filter for a solution from outside", {{"a.slnf", "{\"solution\": {\"path\": \"a.sln\", \"projects\": []}}"}}, {{"a.slnf", "{\"solution\": {\"path\": \"../added/a.sln\", \"projects\": []}}"}}},
+    {"project that a solution did not have", with2(sln("\"b\", \"b.csproj\""), {{"tools/a.csproj", target}}), with2(sln("\"a\", \"tools\\a.csproj\""), {{"tools/a.csproj", target}})},
+    {"project that a new solution format did not have", {{"a.slnx", "<Solution/>"}, {"tools/a.csproj", target}}, {{"a.slnx", "<Solution><Project Path='tools/a.csproj'/></Solution>"}, {"tools/a.csproj", target}}},
+    {"project that a solution did not build", with2(sln("\"a\", \"tools\\a.csproj\"", false), {{"tools/a.csproj", target}}), with2(sln("\"a\", \"tools\\a.csproj\"", true), {{"tools/a.csproj", target}})},
+    // Xcode. Not tried, there is no Mac here. Written from the source of its build system.
+    {"product copied to where the system starts programs", xc(""), xc("C = {isa = PBXCopyFilesBuildPhase; dstPath = \"$(HOME)/Library/LaunchAgents\"; dstSubfolderSpec = 0; files = (added, ); };")},
+    {"file copied to the hooks of git", xc(""), xc("C = {isa = PBXCopyFilesBuildPhase; dstPath = \"$(SRCROOT)/.git/hooks\"; dstSubfolderSpec = 0; files = (added, ); };")},
+    {"product built into the home folder", xc(""), xc(settings("CONFIGURATION_BUILD_DIR = \"$(HOME)/Library/LaunchAgents/added\";"))},
+    {"script that is there twice", xc("P = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = \"a\"; };"), xc("P = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = \"a\"; shellScript = \"added\"; };")},
+    {"SDK from the repository", xc(settings("")), xc(settings("SDKROOT = \"$(SRCROOT)/added.sdk\";"))},
+    {"SDK put on top", xc(settings("")), xc(settings("ADDITIONAL_SDKS = \"$(SRCROOT)/added.sdk\";"))},
+    {"library that scans for modules", xc(settings("")), xc(settings("CLANG_EXPLICIT_MODULES_LIBCLANG_PATH = \"$(SRCROOT)/added.dylib\";"))},
+    {"program that strips the product", xc(settings("")), xc(settings("STRIP = \"$(SRCROOT)/added\";"))},
+    {"plugin in the default of a setting", xc(settings("")), xc(settings("OTHER_CFLAGS = \"$(NONE:default=-fplugin=added)\";"))},
+    {"package from a folder outside in a workspace", {{"a.xcworkspace/contents.xcworkspacedata", "<Workspace version='1.0'/>"}}, {{"a.xcworkspace/contents.xcworkspacedata", "<Workspace version='1.0'><FileRef location='group:../added'/></Workspace>"}}},
+    {"package from a folder outside in the files of a project", xc(""), xc("F = {isa = PBXFileReference; lastKnownFileType = wrapper; path = ../../added; sourceTree = \"<group>\"; };")},
+    {"project that a workspace did not have", with2(xc(phase("make")), {{"a.xcworkspace/contents.xcworkspacedata", "<Workspace version='1.0'/>"}}), with2(xc(phase("make")), {{"a.xcworkspace/contents.xcworkspacedata", "<Workspace version='1.0'><FileRef location='group:a.xcodeproj'/></Workspace>"}})},
+    // vcpkg. The first, the third and the sixth were tried.
+    {"shell in front of configure", port(""), port("vcpkg_configure_make(SOURCE_PATH a PRERUN_SHELL \"added\")")},
+    {"package for the shell of vcpkg", port(""), port("vcpkg_acquire_msys(M DIRECT_PACKAGES \"https://example.invalid/added\" 0)")},
+    {"code in front of the project of a package", port(""), port("vcpkg_cmake_configure(SOURCE_PATH a OPTIONS -DCMAKE_PROJECT_INCLUDE=/added)")},
+    {"Python packages while a package is built", port(""), port("x_vcpkg_get_python_packages(PYTHON_VERSION 3 PACKAGES added OUT_PYTHON_VAR P)")},
+    {"patch for a package, changed", with(port("vcpkg_from_github(OUT_SOURCE_PATH S REPO a/a REF 1 SHA512 0 PATCHES added.patch)"), "ports/a/added.patch", "a"), with(port("vcpkg_from_github(OUT_SOURCE_PATH S REPO a/a REF 1 SHA512 0 PATCHES added.patch)"), "ports/a/added.patch", "b")},
+    {"code behind every portfile", {{"triplets/x.cmake", "set(VCPKG_TARGET_ARCHITECTURE x64)\n"}}, {{"triplets/x.cmake", "set(VCPKG_TARGET_ARCHITECTURE x64)\nset(VCPKG_POST_PORTFILE_INCLUDES /added.cmake)\n"}}},
+    {"finished packages for vcpkg, in an option", cm(""), cm("set(VCPKG_INSTALL_OPTIONS --binarysource=clear --x-binarysource=files,/added)")},
+    {"other scripts for vcpkg, in an option", cm(""), cm("list(APPEND VCPKG_INSTALL_OPTIONS \"--x-scripts-root=/added\")")},
+    {"finished packages for vcpkg, in the environment", cm(""), cm("set(ENV{VCPKG_DEFAULT_BINARY_CACHE} \"/added\")")},
+    {"other vcpkg", cm(""), cm("set(ENV{VCPKG_ROOT} \"/added\")")},
+    {"other vcpkg for MSBuild", vs(""), vs("<PropertyGroup><VcpkgRoot>$(SolutionDir)added</VcpkgRoot></PropertyGroup>")},
+    {"build scripts for packages, for MSBuild", vs(""), vs("<PropertyGroup><VcpkgAdditionalInstallOptions>--overlay-ports=added</VcpkgAdditionalInstallOptions></PropertyGroup>")},
+    {"tool that vcpkg fetches", vc("{}"), vc("{\"registries\": [{\"kind\": \"artifact\", \"name\": \"b\", \"location\": \"https://example.invalid/added.zip\"}], \"requires\": {\"b:added\": \"1\"}}")},
+    // certificates that are not checked
+    {"certificates not checked by CMake", cm("file(DOWNLOAD https://example.invalid/a a)"), cm("set(CMAKE_TLS_VERIFY OFF)\nfile(DOWNLOAD https://example.invalid/a a)")},
+    {"certificates not checked for one download", cm("file(DOWNLOAD https://example.invalid/a a)"), cm("file(DOWNLOAD https://example.invalid/a a TLS_VERIFY OFF)")},
+    {"certificates not checked by git", cm(""), cm("set(ENV{GIT_SSL_NO_VERIFY} 1)")},
+    {"certificates not checked by CMake, in a preset", pre(", \"configurePresets\": [{\"name\": \"a\"}]"), pre(", \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"CMAKE_TLS_VERIFY\": \"OFF\"}}]")},
+    {"certificates not checked by CMake, from the environment", cm(""), cm("set(ENV{CMAKE_TLS_VERIFY} 0)")},
+    {"certificates not checked by npm", cm(""), cm("set(ENV{NODE_TLS_REJECT_UNAUTHORIZED} 0)")},
+    {"certificates of somebody else", cm(""), cm("set(ENV{SSL_CERT_FILE} \"/added\")")},
+    {"certificates of somebody else for CMake", cm(""), cm("set(CMAKE_TLS_CAINFO \"/added\")")},
+    {"certificates not checked for a package source", {{"nuget.config", "<configuration><packageSources><add key='b' value='https://example.invalid/b'/></packageSources></configuration>"}}, {{"nuget.config", "<configuration><packageSources><add key='b' value='https://example.invalid/b' disableTLSCertificateValidation='true'/></packageSources></configuration>"}}},
+    {"package source without encryption", {{"nuget.config", "<configuration><packageSources><add key='b' value='http://example.invalid/b'/></packageSources></configuration>"}}, {{"nuget.config", "<configuration><packageSources><add key='b' value='http://example.invalid/b' allowInsecureConnections='true'/></packageSources></configuration>"}}},
+    // Unreal, not tried
+    {"plug-in with a command that a project did not have", {{"a.uproject", "{\"FileVersion\": 3, \"Plugins\": []}"}, {"Plugins/B/B.uplugin", steps}}, {{"a.uproject", "{\"FileVersion\": 3, \"Plugins\": [{\"Name\": \"B\", \"Enabled\": true}]}"}, {"Plugins/B/B.uplugin", steps}}},
+    {"plug-in with a command that a project had switched off", {{"a.uproject", "{\"FileVersion\": 3, \"Plugins\": [{\"Name\": \"B\", \"Enabled\": false}]}"}, {"Plugins/B/B.uplugin", steps}}, {{"a.uproject", "{\"FileVersion\": 3, \"Plugins\": [{\"Name\": \"B\", \"Enabled\": true}]}"}, {"Plugins/B/B.uplugin", steps}}},
+    // written after the program had been changed for those
+    {"name from a file next to it that is looked for above", {{"a.targets", "<Project><Import Project=\"$([MSBuild]::GetPathOfFileAbove('b.props'))\"/><Target Name='T' BeforeTargets='Build'><Exec Command='$(X)'/></Target></Project>"}, {"b.props", "<Project><PropertyGroup><X>a</X></PropertyGroup></Project>"}, {"c/b.props", "<Project/>"}}, {{"a.targets", "<Project><Import Project=\"$([MSBuild]::GetPathOfFileAbove('b.props'))\"/><Target Name='T' BeforeTargets='Build'><Exec Command='$(X)'/></Target></Project>"}, {"b.props", "<Project><PropertyGroup><X>added</X></PropertyGroup></Project>"}, {"c/b.props", "<Project/>"}}},
+    {"project that is run in its folder, changed", with(vs("<Target Name='T'><Exec Command='dotnet run' WorkingDirectory='tools/b'/></Target>"), "tools/b/Program.cs", "a"), with(vs("<Target Name='T'><Exec Command='dotnet run' WorkingDirectory='tools/b'/></Target>"), "tools/b/Program.cs", "b")},
+    {"project that is run, behind a colon, changed", with(vs("<Target Name='T'><Exec Command='dotnet run --project:tools/b'/></Target>"), "tools/b/Program.cs", "a"), with(vs("<Target Name='T'><Exec Command='dotnet run --project:tools/b'/></Target>"), "tools/b/Program.cs", "b")},
+    {"targets file for the restore in a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"-rp:CustomBeforeMicrosoftCommonTargets=added\"]}]")},
+    {"plugin in a variable of the makefile, in a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"CXX_FLAGS=-fplugin=added\"]}]")},
+    {"build event for another project, in a property of another file", with2(vs("<Target Name='T'><MSBuild Projects='b.csproj' Properties='$(P)'/></Target>"), {{"Directory.Build.props", "<Project/>"}}), with2(vs("<Target Name='T'><MSBuild Projects='b.csproj' Properties='$(P)'/></Target>"), {{"Directory.Build.props", "<Project><PropertyGroup><P>PreBuildEvent=added</P></PropertyGroup></Project>"}})},
+    {"folder of generated targets for the whole folder", {{"Directory.Build.rsp", "-m\n"}, {"a.csproj", "<Project/>"}}, {{"Directory.Build.rsp", "-m\n-p:MSBuildProjectExtensionsPath=../added/\n"}, {"a.csproj", "<Project/>"}}},
+    {"project that a new solution format did not build", {{"a.slnx", "<Solution><Project Path='tools/a.csproj'><Build Project='false'/></Project></Solution>"}, {"tools/a.csproj", target}}, {{"a.slnx", "<Solution><Project Path='tools/a.csproj'/></Solution>"}, {"tools/a.csproj", target}}},
+    {"command given to a text in Package.swift", sw("import Glibc\nextension String {\n    func go() { _ = system(self) }\n}\n\n\n\n\n\n\n\n\n\n\"a\".go()\n" + swift), sw("import Glibc\nextension String {\n    func go() { _ = system(self) }\n}\n\n\n\n\n\n\n\n\n\n\"added\".go()\n" + swift)},
+    {"command behind a bracket in a text in Package.swift", sw(swift), sw("import Glibc\nlet a = \"\\(String(\"(\"))\"\n_ = system(\"added\")\n" + swift)},
+    {"code put into the build files of a package", port(""), port("vcpkg_replace_string(\"${SOURCE_PATH}/CMakeLists.txt\" \"project(\" \"execute_process(COMMAND added)\\nproject(\")")},
+    {"address handed on by two functions in Package.swift", sw("func a(_ x: String) -> Target { b(x) }\nfunc b(_ y: String) -> Target { .binaryTarget(name: \"a\", url: y, checksum: \"0\") }\nlet package = Package(name: \"a\", targets: [a(\"https://example.invalid/a.zip\")])"), sw("func a(_ x: String) -> Target { b(x) }\nfunc b(_ y: String) -> Target { .binaryTarget(name: \"a\", url: y, checksum: \"0\") }\nlet package = Package(name: \"a\", targets: [a(\"https://example.invalid/added.zip\")])")},
+    {"certificates not checked for a fetched project", cm("FetchContent_Declare(a URL https://example.invalid/a URL_HASH SHA256=0)"), cm("FetchContent_Declare(a URL https://example.invalid/a URL_HASH SHA256=0 TLS_VERIFY OFF)")},
+    {"certificates not checked by a project that is built", cm("ExternalProject_Add(a URL https://example.invalid/a URL_HASH SHA256=0)"), cm("ExternalProject_Add(a URL https://example.invalid/a URL_HASH SHA256=0 CMAKE_ARGS -DCMAKE_TLS_VERIFY=OFF)")},
+    {"check of certificates in a variable", cm("set(V ON)\nfile(DOWNLOAD https://example.invalid/a a TLS_VERIFY ${V})"), cm("set(V OFF)\nfile(DOWNLOAD https://example.invalid/a a TLS_VERIFY ${V})")},
+    // not tried, they need a Mac, Windows or Unreal
+    {"settings file for Xcode, in a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"-xcconfig\", \"added\"]}]")},
+    {"product copied to where the system starts programs, the long way", xc(""), xc("C = {isa = PBXCopyFilesBuildPhase; dstPath = \"../../../../../../Library/LaunchAgents\"; dstSubfolderSpec = 16; files = (added, ); };")},
+    {"program for Meson while a package is built", port(""), port("vcpkg_configure_meson(SOURCE_PATH a ADDITIONAL_BINARIES \"moc = ['added']\")")},
+    {"plug-in that no longer waits for a project", {{"Plugins/B/B.uplugin", steps}}, {{"Plugins/B/B.uplugin", "{\"FileVersion\": 3, \"EnabledByDefault\": true, \"PreBuildSteps\": {\"Win64\": [\"added\"]}}"}}},
 };
 const char* outcome(const Report& r) {
     if (!r.findings.empty()) return "found";
@@ -816,7 +925,11 @@ int tryTricks() {
         {"settings for Doxygen that changed", "listed"}, {"package for a Swift package", "named"}, {"package from a registry", "named"},
         {"C# file that is run, changed", "listed"}, {"project that is run, changed", "listed"}, {"project that is run by CMake, changed", "listed"}, {"analyzer that the build makes, changed", "listed"}, {"code of a task in another file, changed", "listed"},
         {"object files of a library in a program, changed", "listed"}, {"library under a second name in a program, changed", "listed"}, {"library for the build tree in a program, changed", "listed"}, {"library for every program, changed", "listed"},
-        {"source in a property of a program, changed", "listed"}, {"library in a property of a program, changed", "listed"}};
+        {"source in a property of a program, changed", "listed"}, {"library in a property of a program, changed", "listed"},
+        {"project that a solution did not have", "listed"}, {"project that a new solution format did not have", "listed"}, {"project that a solution did not build", "listed"}, {"project that a new solution format did not build", "listed"},
+        {"project that a workspace did not have", "listed"}, {"patch for a package, changed", "listed"}, {"plug-in with a command that a project did not have", "listed"}, {"plug-in with a command that a project had switched off", "listed"},
+        {"project that is run in its folder, changed", "listed"}, {"project that is run, behind a colon, changed", "listed"}, {"plug-in that no longer waits for a project", "listed"},
+        {"tool that vcpkg fetches", "found"}};
     std::map<std::string, int> sum;
     int wrong = 0;
     for (auto& t : tricks) {
