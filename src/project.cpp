@@ -305,6 +305,14 @@ std::vector<Value> Project::lookup(int file, const std::string& key) {
 std::vector<std::string> Project::namesIn(int file, const std::string& text) {
     const Vars& v = read(file).vars;
     std::vector<std::string> out = v.names(text);
+    // $(TOOL_$(CONFIGURATION)) can be any setting that starts with TOOL_
+    if (fileType(path(file)) == FileType::xcode) for (size_t p = 0; (p = text.find('$', p)) != std::string::npos; ++p) {
+        if (p + 1 >= text.size() || (text[p + 1] != '(' && text[p + 1] != '{')) continue;
+        const size_t e = text.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_", p + 2);
+        if (e == std::string::npos || e < p + 4 || text[e] != '$') continue;
+        const std::string head = text.substr(p + 2, e - p - 2);
+        for (auto& [n, f] : sets[FileType::xcode]) if (startsWith(n, head)) out.push_back(n);
+    }
     if (!v.nested(text)) return out;
     for (size_t p = 0; (p = text.find("${", p)) != std::string::npos; ++p) {
         size_t e = p + 2;
@@ -631,8 +639,9 @@ std::set<std::string> Project::filled(int file, const std::string& text) {
         if (t.size() > 2000 || !done.insert(t).second) continue;
         bool any = false;
         for (auto& n : v.names(t)) {
-            const std::string how = (ms ? "$(" : type == FileType::presets ? "$env{" : "${") + n + (ms ? ")" : "}");
-            const size_t at = t.find(how);
+            std::string how = (ms ? "$(" : type == FileType::presets ? "$env{" : "${") + n + (ms ? ")" : "}");
+            size_t at = t.find(how);
+            if (type == FileType::xcode) for (auto& other : {"$(" + n + ")", "$" + n}) if (at == std::string::npos) at = t.find(how = other);
             if (at == std::string::npos) continue;
             for (auto& x : lookup(file, v.key(n))) {
                 // one that only repeats itself says nothing
@@ -781,6 +790,12 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
     if (!c.folder.empty())
         for (auto& [n, vs] : behind(file, c.folder)) c.values.emplace(n, vs);
     behindNames(file, c);
+    // each target of Xcode has settings of its own
+    if (!c.targets.empty()) for (auto it = c.values.begin(); it != c.values.end();) {
+        auto& vs = it->second;
+        vs.erase(std::remove_if(vs.begin(), vs.end(), [&](const Value& v) { return !v.target.empty() && !c.targets.count(v.target); }), vs.end());
+        it = vs.empty() ? c.values.erase(it) : std::next(it);
+    }
     if (c.need == Command::Need::value) return;
     if (c.need == Command::Need::options) {
         // those that can be read in one piece are found where they are written

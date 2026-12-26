@@ -4,12 +4,12 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.8.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.9.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
 1. `git.cpp` lists what changed and reads files as git objects. Nothing is checked out.
-2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp` and `unreal.cpp` read one file each and know nothing about other files.
+2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp`, `unreal.cpp`, `xcode.cpp` and `packages.cpp` read one file each and know nothing about other files.
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
 
@@ -67,6 +67,17 @@ For whoever picks this up next. The README says what the program does, this says
 - A changed file without the ending of a script is listed when the command starts it. `./configure` and other names without a folder have to lie next to the build file, most of them belong to a downloaded project.
 - Files with an unknown ending in `proj` are left alone when their outermost element is not `<Project>`. Other tools use such endings too, and one of them has a `<Project>` further inside.
 - A file that does not parse gives exit code 2. `config.h.cmake` and its kind are listed but do not, since CMake could not run them either.
+- A script phase of Xcode is never marked `cannot tell`. A shell script has variables of its own, and nobody can say from here which ones the build sets.
+- Settings of Xcode belong to a target. Without that, a search path of one target was news for a script in another. Those from an `.xcconfig` count for all, since the file does not say who uses it.
+- `$(TOOL_$(CONFIGURATION))` can be any setting that starts with `TOOL_`.
+- An empty script phase, or one with only the comment that Xcode writes into it, is left out.
+- Paths in a project start in the folder of the `.xcodeproj`, which is one above the file. They go through the groups they are in.
+- A phase that no target has is a finding when it is new, like a command behind `if(OFF)`. When a target gets it later, that is a changed condition.
+- A package for Swift is listed like one from NuGet. Xcode asks before it runs a plug-in or a macro of a package for the first time. Only the use of a plug-in is a finding.
+- The version a project asks for and the one in `Package.resolved` are compared apart. Otherwise a new `Package.resolved` had a new version for every package.
+- A registry of vcpkg counts, and so does another commit of it, because the build scripts of the packages come from there. Microsoft's own is listed with its baseline, like the version of a package.
+- `overlay-ports` and `overlay-triplets` count wherever they lead. What is in such a folder decides over a package that everybody else gets from the registry.
+- A `port-version` is a number in JSON, that is what `onOther` in `json.hpp` is for.
 - The action needs the merge commit with both parents. It stops when it does not have it, because a wrong base would hide commits.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
@@ -105,8 +116,7 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 
 ## Ideas that are left
 
-- Xcode projects. A build phase with a shell script in `project.pbxproj` is the same case as `PreBuildEvent`, and malware has used it.
-- `vcpkg.json` and `vcpkg-configuration.json`: new packages, and other places to take them from.
 - Libraries in a program that the build makes and runs. Their sources would be named with every change of a large project, so this needs a limit first.
 - `include_external_msproject` and `VS_PACKAGE_REFERENCES`. Both need Visual Studio to try them.
+- Test plans of Xcode (`.xctestplan`), and `Package.swift`, which is a Swift program.
 - A comment on the pull request is not planned, the annotations do the job without a token.

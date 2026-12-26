@@ -181,6 +181,7 @@ const Words customCommandWords{"OUTPUT", "COMMAND", "MAIN_DEPENDENCY", "DEPENDS"
     "TARGET", "PRE_BUILD", "PRE_LINK", "POST_BUILD"};
 const Words customTargetWords{"COMMAND", "DEPENDS", "BYPRODUCTS", "WORKING_DIRECTORY", "COMMENT", "JOB_POOL", "JOB_SERVER_AWARE", "VERBATIM",
     "USES_TERMINAL", "COMMAND_EXPAND_LISTS", "SOURCES"};
+const Words portWords{"COMMAND", "WORKING_DIRECTORY", "LOGNAME", "LOGFILE_ROOT", "COUNT", "ALLOW_IN_DOWNLOAD_MODE", "NO_PARALLEL_COMMAND", "SAVE_LOG_FILES", "TARGET_BYPRODUCTS", "TIMEOUT", "OUTPUT_VARIABLE", "ERROR_VARIABLE", "RESULT_VARIABLE", "OUTPUT_STRIP_TRAILING_WHITESPACE", "ERROR_STRIP_TRAILING_WHITESPACE"};
 const Words stepWords{"COMMAND", "COMMENT", "DEPENDEES", "DEPENDERS", "DEPENDS", "INDEPENDENT", "BYPRODUCTS", "ALWAYS", "EXCLUDE_FROM_MAIN",
     "WORKING_DIRECTORY", "LOG", "USES_TERMINAL", "JOB_SERVER_AWARE"};
 const Words projectWords{"PREFIX", "TMP_DIR", "STAMP_DIR", "LOG_DIR", "DOWNLOAD_DIR", "SOURCE_DIR", "BINARY_DIR", "INSTALL_DIR", "DOWNLOAD_COMMAND",
@@ -601,6 +602,25 @@ private:
         if (c && noTls) c->notes.push_back("certificate check turned off");
     }
 
+    // What the portfile of a vcpkg package fetches
+    void portSource(const Statement& c) {
+        std::string text, url;
+        bool hash = false;
+        int line = c.line;
+        for (size_t i = 0; i + 1 < c.a.size(); ++i) {
+            const std::string& w = c.a[i].t;
+            if (w == "SHA512") { hash = c.a[i + 1].t != "0"; continue; }
+            const bool from = w == "REPO" || w == "URL" || w == "URLS";
+            if (!from && w != "REF" && w != "GITHUB_HOST" && w != "GITLAB_URL" && w != "FETCH_REF" && w != "FILENAME") continue;
+            if (from) { url = c.a[i + 1].t; line = c.a[i].line; }
+            if (from || w != "FILENAME" || startsWith(c.name, "vcpkg_from")) text += (text.empty() ? "" : " ") + shown(c.a[i + 1]);
+        }
+        Command* k = add(c.name, text, line, Command::Class::download);
+        if (url.find("://") != std::string::npos) sourceNotes(k, url);
+        // a commit is its own hash
+        if (k && !hash && c.name != "vcpkg_from_git") k->notes.push_back("no hash to check it against");
+    }
+
     // -DCMAKE_C_COMPILER=x or "CMAKE_C_COMPILER x" for a project that is fetched
     void handed(const std::vector<Arg>& a, size_t from, size_t to, const std::string& kind) {
         for (size_t i = from; i < to; ++i) {
@@ -737,6 +757,9 @@ private:
         std::string raw;
         for (; e < a.size() && a[e].t != "CACHE" && a[e].t != "PARENT_SCOPE"; ++e) raw += (raw.empty() ? "" : ";") + a[e].t;
         const std::string v = join(a, from, e);
+        // what a triplet hands to every package
+        if (startsWith(n, "VCPKG_CMAKE_CONFIGURE_OPTIONS")) handed(a, from, a.size(), n);
+        if (n == "VCPKG_INSTALL_OPTIONS" && v.find("--overlay-") != std::string::npos) setting(n, a, from);
         if (searchFolder(bare)) search("search folder " + n, bare, v, v, a[from].line, "", !startsWith(bare, "PKG_"));
         else if ((endsWith(bare, "_DIR") || endsWith(bare, "_ROOT")) && !endsWith(bare, "_SOURCE_DIR") && !endsWith(bare, "_BINARY_DIR") && !startsWith(bare, "CMAKE_"))
             search("search folder " + n, bare, v, v, a[from].line, bare.substr(0, bare.rfind('_')));
@@ -815,6 +838,8 @@ private:
         }
         else if (n == "site_name") asked(n, "HOSTNAME", c.line);
         else if (n == "externalproject_add_step") commands(c, stepWords, 0);
+        else if (n == "vcpkg_execute_required_process" || n == "vcpkg_execute_build_process" || n == "vcpkg_execute_required_process_repeat" || n == "vcpkg_execute_in_download_mode") commands(c, portWords, 0);
+        else if (n == "vcpkg_from_github" || n == "vcpkg_from_gitlab" || n == "vcpkg_from_bitbucket" || n == "vcpkg_from_sourceforge" || n == "vcpkg_from_git" || n == "vcpkg_download_distfile") portSource(c);
         else if (n == "exec_program") command(n, a, 0, a.size(), c.line);
         else if (n == "try_run" || n == "check_source_runs" || (startsWith(n, "check_") && endsWith(n, "_source_runs"))) add(n, join(a, 0, a.size()), c.line);
         else if (n == "try_compile") {
@@ -1087,12 +1112,11 @@ bool toolName(const std::string& n) {
     for (auto* e : {"_COMPILER_LAUNCHER", "_LINKER_LAUNCHER", "_CLANG_TIDY", "_CPPCHECK", "_CPPLINT", "_INCLUDE_WHAT_YOU_USE", "_ICSTAT", "_PVS_STUDIO"})
         if (endsWith(n, e)) return true;
     const std::string own = startsWith(n, "CMAKE_") ? n.substr(6) : n;
-    if (own == "AUTOMOC_EXECUTABLE" || own == "AUTOUIC_EXECUTABLE" || own == "AUTORCC_EXECUTABLE") return true;
+    if (own == "AUTOMOC_EXECUTABLE" || own == "AUTOUIC_EXECUTABLE" || own == "AUTORCC_EXECUTABLE" || own == "XCODE_XCCONFIG") return true;
     if (startsWith(own, "VS_GLOBAL_") && toolProperty(lower(own.substr(10)))) return true;
     if (startsWith(own, "XCODE_ATTRIBUTE_")) {
-        static const Words tools{"CC", "CPLUSPLUS", "LD", "LDPLUSPLUS", "LIBTOOL", "SWIFT_EXEC", "C_COMPILER_LAUNCHER"};
         // the name may end in [variant=Debug]
-        return tools.count(own.substr(16, own.find('[') == std::string::npos ? std::string::npos : own.find('[') - 16)) > 0;
+        return xcodeTool(own.substr(16, own.find('[') == std::string::npos ? std::string::npos : own.find('[') - 16));
     }
     if (!startsWith(n, "CMAKE_")) return false;
     // the command lines CMake fills in for every source file or library
@@ -1103,7 +1127,7 @@ bool toolName(const std::string& n) {
 }
 
 bool buildSetting(const std::string& n) {
-    static const Words ok{"CMAKE_TOOLCHAIN_FILE", "VCPKG_CHAINLOAD_TOOLCHAIN_FILE", "CMAKE_MAKE_PROGRAM", "CMAKE_LINKER", "CMAKE_AR", "CMAKE_RANLIB",
+    static const Words ok{"CMAKE_TOOLCHAIN_FILE", "VCPKG_CHAINLOAD_TOOLCHAIN_FILE", "VCPKG_OVERLAY_PORTS", "VCPKG_OVERLAY_TRIPLETS", "CMAKE_MAKE_PROGRAM", "CMAKE_LINKER", "CMAKE_AR", "CMAKE_RANLIB",
         "CMAKE_NM", "CMAKE_READELF", "CMAKE_ADDR2LINE", "CMAKE_TAPI", "CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND", "CMAKE_GENERATOR_INSTANCE", "CMAKE_STRIP", "CMAKE_MT", "CMAKE_DLLTOOL", "CMAKE_OBJCOPY", "CMAKE_OBJDUMP", "CMAKE_INSTALL_NAME_TOOL", "CMAKE_LINK_WHAT_YOU_USE_CHECK",
         "CMAKE_PROGRAM_PATH", "CMAKE_SYSTEM_PROGRAM_PATH", "CMAKE_VS_SDK_EXECUTABLE_DIRECTORIES", "GIT_EXECUTABLE", "CMAKE_PROJECT_TOP_LEVEL_INCLUDES", "CMAKE_PROJECT_INCLUDE", "CMAKE_PROJECT_INCLUDE_BEFORE",
         "CPACK_PRE_BUILD_SCRIPTS", "CPACK_POST_BUILD_SCRIPTS", "CPACK_INSTALL_SCRIPT", "CPACK_INSTALL_SCRIPTS", "CPACK_PROJECT_CONFIG_FILE",
@@ -1119,7 +1143,9 @@ bool environmentSetting(const std::string& n) {
         "BASH_ENV", "PYTHONPATH", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "RUBYOPT", "RUBYLIB", "NODE_OPTIONS", "NODE_PATH", "JAVA_TOOL_OPTIONS", "DOTNET_STARTUP_HOOKS",
         "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR", "GIT_ASKPASS", "SSH_ASKPASS",
         "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "HOME", "XDG_CONFIG_HOME", "PYTHONUSERBASE", "MAKEFILES", "PKG_CONFIG", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER",
-        "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "NUGET_PLUGIN_PATHS", "NUGET_NETCORE_PLUGIN_PATHS", "DEVELOPER_DIR"};
+        "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "NUGET_PLUGIN_PATHS", "NUGET_NETCORE_PLUGIN_PATHS", "DEVELOPER_DIR",
+        // a program that vcpkg fetches with, and where it takes finished packages from
+        "X_VCPKG_ASSET_SOURCES", "VCPKG_BINARY_SOURCES"};
     return ok.count(n) || startsWith(n, "BASH_FUNC_") || startsWith(n, "GIT_CONFIG_KEY_") || startsWith(n, "GIT_CONFIG_VALUE_") || buildSetting(n);
 }
 

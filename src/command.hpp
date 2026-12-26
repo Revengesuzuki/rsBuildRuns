@@ -10,7 +10,7 @@
 
 #include "vars.hpp"
 
-enum class FileType { none, msbuild, solution, cmake, presets, globaljson, tools, unreal };
+enum class FileType { none, msbuild, solution, cmake, presets, globaljson, tools, unreal, xcode, scheme, swiftpins, vcpkg };
 FileType fileType(const std::string& path);
 // The same names as git patterns
 std::vector<std::string> buildFilePatterns();
@@ -48,6 +48,7 @@ struct Command {
     bool unknown = false;
     std::vector<std::string> notes = {};
     Values values = {};         // the variables it uses, filled in once all files are read
+    std::set<std::string> targets = {};  // those of Xcode that run it
     std::string matters = {};  // for a call of a wrapper: the arguments that end up in the command
 };
 
@@ -72,12 +73,14 @@ struct Call {
     int function = -1;
     std::string condition;
 };
-// A NuGet package a project asks for, or a .NET tool
+// A package a project asks for, or a .NET tool
 struct Package {
     std::string name, version;
     int line = 0;
     bool adds = true;  // otherwise the line only gives a version to a package that another line adds
     std::vector<std::string> commands = {};  // what a tool is called by
+    std::string from = {};  // Swift or vcpkg, otherwise it is from NuGet
+    std::string key() const;
 };
 struct Link {
     std::string target;     // what include() or Import names, variables and all
@@ -111,7 +114,14 @@ Extracted extractPresets(const std::string& path, const std::string& text);
 Extracted extractGlobalJson(const std::string& text);
 Extracted extractTools(const std::string& text);
 Extracted extractUnreal(const std::string& text);
+Extracted extractXcode(const std::string& text);
+Extracted extractXcconfig(const std::string& text);
+Extracted extractScheme(const std::string& path, const std::string& text);
+Extracted extractSwiftPins(const std::string& text);
+Extracted extractVcpkg(const std::string& path, const std::string& text);
 
+// The address of a repository without .git or a slash at its end
+std::string repository(std::string url);
 // A file name that build code would not be looked for in
 bool unreadName(const std::string& path);
 bool scriptName(const std::string& path);
@@ -126,6 +136,8 @@ bool toolName(const std::string& variable);
 // The same, and what brings in more CMake code or other sources
 bool buildSetting(const std::string& variable);
 bool environmentSetting(const std::string& variable);
+// Build settings of Xcode that name a compiler or another tool
+bool xcodeTool(const std::string& setting);
 // CMake variables with a program that a find module starts
 bool moduleProgram(const std::string& variable);
 // CMake variables with folders in which packages, modules and what belongs to them are looked up

@@ -19,6 +19,7 @@ struct Value {
         local   // inside a function or loop, nobody else sees it
     };
     Scope scope = Scope::file;
+    std::string target = {};  // the only target it is for, in a project of Xcode
     bool more = false;  // put behind what was there, as list(APPEND) does
 };
 using Values = std::map<std::string, std::vector<Value>>;
@@ -30,11 +31,12 @@ std::string itemName(std::string_view text);
 class Vars {
 public:
     // MSBuild writes $(Name) and ignores case, CMake writes ${Name} and does not. A preset reads its environment with $env{Name}.
-    enum class Style { msbuild, cmake, presets };
+    // Xcode has $(Name) and ${Name}, and its scripts $Name.
+    enum class Style { msbuild, cmake, presets, xcode };
     Vars() = default;
     explicit Vars(Style s) : style(s) {}
 
-    void add(std::string_view name, std::string value, int line, Value::Scope scope = Value::Scope::file, bool more = false);
+    void add(std::string_view name, std::string value, int line, Value::Scope scope = Value::Scope::file, bool more = false, const std::string& target = {});
     const std::vector<Value>* find(std::string_view name) const;
     const Values& all() const { return values; }
     std::string key(std::string_view name) const;

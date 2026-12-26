@@ -130,6 +130,7 @@ std::string quote(const std::string& s) {
     }
     return o + "\"";
 }
+static std::string from(const Package& p) { return p.from.empty() ? "" : ",\"from\":" + quote(p.from); }
 
 std::string escapeData(const std::string& s) {
     std::string o;
@@ -227,15 +228,22 @@ std::string asText(const Report& r) {
         }
         o += "\n";
     }
-    if (!r.packages.empty()) {
-        o += "New NuGet packages, which can bring build commands of their own, not counted:\n";
-        for (auto& p : r.packages) o += "  " + place(p.file, p.package.line) + "  " + packageName(p.package) + "\n";
-        o += "\n";
-    }
-    if (!r.versions.empty()) {
-        o += "NuGet packages in a version that is new here, not counted:\n";
-        for (auto& v : r.versions) o += "  " + versionLine(v) + "\n";
-        o += "\n";
+    for (auto* from : {"", "Swift", "vcpkg"}) {
+        const std::string what = *from ? from : "NuGet";
+        bool any = false;
+        for (auto& p : r.packages) if (p.package.from == from) {
+            if (!any) o += "New " + what + " packages, which can bring build commands of their own, not counted:\n";
+            any = true;
+            o += "  " + place(p.file, p.package.line) + "  " + packageName(p.package) + "\n";
+        }
+        if (any) o += "\n";
+        any = false;
+        for (auto& v : r.versions) if (v.package.from == from) {
+            if (!any) o += what + " packages in a version that is new here, not counted:\n";
+            any = true;
+            o += "  " + versionLine(v) + "\n";
+        }
+        if (any) o += "\n";
     }
     if (!r.tools.empty()) {
         o += ".NET tools in a version that is new here, no build file starts them, not counted:\n";
@@ -304,10 +312,10 @@ std::string asJson(const Report& r) {
         return "{\"file\":" + quote(m.command.file) + ",\"line\":" + std::to_string(m.command.line) + ",\"from\":" + quote(m.fromFile) + ",\"command\":" + quote(m.command.text) + "}";
     });
     o += ",\n \"packages\":" + list(r.packages, [](const NewPackage& p) {
-        return "{\"file\":" + quote(p.file) + ",\"line\":" + std::to_string(p.package.line) + ",\"name\":" + quote(p.package.name) + ",\"version\":" + quote(p.package.version) + "}";
+        return "{\"file\":" + quote(p.file) + ",\"line\":" + std::to_string(p.package.line) + ",\"name\":" + quote(p.package.name) + ",\"version\":" + quote(p.package.version) + from(p.package) + "}";
     });
     auto version = [&](const NewVersion& v) {
-        return "{\"file\":" + quote(v.file) + ",\"line\":" + std::to_string(v.package.line) + ",\"name\":" + quote(v.package.name) + ",\"before\":" + quote(v.before) + ",\"after\":" + quote(v.package.version) + ",\"same\":" + places(v.same) + "}";
+        return "{\"file\":" + quote(v.file) + ",\"line\":" + std::to_string(v.package.line) + ",\"name\":" + quote(v.package.name) + ",\"before\":" + quote(v.before) + ",\"after\":" + quote(v.package.version) + ",\"same\":" + places(v.same) + from(v.package) + "}";
     };
     o += ",\n \"versions\":" + list(r.versions, version);
     o += ",\n \"tools\":" + list(r.tools, version);
@@ -346,7 +354,7 @@ std::string asGithub(const Report& r, const std::string& token, bool reportOnly)
     for (auto& s : r.switched) if (s.change.line)
         o += "::notice file=" + escapeProperty(printable(s.change.file)) + ",line=" + std::to_string(s.change.line) + ",title=Decides whether a command runs::" + escapeData(what(s) + "\nfor " + place(s.command.file, s.command.line) + "  " + oneLine(s.command.text, 300)) + "\n";
     for (auto& p : r.packages)
-        o += "::notice file=" + escapeProperty(printable(p.file)) + ",line=" + std::to_string(p.package.line) + ",title=New NuGet package::" + escapeData(packageName(p.package) + " can bring build commands of its own") + "\n";
+        o += "::notice file=" + escapeProperty(printable(p.file)) + ",line=" + std::to_string(p.package.line) + ",title=New " + (p.package.from.empty() ? "NuGet" : p.package.from) + " package::" + escapeData(packageName(p.package) + " can bring build commands of its own") + "\n";
     for (auto& u : r.unread)
         o += "::error file=" + escapeProperty(printable(u.file)) + (u.line ? ",line=" + std::to_string(u.line) : "") + ",title=Not checked::" + escapeData(printable(u.why)) + "\n";
     return o;

@@ -253,6 +253,38 @@ deaa79e818
 71973e7eea
 65dca6b5c0
 fe86f1c241
+# read while developing 0.9.0
+196979d004
+39d90059cd
+fa2bb69b8c
+# set aside for 0.9.0
+0a3dd12459
+0b629877e6
+18da0c2236
+1d2cafdb2f
+1ef50da953
+29e43378ae
+32dfed947e
+34f457d763
+355136de6b
+449fc8ffdc
+48ee046028
+4b5af44222
+5050945cdf
+5414e3a5c7
+6247bd86b6
+7bb8133318
+8478f58a6c
+a9e7776129
+abb9875d81
+ac08eeb2c0
+aefe4867ea
+b9f417070c
+bebd041a04
+c9a53036c1
+d3dd7db5c1
+f5666199a8
+fe12da0fcb
 # other names of two of them
 1f56074543
 f4fcc0e722

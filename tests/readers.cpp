@@ -142,11 +142,58 @@ static void unreal() {
     same(found(diff("G.uproject", "{}", "{\"PostBuildSteps\":{\"Linux\":[\"echo a\"]}, \"Description\":\"PreBuildSteps\"}")), "1 PostBuildSteps Linux | echo a\n", "project steps");
 }
 
+static std::string pbx(const std::string& after, const std::string& before = "") {
+    auto all = [](const std::string& o) { return "// !$*UTF8*$!\n{\n\tarchiveVersion = 1;\n\tobjects = {\n" + o + "\n\t};\n}\n"; };
+    return found(diff("App/App.xcodeproj/project.pbxproj", all(before), all(after)));
+}
+static void xcode() {
+    const std::string app = "T = {isa = PBXNativeTarget; name = App; buildPhases = (P /* a */, Q); buildConfigurationList = L; };\nL = {isa = XCConfigurationList; buildConfigurations = (D, ); };\n";
+    same(pbx(app + "P /* a */ = {\nisa = PBXShellScriptBuildPhase;\nfiles = (\n);\nname = \"a b\";\nshellPath = /bin/sh;\nshellScript = \"set -e\\n\\\"$X\\\" a\\n\";\n};"), "13 PBXShellScriptBuildPhase | set -e\n\"$X\" a\n", "script phase");
+    same(pbx(app + "P = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = \"# Type a script or drag a script file from your workspace to insert its path.\\n\\n\"; };"), "", "script phase as Xcode makes it");
+    same(pbx(app + "P = {isa = PBXShellScriptBuildPhase; shellPath = \"/usr/bin/env ruby\"; shellScript = \"# a\\n\"; };"), "7 PBXShellScriptBuildPhase | /usr/bin/env ruby\n# a\n", "another program that reads the script");
+    const std::string p = "P = {isa = PBXShellScriptBuildPhase; shellScript = \"$A x\"; };\nU = {isa = PBXAggregateTarget; name = B; buildConfigurationList = M; };\nM = {isa = XCConfigurationList; buildConfigurations = (E, ); };\n";
+    same(pbx(app + p + "E = {isa = XCBuildConfiguration; buildSettings = {A = b; }; };", app + p + "E = {isa = XCBuildConfiguration; buildSettings = {A = a; }; };"), "", "setting of another target");
+    same(pbx(app + p + "D = {isa = XCBuildConfiguration; buildSettings = {A = b; }; };", app + p + "D = {isa = XCBuildConfiguration; buildSettings = {A = a; }; };"), "7 PBXShellScriptBuildPhase | $A x | variable\n", "setting of the same target");
+    same(pbx(app + p + "D = {isa = XCBuildConfiguration; buildSettings = {A = b; }; };", app + p), "7 PBXShellScriptBuildPhase | $A x | variable\n", "a setting that was not there");
+    same(pbx("D = {isa = XCBuildConfiguration; buildSettings = {\nCC = \"\";\n\"CC[sdk=iphoneos*]\" = a;\nTOOLCHAINS = com.apple.dt.toolchain.XcodeDefault;\nOTHER_LDFLAGS = (\n\"$(inherited)\",\n\"-rpath\",\n\"@executable_path/../Frameworks\",\n\"-fuse-ld=a\",\n);\nLIBTOOL = \"$(inherited)\";\n}; };"),
+        "7 tool setting CC[sdk=iphoneos*] | a\n9 compiler option | -fuse-ld=a\n", "tools and options in the settings");
+    same(pbx("F = {isa = PBXFileReference; path = ../lib/b.xcodeproj; sourceTree = \"<group>\"; };\nG = {isa = PBXFileReference; path = a.xcodeproj; sourceTree = SDKROOT; };"), "", "project next to this one");
+    same(pbx("F = {isa = PBXFileReference; path = ../../b.xcodeproj; sourceTree = SOURCE_ROOT; };"), "5 project in a project | ../../b.xcodeproj\n", "project from outside");
+    same(pbx("S = {isa = XCLocalSwiftPackageReference; relativePath = ../Kit; };"), "", "Swift package in the repository");
+    same(found(diff("App/a.xcconfig", "// a\n", "// CC = a\nCC = b // c\n#include \"../b.xcconfig\"\n#include? \"../../c.xcconfig\"\r\nSWIFT_EXEC [arch=*] = d;\n")), "2 tool setting CC | b\n4 build settings from a file | ../../c.xcconfig\n5 tool setting SWIFT_EXEC [arch=*] | d\n", "settings file");
+    Report r = diff("App/App.xcodeproj/xcshareddata/xcschemes/a.xcscheme", "<Scheme/>", "<?xml version=\"1.0\"?>\n<Scheme>\n<BuildAction>\n<PreActions><ExecutionAction>\n<ActionContent\n title = \"T\"\n scriptText = \"echo a&#10;echo b\"/></ExecutionAction></PreActions>\n<BuildableReference ReferencedContainer='container:../b/b.xcodeproj'/></BuildAction></Scheme>");
+    same(found(r), "7 BuildAction PreActions | echo a\necho b\n", "action of a scheme");
+    check(asText(r).find("note: \"T\"") != std::string::npos, "its title is said");
+    same(found(diff("a.xcworkspace/contents.xcworkspacedata", "<Workspace/>", "<Workspace><FileRef location='group:a/a.xcodeproj'/><FileRef location='absolute:/b/b.xcodeproj'/></Workspace>")), "1 project in a workspace | /b/b.xcodeproj\n", "workspace");
+    const std::string one = "{\"pins\": [{\"location\": \"https://example.invalid/a.git\", \"state\": {\"branch\": null, \"revision\": \"0123456789abcdef\", \"version\": \"1.0\"}}], \"version\": 2}";
+    r = diff("Package.resolved", "{\"object\": {\"pins\": [{\"package\": \"a\", \"repositoryURL\": \"https://example.invalid/a/\", \"state\": {\"revision\": \"0\", \"version\": \"0.9\"}}]}, \"version\": 1}", one);
+    check(r.packages.empty() && r.versions.size() == 1 && r.versions[0].before == "0.9 at 0" && r.versions[0].package.version == "1.0 at 0123456789ab", "Package.resolved, old and new");
+    r = diff("Package.resolved", "{}", one);
+    check(r.packages.size() == 1 && asText(r).find("New Swift packages") != std::string::npos && asText(r).find("  Package.resolved:1  https://example.invalid/a 1.0 at 0123456789ab\n") != std::string::npos && asJson(r).find("\"from\":\"Swift\"") != std::string::npos, "a new package for Swift");
+    r = diff("Package.resolved", "", one);
+    check(r.packages.size() == 1 && r.exitCode() == 0, "in a new file");
+}
+static void vcpkg() {
+    Report r = diff("vcpkg.json", "{}", "{\n\"name\": \"x\",\n\"dependencies\": [\n\"zlib\",\n{\"name\": \"b\", \"version>=\": \"2\", \"features\": [\"c\"]}],\n\"features\": {\"dependencies\": {\"dependencies\": [\"d\"]}},\n\"builtin-baseline\": \"0\"}");
+    std::string s;
+    for (auto& p : r.packages) s += std::to_string(p.package.line) + " " + p.package.name + " " + p.package.version + "\n";
+    same(s, "4 zlib \n5 b 2\n6 d \n", "packages of a manifest");
+    check(r.findings.empty() && r.versions.empty() && asText(r).find("New vcpkg packages") != std::string::npos, "they are listed");
+    check(diff("vcpkg.json", "{}", "\"a\"").unread.empty(), "a manifest that is only a string");
+    const std::string own = "{\"default-registry\": {\"kind\": \"git\", \"repository\": \"https://github.com/Microsoft/vcpkg.git\", \"baseline\": \"0\"}, \"registries\": [{\"kind\": \"artifact\", \"location\": \"https://github.com/microsoft/vcpkg-ce-catalog/archive/refs/heads/main.zip\", \"name\": \"microsoft\"}]}";
+    same(found(diff("vcpkg-configuration.json", "{}", own)), "", "the usual registry");
+    r = diff("vcpkg-configuration.json", "{\"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.invalid/a\", \"baseline\": \"0\", \"packages\": [\"b\"]}]}",
+        "{\"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.invalid/a\", \"baseline\": \"0\", \"packages\": [\"b\"]},\n{\"packages\": [\"c\"], \"baseline\": \"1\", \"reference\": \"main\", \"repository\": \"https://example.invalid/d\", \"kind\": \"git\"}],\n\"overlay-ports\": [\"../ports\"]}");
+    same(found(r), "2 vcpkg registry | https://example.invalid/d main 1\n2 vcpkg package from a registry | c https://example.invalid/d\n3 vcpkg overlay-ports | ../ports\n", "a second registry");
+    same(found(diff("ports/a/portfile.cmake", "", "vcpkg_from_github(\n OUT_SOURCE_PATH S\n REPO a/b\n REF \"v${VERSION}\"\n SHA512 0123\n HEAD_REF main)\nvcpkg_cmake_configure(SOURCE_PATH ${S})\n")), "3 vcpkg_from_github | a/b v${VERSION}\n", "port");
+    check(asText(diff("ports/a/portfile.cmake", "", "vcpkg_from_github(REPO a/b REF main SHA512 0)")).find("no hash") != std::string::npos, "port without a hash");
+}
+
 static void unreadable() {
     for (auto& [name, text] : std::vector<std::pair<std::string, std::string>>{
              {"a.vcxproj", "<Project><Target></Project>"}, {"a.props", "<!DOCTYPE p [<!ENTITY e 'echo a'>]><Project/>"}, {"a.targets", "<Project a='&e;'/>"},
              {"a.vcxproj", "hello"}, {"CMakeLists.txt", "execute_process(COMMAND a"}, {"x.cmake", "\"never closed"}, {"P.uplugin", "{\"PreBuildSteps\": {,}"},
-             {"P.uplugin", "{} {}"}, {"CMakeLists.txt", std::string("a\0b", 3)}}) {
+             {"P.uplugin", "{} {}"}, {"a.pbxproj", "{objects = {a = b}; }"}, {"a.pbxproj", "{objects = {a = \"b; }"}, {"a.xcscheme", "<Scheme>"}, {"vcpkg.json", "{,}"}, {"Package.resolved", "[1"}, {"CMakeLists.txt", std::string("a\0b", 3)}}) {
         const Report r = diff(name, "", text);
         check(r.findings.empty() && r.unread.size() == 1 && r.exitCode() == 2, "not called clean: " + name + " " + printable(text));
         check(asText(r).find("No new commands") == std::string::npos, "report does not say so either: " + name);
@@ -815,7 +862,7 @@ static void quietToo() {
     check(r.findings.empty() && r.buildFiles == 0, "one with a Project deeper inside");
     same(diff("a.addedproj", "x\n", "<?xml version='1.0'?><!-- <a> -->\n<Project\n><Target Name='T'><Exec Command='a'/></Target></Project>").findings.size(), 1u, "and one that is a project");
     same(diff("a.csproj", "<Project/>", "<Projekt").exitCode(), 2, "a broken project is still said");
-    same(std::to_string(static_cast<int>(fileType("a.xcodeproj/project.pbxproj"))), "0", "a project of Xcode");
+    same(std::to_string(static_cast<int>(fileType("a.xcodeproj/project.pbxproj"))), std::to_string(static_cast<int>(FileType::xcode)), "a project of Xcode");
     same(found(diff("nuget.config", "<configuration/>", "<configuration><packageSources><add key='nuget.org' value='https://api.nuget.org/v3/index.json'/></packageSources><packageSourceMapping><packageSource key='nuget.org'><package pattern='*'/></packageSource></packageSourceMapping></configuration>")), "", "the usual source with a pattern");
     same(found(diff("CMakePresets.json", "{\"version\": 6}", "{\"version\": 6, \"include\": [\"cmake/presets.json\"], \"buildPresets\": [{\"nativeToolOptions\": [\"-j8\", \"-k\"], \"targets\": \"all\"}], \"packagePresets\": [{\"variables\": {\"CPACK_PACKAGE_NAME\": \"x\"}}]}")), "", "ordinary fields of presets");
 
@@ -880,6 +927,8 @@ int main() {
     msbuild();
     cmakeFiles();
     unreal();
+    xcode();
+    vcpkg();
     unreadable();
     moves();
     output();

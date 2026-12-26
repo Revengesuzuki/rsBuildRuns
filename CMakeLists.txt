@@ -3,7 +3,7 @@
 # Additional terms: see NOTICE
 
 cmake_minimum_required(VERSION 3.20)
-project(rsBuildRuns VERSION 0.8.0 LANGUAGES CXX)
+project(rsBuildRuns VERSION 0.9.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
@@ -17,12 +17,14 @@ add_library(buildruns STATIC
     src/git.cpp
     src/globaljson.cpp
     src/msbuild.cpp
+    src/packages.cpp
     src/presets.cpp
     src/project.cpp
     src/report.cpp
     src/text.cpp
     src/unreal.cpp
     src/vars.cpp
+    src/xcode.cpp
     src/xml.cpp)
 target_include_directories(buildruns PUBLIC src)
 target_compile_features(buildruns PUBLIC cxx_std_20)

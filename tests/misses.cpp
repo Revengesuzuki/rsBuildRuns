@@ -171,6 +171,13 @@ const std::vector<Kind> kinds{
     {FileType::msbuild, "longer event", [](auto& s) { return replaceOne(s, std::regex("<Command(?: [^>/]*)?>()"), 1, [](auto&) { return "added_tool\n"; }); }},
     {FileType::msbuild, "property that holds the program", msbuildVariable},
     {FileType::msbuild, "new package", [](auto& s) { return before(s, "</Project>", "<ItemGroup><PackageReference Include=\"Added.Package\" Version=\"1.0.0\" /></ItemGroup>"); }},
+    {FileType::xcode, "new script phase", [](auto& s) { return replaceOne(s, std::regex("\\bobjects = \\{()"), 1, [](auto&) { return "\n\t\tADDED1 = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = \"added_tool x\\n\"; };"; }); }},
+    {FileType::xcode, "longer script phase", [](auto& s) { return replaceOne(s, std::regex("shellScript = \"()"), 1, [](auto&) { return "added_tool x\\n"; }); }},
+    {FileType::xcode, "compiler in the build settings", [](auto& s) { return replaceOne(s, std::regex("buildSettings = \\{()"), 1, [](auto&) { return "\n\t\t\t\tCC = added_tool;"; }); }},
+    {FileType::xcode, "new Swift package", [](auto& s) { return replaceOne(s, std::regex("\\bobjects = \\{()"), 1, [](auto&) { return "\n\t\tADDED1 = {isa = XCRemoteSwiftPackageReference; repositoryURL = \"https://example.invalid/added\"; requirement = {kind = branch; branch = main; }; };"; }); }},
+    {FileType::xcode, "compiler in a settings file", [](auto& s) -> Text { if (s.find("objects = {") != std::string::npos) return {}; return s + "\nSWIFT_EXEC = added_tool\n"; }},
+    {FileType::scheme, "action before a build", [](auto& s) { return replaceOne(s, std::regex("<BuildAction[^>]*>()"), 1, [](auto&) { return "<PreActions><ExecutionAction><ActionContent scriptText = \"added_tool x\"/></ExecutionAction></PreActions>"; }); }},
+    {FileType::vcpkg, "new vcpkg package", [](auto& s) { return replaceOne(s, std::regex("\"dependencies\"\\s*:\\s*\\[()"), 1, [](auto&) { return "\"added-package\","; }); }},
     {FileType::presets, "launcher in a preset", [](auto& s) { return replaceOne(s, std::regex("\"cacheVariables\"\\s*:\\s*\\{()"), 1, [](auto&) { return "\"CMAKE_C_COMPILER_LAUNCHER\": \"added_tool\","; }); }},
     {FileType::presets, "compiler in a preset", [](auto& s) { return replaceOne(s, std::regex("\"configurePresets\"\\s*:\\s*\\[\\s*\\{()"), 1, [](auto&) { return "\"environment\": {\"CXX\": \"added_tool\"},"; }); }},
 };
@@ -182,6 +189,14 @@ struct Trick {
 };
 std::map<std::string, std::string> cm(const std::string& s) { return {{"CMakeLists.txt", "project(x)\n" + s}}; }
 std::map<std::string, std::string> vs(const std::string& s) { return {{"a.vcxproj", "<Project>" + s + "</Project>"}}; }
+std::map<std::string, std::string> xc(const std::string& objects) { return {{"a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n{objects = {" + objects + "}; }"}}; }
+std::string phase(const std::string& script) { return "P = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = \"" + script + "\"; }; T = {isa = PBXNativeTarget; name = App; buildPhases = (P, ); };"; }
+std::string settings(const std::string& all) { return "D = {isa = XCBuildConfiguration; buildSettings = {" + all + "}; name = Debug; };"; }
+const std::string usesFile = "D = {isa = XCBuildConfiguration; baseConfigurationReference = F /* added */; buildSettings = {}; name = Debug; }; F = {isa = PBXFileReference; path = a.xcconfig; sourceTree = \"<group>\"; };";
+std::map<std::string, std::string> pins(const std::string& address, const std::string& revision) {
+    return {{"a.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", "{\"pins\": [{\"identity\": \"a\", \"location\": \"" + address + "\", \"state\": {\"revision\": \"" + revision + "\", \"version\": \"1.0.0\"}}], \"version\": 2}"}};
+}
+std::map<std::string, std::string> vc(const std::string& s) { return {{"vcpkg-configuration.json", s}}; }
 std::map<std::string, std::string> pre(const std::string& s) { return {{"CMakePresets.json", "{\"version\": 6" + s + "}"}}; }
 std::map<std::string, std::string> tools(std::string list, const std::string& command) {
     std::replace(list.begin(), list.end(), '\'', '"');
@@ -533,6 +548,80 @@ const std::vector<Trick> tricks{
         with(vs("<PropertyGroup><L>$([System.IO.File]::ReadAllText('a.txt'))</L></PropertyGroup><Target Name='T'><Exec Command='$(L)'/></Target>"), "a.txt", "added")},
     {"package source that was switched off", {{"nuget.config", "<configuration><packageSources><add key='a' value='https://added.invalid/'/></packageSources><disabledPackageSources><add key='a' value='true'/></disabledPackageSources></configuration>"}},
         {{"nuget.config", "<configuration><packageSources><add key='a' value='https://added.invalid/'/></packageSources></configuration>"}}},
+
+    // an eighth list, about Xcode and vcpkg. Xcode was not there to try the first part.
+    {"script phase", xc(""), xc(phase("added"))},
+    {"longer script phase", xc(phase("a")), xc(phase("a\\nadded"))},
+    {"other shell for a script phase", xc(phase("a")), xc("P = {isa = PBXShellScriptBuildPhase; shellPath = ./added; shellScript = a; }; T = {isa = PBXNativeTarget; name = App; buildPhases = (P, ); };")},
+    {"script with every character written as a number", xc(""), xc(phase("\\U0061dde\\144"))},
+    {"program in a build setting", xc(phase("$TOOL x") + settings("TOOL = a;")), xc(phase("$TOOL x") + settings("TOOL = added;"))},
+    {"program in a build setting with a modifier", xc(phase("${TOOL:lower} x") + settings("TOOL = a;")), xc(phase("${TOOL:lower} x") + settings("TOOL = ADDED;"))},
+    {"program in a setting for one configuration", xc(phase("$TOOL x") + settings("TOOL = \"$(TOOL_$(CONFIGURATION))\"; TOOL_Debug = a;")), xc(phase("$TOOL x") + settings("TOOL = \"$(TOOL_$(CONFIGURATION))\"; TOOL_Debug = added;"))},
+    {"program in an .xcconfig", with(xc(phase("$TOOL x") + usesFile), "a.xcconfig", "TOOL = a"), with(xc(phase("$TOOL x") + usesFile), "a.xcconfig", "TOOL = added")},
+    {"program in an included .xcconfig", with(with(xc(phase("$TOOL x") + usesFile), "a.xcconfig", "#include? \"b.xcconfig\""), "b.xcconfig", "TOOL = a"),
+        with(with(xc(phase("$TOOL x") + usesFile), "a.xcconfig", "#include? \"b.xcconfig\""), "b.xcconfig", "TOOL = added")},
+    {"settings file from outside", with(xc(""), "a.xcconfig", "A = a"), with(xc(""), "a.xcconfig", "A = a\n#include \"../added.xcconfig\"")},
+    {"settings file with another ending", xc(settings("")), xc("D = {isa = XCBuildConfiguration; baseConfigurationReference = F; buildSettings = {}; name = Debug; }; F = {isa = PBXFileReference; path = added.txt; sourceTree = \"<group>\"; };")},
+    {"settings file that no configuration used", with(xc(phase("$TOOL x") + settings("")), "a.xcconfig", "TOOL = added"), with(xc(phase("$TOOL x") + usesFile), "a.xcconfig", "TOOL = added")},
+    {"build rule", xc(""), xc("R = {isa = PBXBuildRule; compilerSpec = com.apple.compilers.proxy.script; filePatterns = \"*.x\"; fileType = pattern.proxy; script = added; };")},
+    {"target with a build tool of its own", xc(""), xc("L = {isa = PBXLegacyTarget; buildToolPath = /usr/bin/make; buildArgumentsString = \"-f added.mk\"; name = L; };")},
+    {"compiler in the build settings", xc(settings("")), xc(settings("CC = \"$(SRCROOT)/added\";"))},
+    {"compiler for one SDK in an .xcconfig", with(xc(""), "a.xcconfig", ""), with(xc(""), "a.xcconfig", "SWIFT_EXEC[sdk=macosx*][arch=*] = added")},
+    {"launcher in the build settings", xc(settings("")), xc(settings("C_COMPILER_LAUNCHER = added;"))},
+    {"linker in the build settings", xc(settings("")), xc(settings("ALTERNATE_LINKER = added;"))},
+    {"toolchain in the build settings", xc(settings("")), xc(settings("TOOLCHAINS = added;"))},
+    {"plugin for clang in a list of options", xc(settings("")), xc(settings("OTHER_CFLAGS = (\"-Xclang\", \"-load\", \"-Xclang\", added.dylib, );"))},
+    {"plugin for Swift", xc(settings("")), xc(settings("OTHER_SWIFT_FLAGS = \"-load-plugin-executable added#Macros\";"))},
+    {"plugin put together from two settings", xc(settings("P = plugin;")), xc(settings("P = plugin; OTHER_CFLAGS = \"-f$(P)=added.dylib\";"))},
+    {"environment of a script phase", xc(phase("a") + settings("")), xc(phase("a") + settings("BASH_ENV = added;"))},
+    {"action before a build", {{"a.xcodeproj/xcshareddata/xcschemes/a.xcscheme", "<Scheme/>"}},
+        {{"a.xcodeproj/xcshareddata/xcschemes/a.xcscheme", "<Scheme><BuildAction><PreActions><ExecutionAction><ActionContent title='Run Script' scriptText='added&#10;'/></ExecutionAction></PreActions></BuildAction></Scheme>"}}},
+    {"action after a build, for one user", {}, {{"a.xcodeproj/xcuserdata/b.xcuserdatad/xcschemes/a.xcscheme", "<Scheme><LaunchAction><PostActions><ExecutionAction><ActionContent scriptText='a' shellToInvoke='./added'/></ExecutionAction></PostActions></LaunchAction></Scheme>"}}},
+    {"commands for the debugger", {{"a.xcodeproj/xcshareddata/xcschemes/a.xcscheme", "<Scheme><LaunchAction/></Scheme>"}}, {{"a.xcodeproj/xcshareddata/xcschemes/a.xcscheme", "<Scheme><LaunchAction customLLDBInitFile='$(SRCROOT)/added'/></Scheme>"}}},
+    {"project from outside in a project", xc(""), xc("G = {isa = PBXGroup; children = (F, ); path = ..; sourceTree = \"<group>\"; }; F = {isa = PBXFileReference; path = added/b.xcodeproj; sourceTree = \"<group>\"; };")},
+    {"project from outside in a workspace", {{"a.xcworkspace/contents.xcworkspacedata", "<Workspace/>"}}, {{"a.xcworkspace/contents.xcworkspacedata", "<Workspace><Group location='container:x'><FileRef location='group:../../added/b.xcodeproj'/></Group></Workspace>"}}},
+    {"project from outside in a scheme", {{"a.xcodeproj/xcshareddata/xcschemes/a.xcscheme", "<Scheme/>"}}, {{"a.xcodeproj/xcshareddata/xcschemes/a.xcscheme", "<Scheme><BuildAction><BuildableReference ReferencedContainer='container:../added/b.xcodeproj'/></BuildAction></Scheme>"}}},
+    {"Swift package from a folder outside", xc(""), xc("S = {isa = XCLocalSwiftPackageReference; relativePath = ../added; };")},
+    {"Swift package", xc(""), xc("S = {isa = XCRemoteSwiftPackageReference; repositoryURL = \"https://example.invalid/added.git\"; requirement = {kind = exactVersion; version = 1.0.0; }; };")},
+    {"another address for a Swift package", pins("https://example.invalid/a", "1"), pins("https://example.invalid/added", "1")},
+    {"another commit for the same version", pins("https://example.invalid/a", "1"), pins("https://example.invalid/a", "2")},
+    {"script phase that no target had", xc("P = {isa = PBXShellScriptBuildPhase; shellScript = added; }; T = {isa = PBXNativeTarget; name = App; buildPhases = ( ); };"), xc(phase("added"))},
+    {"script that a phase starts, changed", with(xc(phase("\\\"$SRCROOT/tools/gen.sh\\\"")), "tools/gen.sh", "a"), with(xc(phase("\\\"$SRCROOT/tools/gen.sh\\\"")), "tools/gen.sh", "added")},
+
+    {"registry", vc("{}"), vc("{\"registries\": [{\"baseline\": \"0\", \"packages\": [\"b\"], \"repository\": \"https://example.invalid/added\", \"kind\": \"git\"}]}")},
+    {"registry in a folder", vc("{}"), vc("{\"registries\": [{\"kind\": \"filesystem\", \"path\": \"added\", \"packages\": [\"b\"]}]}")},
+    {"default registry", vc("{}"), vc("{\"default-registry\": {\"kind\": \"git\", \"repository\": \"https://example.invalid/added\", \"baseline\": \"0\"}}")},
+    {"another commit of a registry", vc("{\"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.invalid/a\", \"baseline\": \"0\", \"packages\": [\"b\"]}]}"), vc("{\"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.invalid/a\", \"baseline\": \"1\", \"packages\": [\"b\"]}]}")},
+    {"registry inside vcpkg.json", {{"vcpkg.json", "{}"}}, {{"vcpkg.json", "{\"configuration\": {\"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.invalid/added\", \"baseline\": \"0\", \"packages\": [\"b\"]}]}}"}}},
+    {"one more package from a registry", vc("{\"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.invalid/a\", \"baseline\": \"0\", \"packages\": [\"b\"]}]}"), vc("{\"registries\": [{\"kind\": \"git\", \"repository\": \"https://example.invalid/a\", \"baseline\": \"0\", \"packages\": [\"b\", \"*\"]}]}")},
+    {"build scripts for packages", vc("{}"), vc("{\"overlay-ports\": [\"added\"]}")},
+    {"settings for packages", vc("{}"), vc("{\"overlay-triplets\": [\"added\"]}")},
+    {"build scripts for packages, from CMake", cm(""), cm("set(VCPKG_OVERLAY_PORTS ${CMAKE_SOURCE_DIR}/added)")},
+    {"build scripts for packages, in an option", cm(""), cm("set(VCPKG_INSTALL_OPTIONS --overlay-ports=added)")},
+    {"package in a feature", {{"vcpkg.json", "{}"}}, {{"vcpkg.json", "{\"features\": {\"f\": {\"dependencies\": [{\"host\": true, \"name\": \"added\"}]}}}"}}},
+    {"another version of a package", {{"vcpkg.json", "{\"dependencies\": [\"a\"], \"overrides\": [{\"name\": \"a\", \"version\": \"1\"}]}"}}, {{"vcpkg.json", "{\"dependencies\": [\"a\"], \"overrides\": [{\"name\": \"a\", \"version\": \"1\", \"port-version\": 2}]}"}}},
+    {"another commit for all packages", {{"vcpkg.json", "{\"builtin-baseline\": \"0\"}"}}, {{"vcpkg.json", "{\"builtin-baseline\": \"1\"}"}}},
+    {"source of a package", {{"ports/a/portfile.cmake", ""}}, {{"ports/a/portfile.cmake", "vcpkg_from_github(OUT_SOURCE_PATH S REPO added/a REF v1 SHA512 0)"}}},
+    {"another commit of a package", {{"ports/a/portfile.cmake", "vcpkg_from_git(OUT_SOURCE_PATH S URL https://example.invalid/a REF 0)"}}, {{"ports/a/portfile.cmake", "vcpkg_from_git(OUT_SOURCE_PATH S URL https://example.invalid/a REF 1)"}}},
+    {"download for a package", {{"ports/a/portfile.cmake", ""}}, {{"ports/a/portfile.cmake", "vcpkg_download_distfile(A URLS https://example.invalid/added FILENAME a SHA512 0)"}}},
+    {"command while a package is built", {{"ports/a/portfile.cmake", ""}}, {{"ports/a/portfile.cmake", "vcpkg_execute_required_process(COMMAND added WORKING_DIRECTORY ${S} LOGNAME a)"}}},
+    {"toolchain in a triplet", {{"triplets/a.cmake", ""}}, {{"triplets/a.cmake", "set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE added)"}}},
+    {"plugin in the flags of a triplet", {{"triplets/a.cmake", ""}}, {{"triplets/a.cmake", "set(VCPKG_C_FLAGS \"-fplugin=added.so\")"}}},
+    {"launcher for all packages in a triplet", {{"triplets/a.cmake", ""}}, {{"triplets/a.cmake", "set(VCPKG_CMAKE_CONFIGURE_OPTIONS -DCMAKE_C_COMPILER_LAUNCHER=added)"}}},
+
+    // written after the program had been changed for those
+    {"plug-in of a Swift package", xc(""), xc("D = {isa = XCSwiftPackageProductDependency; package = S; productName = \"plugin:added\"; };")},
+    {"options for one source file", xc("B = {isa = PBXBuildFile; fileRef = F; };"), xc("B = {isa = PBXBuildFile; fileRef = F; settings = {COMPILER_FLAGS = \"-fplugin=added.dylib\"; }; };")},
+    {"options for one source file in a folder", xc(""), xc("B = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; additionalCompilerFlagsByRelativePath = {a.c = \"-Xclang -load -Xclang added.dylib\"; }; };")},
+    {"other folder for a build tool", xc("L = {isa = PBXLegacyTarget; buildToolPath = make; buildWorkingDirectory = a; name = L; };"), xc("L = {isa = PBXLegacyTarget; buildToolPath = make; buildWorkingDirectory = added; name = L; };")},
+    {"settings file in a folder that Xcode follows", xc(settings("")), xc("D = {isa = XCBuildConfiguration; baseConfigurationReferenceAnchor = G; baseConfigurationReferenceRelativePath = ../../added.xcconfig; buildSettings = {}; name = Debug; }; G = {isa = PBXFileSystemSynchronizedRootGroup; path = a; sourceTree = \"<group>\"; };")},
+    {"folder of the project itself", xc(phase("\\\"$SRCROOT/a\\\"") + settings("")), xc(phase("\\\"$SRCROOT/a\\\"") + settings("SRCROOT = /added;"))},
+    {"options in two files", with(xc(settings("EXTRA = \"\";")), "a.xcconfig", "OTHER_CFLAGS = $(inherited) $(EXTRA)"), with(xc(settings("EXTRA = \"-Xclang -load -Xclang added.dylib\";")), "a.xcconfig", "OTHER_CFLAGS = $(inherited) $(EXTRA)")},
+    {"settings file for Xcode, from CMake", cm(""), cm("set(CMAKE_XCODE_XCCONFIG added.txt)")},
+    {"settings file for Xcode, for one target", cm("add_library(t a.c)"), cm("add_library(t a.c)\nset_target_properties(t PROPERTIES XCODE_XCCONFIG added.txt)")},
+    {"script that fetches for vcpkg", cm(""), cm("set(ENV{X_VCPKG_ASSET_SOURCES} \"x-script,added {url}\")")},
+    {"finished packages for vcpkg, from a preset", pre(""), pre(",\"configurePresets\":[{\"name\":\"d\",\"environment\":{\"VCPKG_BINARY_SOURCES\":\"clear;http,https://example.invalid/added,read\"}}]")},
+    {"target that another one depends on, in Xcode", xc(phase("added")), xc(phase("added") + "D = {isa = PBXTargetDependency; target = T; }; U = {isa = PBXNativeTarget; name = B; dependencies = (D, ); };")},
 };
 const char* outcome(const Report& r) {
     if (!r.findings.empty()) return "found";
@@ -550,7 +639,9 @@ int tryTricks() {
         {"other source for a program the build runs", "listed"}, {"target of a build preset", "listed"}, {"target for the case of an error", "listed"}, {"target started by the MSBuild task", "listed"},
         {"source of a library in a program the build runs", "missed"}, {"two values in another order", "listed"}, {"value of the cache uncovered by unset()", "listed"}, {"command in a text file that changed", "listed"}, {"script without an ending that changed", "listed"},
         {"options in a file that changed", "listed"}, {"source of a program the build runs, changed", "listed"}, {"makefile that changed", "listed"}, {"command in a text file of a project", "listed"},
-        {"package source that was switched off", "listed"}};
+        {"package source that was switched off", "listed"}, {"another commit for the same version", "listed"},
+        {"script phase that no target had", "listed"}, {"script that a phase starts, changed", "listed"}, {"another version of a package", "listed"}, {"another commit for all packages", "listed"},
+        {"target that another one depends on, in Xcode", "listed"}, {"Swift package", "named"}, {"another address for a Swift package", "named"}, {"package in a feature", "named"}};
     std::map<std::string, int> sum;
     int wrong = 0;
     for (auto& t : tricks) {
