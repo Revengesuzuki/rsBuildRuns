@@ -1139,6 +1139,23 @@ static void writtenByTheBuild() {
     same(pbx("D = {isa = XCBuildConfiguration; buildSettings = {DEPLOYMENT_LOCATION = \"$(X)\"; X = NO; BUILD_DIR = \"$(SRCROOT)/build\"; }; name = Debug; };"), "", "ordinary folders of Xcode");
 }
 
+// What 0.15.0 reads for the first time, and its everyday neighbours
+static void packagesAndPlaces() {
+    auto cm = [](const std::string& s) { return found(diff("CMakeLists.txt", "project(x)\n", "project(x)\n" + s)); };
+    same(cm("set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS \"WriteRegStr HKLM a b\")\nset(CPACK_RPM_SPEC_MORE_DEFINE \"%define _build_id_links none\")\nset(CPACK_WIX_EXTENSIONS WixUtilExtension)\nset(CPACK_INSTALL_CMAKE_PROJECTS \"${CMAKE_BINARY_DIR};a;ALL;/\")\nset(CPACK_PACKAGE_NAME ${PROJECT_NAME})\n"), "", "settings of a package that start nothing");
+    same(cm("set(CMAKE_INSTALL_PREFIX ${CMAKE_BINARY_DIR}/out)\nset(CMAKE_INSTALL_BINDIR bin)\nset(D lib)\nset(CMAKE_INSTALL_LIBDIR ${D})\n"), "", "ordinary folders for the installation");
+    same(cm("set_target_properties(a PROPERTIES PREFIX \"\" OUTPUT_NAME b)\nset_target_properties(a PROPERTIES OUTPUT_NAME plugins/b)\n"), "", "ordinary names of a product");
+    same(cm("file(REMOVE_RECURSE ${CMAKE_BINARY_DIR}/a)\nset(CMAKE_OSX_SYSROOT macosx)\ninstall(FILES a DESTINATION /etc/a)\n"), "", "files that stay where they belong");
+    same(cm("add_custom_target(a COMMAND ${CMAKE_COMMAND} -E copy a_1.0~rc1.deb b)\nstring(REGEX REPLACE \"^(a|b);$\" \"x\" F \"${G}\")\nadd_custom_target(b COMMAND ${CMAKE_COMMAND} -E copy ${F} b)\n"), "", "a copy with a ~ in the name, or with a pattern behind the name");
+    same(cm("string(REGEX REPLACE \"a\" \"x && run\" F \"${G}\")\nadd_custom_target(b COMMAND ${CMAKE_COMMAND} -E copy ${F} b)\n"), "3 add_custom_target | ${CMAKE_COMMAND} -E copy ${F} b\n", "a copy with a command that string() puts in");
+    same(cm("execute_process(COMMAND a OUTPUT_FILE ${CMAKE_BINARY_DIR}/log.txt)\n"), "2 execute_process | a\n", "the output of a command in a file");
+    same(cm("cmake_language(CALL message STATUS a)\n"), "", "a call of a command that starts nothing");
+    same(found(diff("CMakePresets.json", "{}", "{\"version\": 6, \"buildPresets\": [{\"nativeToolOptions\": [\"-I\"], \"name\": \"a\"}, {\"nativeToolOptions\": [\"all\"], \"name\": \"b\"}]}")).find("all") == std::string::npos, true, "the options of one preset behind those of another");
+    same(proj("<Project><PropertyGroup><OutDir>$(SolutionDir)bin\\</OutDir><AssemblyName>$(MSBuildProjectName)</AssemblyName><DocumentationFile>$(OutDir)a.xml</DocumentationFile></PropertyGroup></Project>"), "", "ordinary folders and names of a product");
+    same(proj("<Project><ItemGroup><None Include=\"..\\a.txt\" Link=\"data\\a.txt\" CopyToOutputDirectory=\"Always\" /><Compile Include=\"..\\a.cs\" Link=\"..\\a.cs\" /></ItemGroup></Project>"), "", "ordinary links to files");
+    same(proj("<Project><Target Name=\"Mine\"><Delete Files=\"$(OutDir)a\" /><RemoveDir Directories=\"obj\" /></Target></Project>"), "", "files of the build that are deleted");
+}
+
 int main() {
     writtenByTheBuild();
     quietAgain();
@@ -1182,6 +1199,7 @@ int main() {
     settingsOfXcode();
     manifests();
     readUnasked();
+    packagesAndPlaces();
     output();
     return done();
 }
