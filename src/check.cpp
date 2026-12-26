@@ -4,6 +4,7 @@
 
 #include "check.hpp"
 
+#include <algorithm>
 #include <set>
 
 #include "text.hpp"
@@ -16,10 +17,14 @@ static std::shared_ptr<const Extracted> readFile(Git& git, const std::string& id
 
 static Snapshot snapshot(Git& git, const std::string& tree, ReadCache& cache, const std::set<std::string>* only) {
     Snapshot s;
+    std::vector<std::string> others;
     for (auto& f : git.list(tree)) {
+        if (startsWith(f.mode, "100") && fileType(f.path) == FileType::none) others.push_back(f.path);
         if (!startsWith(f.mode, "100") || fileType(f.path) == FileType::none || (only && !only->count(f.path))) continue;
         s.files.push_back({f.path, readFile(git, f.id, f.path, cache)});
     }
+    std::sort(others.begin(), others.end());
+    s.others = std::make_shared<const std::vector<std::string>>(std::move(others));
     return s;
 }
 
@@ -38,6 +43,7 @@ Report check(Git& git, const std::string& from, const std::string& to, ReadCache
         }
         const std::string l = lower(c.newPath);
         if (endsWith(l, ".build.cs") || endsWith(l, ".target.cs")) beyond.push_back(c.newPath + " is C# that Unreal compiles and runs, it was not analysed");
+        else if (l == ".gitmodules" || endsWith(l, "/.gitmodules")) beyond.push_back(c.newPath + " says where submodules come from, and it was not read");
         else if (!c.added()) others.push_back(c.newPath);
     }
     if (any) for (auto& c : git.changed(from, to, buildFilePatterns())) {

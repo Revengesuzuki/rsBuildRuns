@@ -202,7 +202,8 @@ public:
     explicit Script(Extracted& out) : out(out) {}
 
     void read(const std::vector<Statement>& all) {
-        for (auto& c : all) {
+        for (auto c : all) {
+            builtIn(c);
             define(c);
             if (!block(c)) look(c);
         }
@@ -212,6 +213,14 @@ public:
 
 private:
     using Scope = Value::Scope;
+    // After somebody defined execute_process() again, the real one is called _execute_process()
+    void builtIn(Statement& c) const {
+        static const Words more{"execute_process", "exec_program", "add_custom_command", "add_custom_target", "try_run", "try_compile", "cmake_language", "variable_watch"};
+        if (c.name.size() < 2 || c.name[0] != '_') return;
+        const std::string real = c.name.substr(1);
+        if ((more.count(real) || common.count(real)) && std::none_of(out.functions.begin(), out.functions.end(), [&](const Function& f) { return f.name == c.name; })) c.name = real;
+    }
+
     void define(const Statement& c) {
         auto& a = c.a;
         auto until = [&](size_t from, std::initializer_list<const char*> stops) {
@@ -228,8 +237,10 @@ private:
         // the help text of a cache entry is not part of its value
         if (c.name == "set" && a.size() > 1 && startsWith(a[0].t, "ENV{")) out.vars.add(a[0].t, text(1), a[0].line + shift, Scope::cache);
         else if (c.name == "set" && a.size() > 1) out.vars.add(a[0].t, until(1, {"CACHE", "PARENT_SCOPE"}), a[0].line + shift, has("CACHE") ? Scope::cache : has("PARENT_SCOPE") ? Scope::file : here);
+        else if (c.name == "unset") out.vars.add(a[0].t, "(unset)", c.line + shift, here);
         else if (c.name == "option") out.vars.add(a[0].t, a.size() > 2 ? a[2].t : "OFF", c.line + shift, Scope::cache);
-        else if (c.name == "find_program") out.vars.add(a[0].t, "find_program " + until(1, {"DOC", "REQUIRED"}), c.line + shift, Scope::cache);
+        else if (c.name == "find_program" || c.name == "find_file" || c.name == "find_path" || c.name == "find_library")
+            out.vars.add(a[0].t, c.name + " " + until(1, {"DOC", "REQUIRED"}), c.line + shift, Scope::cache);
         else if (c.name == "string" && a.size() > 2 && (a[0].t == "APPEND" || a[0].t == "PREPEND" || a[0].t == "CONCAT")) {
             // nothing goes between the pieces
             std::string all;
@@ -244,7 +255,23 @@ private:
         else if (c.name == "project") {
             for (size_t i = 1; i + 1 < a.size(); ++i)
                 if (a[i].t == "VERSION") for (auto& n : {std::string("PROJECT_VERSION"), a[0].t + "_VERSION"}) out.vars.add(n, a[i + 1].t, a[i].line + shift);
+        } else if (c.name == "return" && function >= 0 && a[0].t == "PROPAGATE") {
+            // what the function set by then belongs to the caller
+            for (size_t i = 1; i < a.size(); ++i) if (auto* own = out.vars.find(a[i].t)) for (const auto& v : std::vector<Value>(*own))
+                if (v.line >= out.functions[static_cast<size_t>(function)].line) out.vars.add(a[i].t, v.text, v.line);
+        } else if (c.name == "load_cache" && a.size() > 3 && a[1].t == "READ_WITH_PREFIX") {
+            for (size_t i = 3; i < a.size(); ++i) out.vars.add(a[2].t + a[i].t, shown(a[0]) + " with load_cache " + a[i].t, c.line + shift, here);
         } else if (c.name == "foreach" && a.size() > 1) {
+            size_t zip = 1;
+            while (zip < a.size() && a[zip].t != "ZIP_LISTS") ++zip;
+            if (zip < a.size()) {
+                // foreach(one two IN ZIP_LISTS a b), or a single name with _0 and _1 behind it
+                for (size_t i = zip + 1; i < a.size(); ++i) {
+                    const size_t k = i - zip - 1;
+                    out.vars.add(zip == 2 ? a[0].t + "_" + std::to_string(k) : a[std::min(k, zip - 2)].t, "${" + a[i].t + "}", a[i].line + shift, Scope::local);
+                }
+                return;
+            }
             bool lists = false;
             for (size_t i = 1; i < a.size(); ++i) {
                 if (a[i].t == "IN" || a[i].t == "RANGE") continue;
@@ -257,18 +284,23 @@ private:
     // The other commands that put something into a variable. What they do to it is kept as text behind the value.
     bool filled(const Statement& c, Scope here) {
         auto& a = c.a;
+        placed(c);
         auto put = [&](const std::string& name, const std::string& value) { out.vars.add(name, value, c.line + shift, here); return true; };
         const std::string& what = a[0].t;
         const size_t n = a.size();
         if (c.name == "string") {
-            if ((what == "TOLOWER" || what == "TOUPPER" || what == "STRIP" || what == "GENEX_STRIP" || what == "CONFIGURE" || what == "MAKE_C_IDENTIFIER") && n > 2) return put(a[2].t, shown(a[1]));
+            if ((what == "TOLOWER" || what == "TOUPPER" || what == "STRIP" || what == "GENEX_STRIP" || what == "MAKE_C_IDENTIFIER") && n > 2) return put(a[2].t, shown(a[1]));
+            if (what == "CONFIGURE" && n > 2) return put(a[2].t, atSigns(shown(a[1])));
+            if (what == "TIMESTAMP" && n > 2 && a[2].t != "UTC") return put(a[1].t, shown(a[2]));
             if (what == "REPEAT" && n > 3) return put(a[3].t, shown(a[1]) + " with " + what + " " + a[2].t);
             if (what == "SUBSTRING" && n > 4) return put(a[4].t, shown(a[1]) + " with " + what + " " + join(a, 2, 4));
             if (what == "REGEX" && n > 4 && startsWith(a[1].t, "MATCH")) return put(a[3].t, join(a, 4, n) + " with " + a[1].t + " " + shown(a[2]));
             if (what == "JSON" && n > 3) {
                 const size_t at = a[2].t == "ERROR_VARIABLE" ? 4 : 2;
-                return at < n && a[at].t == "GET" && put(a[1].t, join(a, at + 1, n));
+                return at < n && put(a[1].t, join(a, at + 1, n) + (a[at].t == "GET" ? "" : " with " + a[at].t));
             }
+            if (what == "LENGTH" && n > 2) return put(a[2].t, shown(a[1]) + " with LENGTH");
+            if (what == "FIND" && n > 3) return put(a[3].t, join(a, 1, 3) + " with FIND");
             if (what == "ASCII" && n > 2) {
                 std::string all;
                 for (size_t i = 1; i + 1 < n; ++i) {
@@ -277,9 +309,12 @@ private:
                 }
                 return put(a[n - 1].t, all);
             }
-        } else if (c.name == "list" && n > 2) {
+        } else if (c.name == "math" && n > 2 && what == "EXPR") return put(a[1].t, shown(a[2]));
+        else if (c.name == "list" && n > 1 && (what == "REVERSE" || what == "SORT" || what == "REMOVE_AT" || what == "REMOVE_ITEM" || what == "FILTER" || (n == 2 && startsWith(what, "POP_"))))
+            return put(a[1].t, "${" + a[1].t + "} with " + what + (n > 2 ? " " + join(a, 2, n) : ""));
+        else if (c.name == "list" && n > 2) {
             const std::string from = "${" + a[1].t + "}";
-            if (what == "GET") return put(a[n - 1].t, from + " with GET " + join(a, 2, n - 1));
+            if (what == "GET" || what == "FIND" || what == "LENGTH") return put(a[n - 1].t, from + " with " + what + " " + join(a, 2, n - 1));
             if (what == "SUBLIST" && n > 4) return put(a[4].t, from + " with SUBLIST " + join(a, 2, 4));
             if (what == "JOIN" && n > 3) return put(a[3].t, from);
             if (what == "POP_FRONT" || what == "POP_BACK") {
@@ -308,7 +343,13 @@ private:
                 for (size_t i = 2; i < e; ++i) all += (what == "APPEND" ? "/" : "") + a[i].t;
                 return put(e + 1 < n ? a[e + 1].t : a[1].t, all);
             }
+            const std::string from = "${" + a[1].t + "}";
+            if (what == "GET") return put(a[n - 1].t, from + " with GET " + join(a, 2, n - 1));
+            if (startsWith(what, "REPLACE_") || startsWith(what, "REMOVE_")) return put(e + 1 < n ? a[e + 1].t : a[1].t, from + " with " + what + " " + join(a, 2, e));
+            if (what == "NATIVE_PATH") return put(a[n - 1].t, from);
+            if (what == "NORMAL_PATH" || what == "ABSOLUTE_PATH" || what == "RELATIVE_PATH") return put(e + 1 < n ? a[e + 1].t : a[1].t, from);
         } else if (c.name == "file" && n > 2) {
+            if (what == "GLOB" || what == "GLOB_RECURSE") return put(a[1].t, join(a, 2, n) + " with " + what);
             if (what == "TO_CMAKE_PATH" || what == "TO_NATIVE_PATH" || what == "REAL_PATH") return put(a[2].t, shown(a[1]));
             if (what == "READ" || what == "STRINGS") return put(a[2].t, shown(a[1]) + " with " + what);
         } else if (c.name == "set_property" && what == "GLOBAL") {
@@ -316,9 +357,105 @@ private:
             while (i < n && a[i].t != "PROPERTY") ++i;
             if (i + 1 < n) out.vars.add("GLOBAL/" + a[i + 1].t, join(a, i + 2, n), c.line + shift, Scope::cache, i > 1);
             return true;
-        } else if (c.name == "get_property" && n == 4 && a[1].t == "GLOBAL" && a[2].t == "PROPERTY") return put(what, "${GLOBAL/" + a[3].t + "}");
-        else if (c.name == "get_cmake_property" && n == 2) return put(what, "${GLOBAL/" + a[1].t + "}");
+        } else if (c.name == "get_property" && n > 3) {
+            size_t i = 1;
+            while (i < n && a[i].t != "PROPERTY") ++i;
+            if (i + 1 >= n) return false;
+            const std::string& which = a[i + 1].t;
+            if (a[1].t == "GLOBAL") return put(what, "${GLOBAL/" + which + "}");
+            if (a[1].t == "VARIABLE") return put(what, "${" + which + "}");
+            if (a[1].t == "CACHE") return put(what, which == "VALUE" ? "${" + a[2].t + "}" : "");
+            return put(what, "${" + property(a[1].t != "DIRECTORY" && i > 2 ? a[2].t : "", which) + "}");
+        } else if (c.name == "get_cmake_property" && n == 2) return put(what, "${GLOBAL/" + a[1].t + "}");
+        else if ((c.name == "get_target_property" || c.name == "get_source_file_property") && n > 2) return put(what, "${" + property(a[1].t, a[n - 1].t) + "}");
+        else if (c.name == "get_directory_property" && n > 1) return put(what, a[n - 2].t == "DEFINITION" ? "${" + a[n - 1].t + "}" : "${" + property("", a[n - 1].t) + "}");
+        else if (startsWith(c.name, "set_") && (c.name == "set_property" || endsWith(c.name, "_properties"))) properties(c);
+        else if ((c.name == "add_executable" || c.name == "target_sources") && n > 1 && a[1].t != "IMPORTED" && a[1].t != "ALIAS")
+            // for a program that the build makes and then runs
+            out.vars.add("SOURCES/" + nameOf(what), join(a, 1, n), c.line + shift, Scope::cache, c.name == "target_sources");
         return false;
+    }
+
+    // Properties are kept as variables, under the name of the target or file and also without it, for when it is in a variable
+    static std::string nameOf(std::string s) {
+        for (char& ch : s) if (!std::isalnum(static_cast<unsigned char>(ch)) && std::string_view("_-./+").find(ch) == std::string_view::npos) ch = '.';
+        return s;
+    }
+    static std::string property(const std::string& of, const std::string& name) {
+        return "PROPERTY/" + (of.empty() || of.find('$') != std::string::npos ? "" : nameOf(of) + "/") + nameOf(name);
+    }
+    // Those that most targets have, so that the one of another target says nothing
+    static bool usual(const std::string& name) {
+        for (auto* part : {"DEFINITIONS", "DIRECTORIES", "OPTIONS", "FLAGS", "LIBRARIES", "SOURCES", "FEATURES", "FOLDER", "VERSION", "SUFFIX", "PREFIX", "_NAME"}) if (name.find(part) != std::string::npos) return true;
+        return false;
+    }
+    void properties(const Statement& c) {
+        auto& a = c.a;
+        size_t i = 0;
+        while (i < a.size() && a[i].t != "PROPERTY" && a[i].t != "PROPERTIES") ++i;
+        if (i + 1 >= a.size()) return;
+        const bool pairs = a[i].t == "PROPERTIES", folder = c.name == "set_directory_properties" || a[0].t == "DIRECTORY";
+        const bool more = std::any_of(a.begin(), a.begin() + static_cast<long>(i), [](const Arg& x) { return x.t == "APPEND" || x.t == "APPEND_STRING"; });
+        const size_t of = pairs ? 0 : 1, last = i;
+        for (++i; i < a.size(); i += 2) {
+            const std::string value = join(a, i + 1, pairs ? i + 2 : a.size());
+            std::string name = a[i].t;
+            if (name.find('$') != std::string::npos || value.empty()) { if (pairs) continue; break; }
+            if (startsWith(name, "IMPORTED_LOCATION_")) name = "IMPORTED_LOCATION";
+            if (a[0].t == "CACHE") { for (size_t k = 1; k < last; ++k) if (name == "VALUE") out.vars.add(a[k].t, value, a[i].line + shift, Scope::cache); break; }
+            if (!usual(name)) out.vars.add(property("", name), value, a[i].line + shift, Scope::cache, more);
+            for (size_t k = of; k < last && !folder && a[k].t != "APPEND" && a[k].t != "APPEND_STRING"; ++k)
+                if (a[k].t.find('$') == std::string::npos) out.vars.add(property(a[k].t, name), value, a[i].line + shift, Scope::cache, more);
+            if (!pairs) break;
+        }
+    }
+
+    // @name@ is ${name} for configure_file and string(CONFIGURE)
+    static std::string atSigns(std::string t) {
+        for (size_t p = 0; (p = t.find('@', p)) != std::string::npos; ++p) {
+            size_t e = p + 1;
+            while (e < t.size() && (std::isalnum(static_cast<unsigned char>(t[e])) || t[e] == '_')) ++e;
+            if (e > p + 1 && e < t.size() && t[e] == '@') t = t.substr(0, p) + "${" + t.substr(p + 1, e - p - 1) + "}" + t.substr(e + 1);
+        }
+        return t;
+    }
+
+    // Where this statement writes a file, and what goes into it: the text of it, or the file it is made from
+    struct Output {
+        std::string to, from;
+        bool text = false, more = false;
+        int line = 0;
+    };
+    static Output output(const Statement& c) {
+        auto& a = c.a;
+        const size_t n = a.size();
+        auto behind = [&](const char* word) {
+            for (size_t i = 0; i + 1 < n; ++i) if (a[i].t == word) return i + 1;
+            return n;
+        };
+        auto text = [&](size_t from, size_t to) {
+            std::string all;
+            for (size_t i = from; i < to; ++i) all += unescape(a[i]);
+            return all;
+        };
+        if (c.name == "configure_file" && n > 1) return {a[1].t, a[0].t};
+        if (c.name == "write_file" && n > 1) return {a[0].t, text(1, n - (a[n - 1].t == "APPEND")), true, a[n - 1].t == "APPEND", a[1].line};
+        if (c.name != "file" || n < 3) return {};
+        const std::string& what = a[0].t;
+        if (what == "WRITE" || what == "APPEND") return {a[1].t, text(2, n), true, what == "APPEND", a[2].line};
+        if (what == "COPY_FILE" || what == "RENAME" || what == "CREATE_LINK") return {a[2].t, a[1].t};
+        if (what == "COPY" || what == "INSTALL") if (const size_t to = behind("DESTINATION"); to < n) return {a[to].t, a[1].t == "FILES" && n > 2 ? a[2].t : a[1].t};
+        if (what == "GENERATE" || what == "CONFIGURE") if (const size_t to = behind("OUTPUT"); to < n) {
+            if (const size_t in = behind("CONTENT"); in < n) return {a[to].t, unescape(a[in]), true, false, a[in].line};
+            if (const size_t in = behind("INPUT"); in < n) return {a[to].t, a[in].t};
+        }
+        return {};
+    }
+    // A script that the build writes. A command that names it depends on what is in it.
+    void placed(const Statement& c) {
+        const Output o = output(c);
+        if (const std::string name = o.to.substr(o.to.find_last_of('/') + 1); scriptName(lower(name)) && name.find('$') == std::string::npos)
+            out.vars.add("WRITTEN/" + nameOf(lower(name)), o.from, c.line + shift, Scope::cache, o.more);
     }
 
     // set(${name}_tool x), when this file says what ${name} is
@@ -341,7 +478,17 @@ private:
                 for (auto& v : *all) for (auto& w : words(v.text)) if (w.find(how) == std::string::npos) todo.push_back(t.substr(0, at) + w + t.substr(at + how.size()));
             }
         }
-        for (auto& [name, values] : more) for (auto& v : values) out.vars.add(name, v.text, v.line, v.scope, v.more);
+        for (auto& [name, values] : more) for (auto& v : values) {
+            out.vars.add(name, v.text, v.line, v.scope, v.more);
+            // set(${n} ccache) when n is CMAKE_C_COMPILER_LAUNCHER
+            const bool env = startsWith(name, "ENV{") && endsWith(name, "}");
+            if (v.text.empty() || v.text == "\"\"" || buildSetting(v.name) || !(env ? environmentSetting(name.substr(4, name.size() - 5)) : buildSetting(name))) continue;
+            Command c;
+            c.kind = "tool setting " + name;
+            c.text = c.decides = v.text;
+            c.line = v.line;
+            out.commands.push_back(std::move(c));
+        }
     }
 
     Command* add(const std::string& kind, const std::string& raw, int line, Command::Class cls = Command::Class::run) {
@@ -476,6 +623,7 @@ private:
         std::string text, url, tag;
         int line = c.line;
         bool hash = false, git = false, archive = false, local = false, loose = false;
+        size_t folder = 0;
         if (startsWith(c.name, "cpm") && a.size() == 1 && !wholeVar(a[0])) { add(kind, a[0].t, a[0].line, Command::Class::download); return; }
         for (size_t i = 0; i < a.size(); ++i) {
             const std::string& w = a[i].t;
@@ -487,7 +635,8 @@ private:
                 for (size_t k = from; k <= e; ++k)
                     if (k == e || a[k].t == "COMMAND") { command(kind + " " + w, a, from, k, a[i].line); from = k + 1; }
                 local = local || w == "DOWNLOAD_COMMAND";
-            } else if (e > i + 1) {
+            } else if (w == "CMAKE_COMMAND" && e > i + 1 && a[i + 1].t != "${CMAKE_COMMAND}") command(kind + " " + w, a, i + 1, e, a[i].line);
+            else if (e > i + 1) {
                 const bool source = w == "URL" || endsWith(w, "_REPOSITORY");
                 if (source) {
                     if (url.empty()) { url = a[i + 1].t; line = a[i].line; }
@@ -498,12 +647,13 @@ private:
                 if (w == "URL_HASH" || w == "URL_MD5") hash = true;
                 if (source || w == "GIT_TAG" || w == "URL_HASH" || w == "URL_MD5" || w == "SVN_REVISION" || w == "HG_TAG" || w == "CVS_TAG" || w == "VERSION" || w == "GIT_CONFIG" || w == "PATCHES")
                     text += (text.empty() ? "" : " ") + w + " " + join(a, i + 1, e);
-                local = local || w == "SOURCE_DIR";
+                if (w == "SOURCE_DIR") { local = true; folder = i + 1; }
                 if (w == "OPTIONS" || w == "CMAKE_ARGS" || endsWith(w, "CACHE_ARGS") || w == "CMAKE_CACHE_DEFAULT_ARGS") handed(a, i + 1, e, kind);
             }
             i = e - 1;
         }
         if (url.empty()) {
+            if (folder) path(kind + " SOURCE_DIR", a[folder].t, a[folder].line, false);
             if (!loose || local) return;
             Command* d = add(kind, join(a, 0, a.size()), c.line, Command::Class::download);
             if (d) { d->need = Command::Need::source; d->decides = d->text; }
@@ -534,6 +684,7 @@ private:
         const std::string passed[2] = {left[0], left[1]};
         const int outer = function;
         for (auto& c : lex.calls) {
+            builtIn(c);
             define(c);
             if (!block(c)) look(c);
             else if (function < 0) function = outer;
@@ -547,8 +698,10 @@ private:
     }
 
     // Whether it leaves the repository is known once all files are read
-    void path(const std::string& kind, const std::string& to, int line) {
-        if (Command* c = add(kind, to, line)) { c->need = Command::Need::outside; c->decides = c->text; }
+    void path(const std::string& kind, const std::string& to, int line, bool built = true) {
+        // what is written into the build folder may well read something else from there
+        if (startsWith(prefix, "file(") || startsWith(prefix, "write_file")) built = false;
+        if (Command* c = add(kind, to, line)) { c->need = Command::Need::outside; c->decides = c->text; c->built = built; }
     }
 
     // The same for a list of folders where packages are looked up
@@ -584,12 +737,16 @@ private:
         std::string raw;
         for (; e < a.size() && a[e].t != "CACHE" && a[e].t != "PARENT_SCOPE"; ++e) raw += (raw.empty() ? "" : ";") + a[e].t;
         const std::string v = join(a, from, e);
-        if (searchFolder(bare)) search("search folder " + n, bare, v, v, a[from].line);
+        if (searchFolder(bare)) search("search folder " + n, bare, v, v, a[from].line, "", !startsWith(bare, "PKG_"));
         else if ((endsWith(bare, "_DIR") || endsWith(bare, "_ROOT")) && !endsWith(bare, "_SOURCE_DIR") && !endsWith(bare, "_BINARY_DIR") && !startsWith(bare, "CMAKE_"))
             search("search folder " + n, bare, v, v, a[from].line, bare.substr(0, bare.rfind('_')));
         else if (n == "CMAKE_GENERATOR_TOOLSET" && ownToolset(v)) setting(n, a, from);
         else if (n == "CMAKE_VS_GLOBALS") { for (size_t i = from; i < e; ++i) if (toolProperty(lower(a[i].t.substr(0, a[i].t.find('='))))) setting(n, a, i); }
+        else if (n == "CMAKE_REQUIRED_LIBRARIES") shell(n, spaced(raw), v, a[from].line);
         else if (rawFlags(n)) shell(n, raw, v, a[from].line);
+        else if (env && bare == "MAKEFLAGS" && v.find('=') != std::string::npos) setting(n, a, from);
+        // another variable or a target says it somewhere else
+        else if (moduleProgram(n) && !(e == from + 1 && wholeVar(a[from])) && v.find("::") == std::string::npos && !startsWith(v, "$<TARGET_FILE:")) setting(n, a, from);
     }
     void shell(const std::string& name, const std::string& raw, const std::string& text, int line) {
         if (!shellInFlags(raw)) return;
@@ -606,24 +763,36 @@ private:
 
     void options(const Statement& c) {
         static const Words with{"add_compile_options", "target_compile_options", "add_link_options", "target_link_options", "target_link_libraries", "link_libraries",
-            "set", "list", "string", "set_property", "set_target_properties", "set_source_files_properties", "add_definitions", "try_compile"};
-        if (!with.count(c.name)) return;
+            "set", "list", "string", "set_property", "set_target_properties", "set_source_files_properties", "set_directory_properties", "add_definitions", "try_compile"};
+        const bool check = startsWith(c.name, "check_") && (endsWith(c.name, "_compiler_flag") || endsWith(c.name, "_linker_flag"));
+        if (!with.count(c.name) && !check) return;
         bool flags = c.name != "set" && c.name != "list" && c.name != "string" && !startsWith(c.name, "set_");
         for (size_t i = 0; i < (startsWith(c.name, "set_") ? c.a.size() : 2) && i < c.a.size(); ++i) flags = flags || c.a[i].t.find("FLAGS") != std::string::npos || c.a[i].t.find("OPTIONS") != std::string::npos;
         // an option and what belongs to it can be two arguments
-        std::string all;
-        for (auto& x : c.a) all += x.t + " ";
+        std::string all, open;
+        for (auto& x : c.a) {
+            all += x.t + " ";
+            if (x.t.find("${") != std::string::npos && x.t.find("${" + c.a[0].t + "}") == std::string::npos) open += x.t + " ";
+        }
+        const size_t had = out.commands.size();
         for (auto& o : loadingOptions(all, flags)) {
+            // asking whether the compiler knows lld or mold is no choice yet
+            if (check && o.find("-fuse-ld=") != std::string::npos && o.find('/') == std::string::npos) continue;
             const std::string first = o.substr(0, o.find(' '));
             const auto at = std::find_if(c.a.begin(), c.a.end(), [&](const Arg& x) { return x.t.find(first) != std::string::npos; });
             if (Command* k = add("compiler option", o, at == c.a.end() ? c.line : at->line)) k->decides = k->text;
         }
+        // -f${x}=y, known once all values are
+        if (flags && !open.empty() && out.commands.size() == had && c.name.find("libraries") == std::string::npos)
+            if (Command* k = add("compiler option", open, c.line)) { k->need = Command::Need::options; k->decides = k->text; }
     }
 
     void look(const Statement& c) {
         auto& a = c.a;
         const std::string& n = c.name;
         options(c);
+        rawText(c);
+        files(c);
         if (n == "execute_process") commands(c, executeWords, 0);
         else if (n == "add_custom_command") { commands(c, customCommandWords, 0); needs(c, customCommandWords); }
         else if (n == "add_custom_target") {
@@ -639,10 +808,23 @@ private:
             out.links.push_back({a[0].t, c.line, condition(), true});
             path(n, a[0].t, c.line);
         }
+        else if (n == "subdirs") for (auto& x : a) {
+            if (x.t == "EXCLUDE_FROM_ALL" || x.t == "PREORDER") continue;
+            out.links.push_back({x.t, x.line, condition(), true});
+            path(n, x.t, x.line);
+        }
+        else if (n == "site_name") asked(n, "HOSTNAME", c.line);
         else if (n == "externalproject_add_step") commands(c, stepWords, 0);
         else if (n == "exec_program") command(n, a, 0, a.size(), c.line);
         else if (n == "try_run" || n == "check_source_runs" || (startsWith(n, "check_") && endsWith(n, "_source_runs"))) add(n, join(a, 0, a.size()), c.line);
-        else if (n == "try_compile") handed(a, 0, a.size(), n);
+        else if (n == "try_compile") {
+            handed(a, 0, a.size(), n);
+            // the forms that build a whole project
+            size_t at = a.size();
+            if (a.size() > 1 && a[1].t == "PROJECT") { for (size_t i = 2; i + 1 < a.size(); ++i) if (a[i].t == "SOURCE_DIR") at = i + 1; }
+            else if (a.size() > 3 && !tryWord(a[2].t) && !tryWord(a[3].t)) at = 2;
+            if (at < a.size()) path(n, a[at].t, a[at].line, false);
+        }
         else if (n == "find_package" && !a.empty()) {
             out.sought.insert(lower(a[0].t));
             static const Words words{"PATHS", "HINTS", "PATH_SUFFIXES", "REQUIRED", "COMPONENTS", "OPTIONAL_COMPONENTS", "CONFIG", "MODULE", "NO_MODULE", "QUIET", "EXACT", "GLOBAL", "NAMES",
@@ -655,27 +837,11 @@ private:
                 i = e - 1;
             }
         }
-        else if (n == "find_program" && a.size() > 1 && buildSetting(a[0].t)) setting(a[0].t, a, 1);
-        else if (n == "file" && a.size() > 1 && a[0].t == "DOWNLOAD") fileDownload(a);
-        else if (n == "file" && a.size() > 2 && (a[0].t == "WRITE" || a[0].t == "APPEND" || a[0].t == "GENERATE" || a[0].t == "CONFIGURE")) {
-            // a script written here to be run later
-            size_t from = 2;
-            if (a[0].t == "GENERATE" || a[0].t == "CONFIGURE") while (from < a.size() && a[from - 1].t != "CONTENT") ++from;
-            if (from >= a.size()) return;
-            Arg code{"", a[from].line, true, true};
-            for (size_t i = from; i < a.size(); ++i) code.t += unescape(a[i]);
-            if (startsCode(code.t)) { inner("file(" + a[0].t + ")", code); return; }
-            // the rest of it can be in a variable or in the next file(APPEND)
-            size_t to = 1;
-            if (a[0].t == "GENERATE" || a[0].t == "CONFIGURE") while (to < a.size() && a[to - 1].t != "OUTPUT") ++to;
-            if (to >= a.size() || fileType(a[to].t) != FileType::cmake || tidy(code.t).empty()) return;
-            const size_t had = out.commands.size();
-            if (!add("file(" + a[0].t + ")", code.t, a[from].line)) return;
-            Written& w = written[a[to].t];
-            if (w.pieces++) w.code.text += out.commands.back().text;
-            else { w.code = std::move(out.commands.back()); w.code.need = Command::Need::script; }
-            out.commands.resize(had);
+        else if (n == "find_program" && a.size() > 1) {
+            if (buildSetting(a[0].t)) setting(a[0].t, a, 1);
+            for (size_t i = 1; i + 1 < a.size(); ++i) if (a[i].t == "VALIDATOR") use("function " + lower(a[i + 1].t), "find_program", a[i].line);
         }
+        else if (n == "file" && a.size() > 1 && a[0].t == "DOWNLOAD") fileDownload(a);
         else if (n == "fetchcontent_declare" || n == "fetchcontent_populate") project(c, n == "fetchcontent_declare" ? "FetchContent_Declare" : "FetchContent_Populate");
         else if (n == "externalproject_add") project(c, "ExternalProject_Add");
         else if (n == "cpmaddpackage" || n == "cpmfindpackage" || n == "cpmdeclarepackage") project(c, "CPM package");
@@ -684,7 +850,8 @@ private:
                 if (a[i].t == "CODE") inner("install(CODE)", a[i + 1]);
                 else if (a[i].t == "SCRIPT") add("install(SCRIPT)", a[i + 1].t, a[i].line);
             }
-        } else if (n == "cmake_language" && !a.empty()) {
+        } else if (n == "cmake_language" && a.size() > 1 && a[0].t == "SET_DEPENDENCY_PROVIDER") use("function " + lower(a[1].t), "cmake_language", c.line);
+        else if (n == "cmake_language" && !a.empty()) {
             size_t i = 0;
             while (i < a.size() && a[i].t != "CALL" && a[i].t != "EVAL") ++i;
             if (i + 1 >= a.size()) return;
@@ -700,14 +867,12 @@ private:
             }
         } else if (n == "include" && !a.empty()) {
             out.links.push_back({a[0].t, c.line, condition()});
-            const std::string l = lower(a[0].t);
-            const size_t slash = l.find_last_of('/'), dot = l.rfind('.');
-            if (dot != std::string::npos && (slash == std::string::npos || dot > slash) && !endsWith(l, "}") && fileType(l) != FileType::cmake)
+            if (!endsWith(a[0].t, "}") && unreadName(a[0].t))
                 if (Command* f = add("include", a[0].t, c.line)) { f->notes.push_back("included as CMake code, but its name is not one rsBuildRuns reads"); return; }
             path(n, a[0].t, c.line);
         } else if (n == "set" || n == "list" || n == "string") assigned(c);
         else if (n == "variable_watch" && a.size() > 1) add(n, a[1].t, a[1].line);
-        else if (n == "set_property" || n == "set_target_properties") {
+        else if (n == "set_property" || n == "set_target_properties" || n == "set_directory_properties" || n == "set_source_files_properties") {
             size_t i = 0;
             while (i < a.size() && a[i].t != "PROPERTY" && a[i].t != "PROPERTIES") ++i;
             const bool pairs = i < a.size() && a[i].t == "PROPERTIES";
@@ -735,6 +900,66 @@ private:
             for (auto& x : a) call.args.push_back(shown(x));
             out.calls.push_back(std::move(call));
         }
+    }
+
+    // A program that CMake or one of its modules starts when this variable names one
+    void asked(const std::string& by, const std::string& variable, int line) {
+        if (Command* c = add(by, "${" + variable + "}", line)) { c->need = Command::Need::value; c->decides = c->text; }
+    }
+
+    // Is this one of the words of try_compile, or a file to compile?
+    static bool tryWord(const std::string& t) {
+        static const Words words{"CMAKE_FLAGS", "COMPILE_DEFINITIONS", "LINK_OPTIONS", "LINK_LIBRARIES", "OUTPUT_VARIABLE", "COPY_FILE", "COPY_FILE_ERROR", "SOURCES", "LOG_DESCRIPTION", "NO_CACHE", "NO_LOG"};
+        const size_t dot = t.rfind('.');
+        return words.count(t) || startsWith(t, "SOURCE_FROM_") || endsWith(t, "_STANDARD") || endsWith(t, "_STANDARD_REQUIRED") || endsWith(t, "_EXTENSIONS") || (dot != std::string::npos && t.size() - dot < 5 && t.find('/', dot) == std::string::npos);
+    }
+
+    // Texts that CMake puts into a command line as they are, outside of set()
+    void rawText(const Statement& c) {
+        const bool libraries = c.name == "target_link_libraries" || c.name == "link_libraries";
+        if (!libraries && c.name != "add_definitions") return;
+        for (auto& x : c.a) {
+            // a definition with a name and a value is quoted, a library without a - in front as well
+            size_t e = 2;
+            while (e < x.t.size() && (std::isalnum(static_cast<unsigned char>(x.t[e])) || x.t[e] == '_')) ++e;
+            if (libraries ? x.t[0] != '-' : startsWith(x.t, "-D") && (e == x.t.size() || x.t[e] == '=')) continue;
+            shell(c.name, libraries ? spaced(x.t) : x.t, x.t, x.line);
+        }
+    }
+    static std::string spaced(std::string list) {
+        std::replace(list.begin(), list.end(), ';', ' ');
+        return list;
+    }
+
+    // CMake code that is written, copied or unpacked, and files put where something else will run them
+    void files(const Statement& c) {
+        auto& a = c.a;
+        if (c.name == "file" && a.size() > 1 && a[0].t == "ARCHIVE_EXTRACT") { add("file(ARCHIVE_EXTRACT)", join(a, 1, a.size()), c.line, Command::Class::files); return; }
+        const Output o = output(c);
+        if (o.to.empty() || tidy(o.from).empty()) return;
+        const std::string kind = c.name == "file" ? "file(" + a[0].t + ")" : c.name;
+        if (o.to.find(".git/hooks") != std::string::npos || startsWith(o.to, "$ENV{HOME}") || startsWith(o.to, "$ENV{USERPROFILE}") || startsWith(o.to, "$ENV{APPDATA}") || startsWith(o.to, "~")) {
+            if (Command* f = add(kind, o.from + " " + o.to, c.line)) f->notes.push_back("not part of the build, but something else can run it from there");
+            return;
+        }
+        if (!o.text) {
+            if (fileType(o.to) == FileType::cmake && !endsWith(o.from, "}") && unreadName(o.from))
+                if (Command* f = add(kind, o.from + " " + o.to, c.line)) f->notes.push_back("becomes CMake code, but its name is not one rsBuildRuns reads");
+            return;
+        }
+        const bool cmake = fileType(o.to) == FileType::cmake;
+        const Arg code{o.from, o.line, true, true};
+        if (startsCode(o.from)) { inner(kind, code); return; }
+        if (!cmake) return;
+        // all of it here, or the rest of it in a variable or in the next file(APPEND)
+        const size_t had = out.commands.size();
+        if (Lexer whole{o.from}; !o.more && whole.run()) inner(kind, code);
+        if (out.commands.size() > had) return;
+        if (!add(kind, o.from, o.line)) return;
+        Written& w = written[o.to];
+        if (w.pieces++) w.code.text += out.commands.back().text;
+        else { w.code = std::move(out.commands.back()); w.code.need = Command::Need::script; }
+        out.commands.resize(had);
     }
 
     // Somebody names this target or function. Kept as a variable, so that a change is found like any other.
@@ -790,7 +1015,8 @@ private:
         "target_compile_features", "target_sources", "target_link_options", "set_target_properties", "set_property", "get_property",
         "get_target_property", "get_filename_component", "find_package", "find_library", "find_path", "find_file", "find_program", "include_directories",
         "link_directories", "add_definitions", "add_compile_options", "add_compile_definitions", "configure_file", "install", "source_group", "export",
-        "include", "include_guard", "mark_as_advanced", "fetchcontent_makeavailable", "fetchcontent_getproperties"};
+        "include", "include_guard", "subdirs", "write_file", "site_name", "load_cache", "set_source_files_properties", "set_directory_properties", "get_source_file_property",
+        "get_directory_property", "get_cmake_property", "cmake_path", "separate_arguments", "block", "endblock", "mark_as_advanced", "fetchcontent_makeavailable", "fetchcontent_getproperties"};
 
     static bool startsCode(const std::string& code) {
         const std::string l = lower(code);
@@ -870,17 +1096,19 @@ bool toolName(const std::string& n) {
     }
     if (!startsWith(n, "CMAKE_")) return false;
     // the command lines CMake fills in for every source file or library
-    for (auto* e : {"_COMPILE_OBJECT", "_LINK_EXECUTABLE", "_CREATE_SHARED_LIBRARY", "_CREATE_SHARED_MODULE", "_CREATE_STATIC_LIBRARY", "_ARCHIVE_CREATE", "_ARCHIVE_APPEND", "_ARCHIVE_FINISH"})
+    for (auto* e : {"_COMPILE_OBJECT", "_LINK_EXECUTABLE", "_CREATE_SHARED_LIBRARY", "_CREATE_SHARED_MODULE", "_CREATE_STATIC_LIBRARY", "_ARCHIVE_CREATE", "_ARCHIVE_APPEND", "_ARCHIVE_FINISH",
+            "_ARCHIVE_CREATE_IPO", "_ARCHIVE_APPEND_IPO", "_ARCHIVE_FINISH_IPO", "_DEPENDS_EXTRA_COMMANDS", "_SCANDEP_SOURCE", "_COMPILER_AR", "_COMPILER_RANLIB", "_COMPILER_CLANG_SCAN_DEPS"})
         if (endsWith(n, e)) return true;
     return n.size() > 15 && endsWith(n, "_COMPILER");
 }
 
 bool buildSetting(const std::string& n) {
     static const Words ok{"CMAKE_TOOLCHAIN_FILE", "VCPKG_CHAINLOAD_TOOLCHAIN_FILE", "CMAKE_MAKE_PROGRAM", "CMAKE_LINKER", "CMAKE_AR", "CMAKE_RANLIB",
-        "CMAKE_NM", "CMAKE_STRIP", "CMAKE_MT", "CMAKE_DLLTOOL", "CMAKE_OBJCOPY", "CMAKE_OBJDUMP", "CMAKE_INSTALL_NAME_TOOL", "CMAKE_LINK_WHAT_YOU_USE_CHECK",
+        "CMAKE_NM", "CMAKE_READELF", "CMAKE_ADDR2LINE", "CMAKE_TAPI", "CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND", "CMAKE_GENERATOR_INSTANCE", "CMAKE_STRIP", "CMAKE_MT", "CMAKE_DLLTOOL", "CMAKE_OBJCOPY", "CMAKE_OBJDUMP", "CMAKE_INSTALL_NAME_TOOL", "CMAKE_LINK_WHAT_YOU_USE_CHECK",
         "CMAKE_PROGRAM_PATH", "CMAKE_SYSTEM_PROGRAM_PATH", "CMAKE_VS_SDK_EXECUTABLE_DIRECTORIES", "GIT_EXECUTABLE", "CMAKE_PROJECT_TOP_LEVEL_INCLUDES", "CMAKE_PROJECT_INCLUDE", "CMAKE_PROJECT_INCLUDE_BEFORE",
-        "CPACK_PRE_BUILD_SCRIPTS", "CPACK_POST_BUILD_SCRIPTS", "CPACK_INSTALL_SCRIPT", "CPACK_INSTALL_SCRIPTS", "CPACK_PROJECT_CONFIG_FILE"};
-    return ok.count(n) || startsWith(n, "FETCHCONTENT_SOURCE_DIR_") || startsWith(n, "CMAKE_USER_MAKE_RULES_OVERRIDE") || (startsWith(n, "CMAKE_") && toolName(n)) ||
+        "CPACK_PRE_BUILD_SCRIPTS", "CPACK_POST_BUILD_SCRIPTS", "CPACK_INSTALL_SCRIPT", "CPACK_INSTALL_SCRIPTS", "CPACK_PROJECT_CONFIG_FILE",
+        "CPACK_INSTALL_COMMANDS", "CPACK_EXTERNAL_PACKAGE_SCRIPT", "CPACK_PROPERTIES_FILE"};
+    return ok.count(n) || startsWith(n, "ExternalData_CUSTOM_SCRIPT_") || startsWith(n, "FETCHCONTENT_SOURCE_DIR_") || startsWith(n, "CMAKE_USER_MAKE_RULES_OVERRIDE") || (startsWith(n, "CMAKE_") && toolName(n)) ||
         (startsWith(n, "CMAKE_PROJECT_") && (endsWith(n, "_INCLUDE") || endsWith(n, "_INCLUDE_BEFORE")));
 }
 
@@ -889,13 +1117,24 @@ bool environmentSetting(const std::string& n) {
         // what a compiler, a shell, an interpreter or git loads or starts on its own
         "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_LIBRARY_PATH", "GCC_EXEC_PREFIX", "COMPILER_PATH", "CCACHE_COMPILER", "CCACHE_PREFIX", "RUSTC", "RUSTC_WRAPPER",
         "BASH_ENV", "PYTHONPATH", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "RUBYOPT", "RUBYLIB", "NODE_OPTIONS", "NODE_PATH", "JAVA_TOOL_OPTIONS", "DOTNET_STARTUP_HOOKS",
-        "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL"};
-    return ok.count(n) || buildSetting(n);
+        "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR", "GIT_ASKPASS", "SSH_ASKPASS",
+        "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "HOME", "XDG_CONFIG_HOME", "PYTHONUSERBASE", "MAKEFILES", "PKG_CONFIG", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER",
+        "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "NUGET_PLUGIN_PATHS", "NUGET_NETCORE_PLUGIN_PATHS", "DEVELOPER_DIR"};
+    return ok.count(n) || startsWith(n, "BASH_FUNC_") || startsWith(n, "GIT_CONFIG_KEY_") || startsWith(n, "GIT_CONFIG_VALUE_") || buildSetting(n);
+}
+
+// Programs that the find modules of CMake start as soon as they know them
+bool moduleProgram(const std::string& n) {
+    static const Words ok{"PKG_CONFIG_EXECUTABLE", "DOXYGEN_EXECUTABLE", "BISON_EXECUTABLE", "FLEX_EXECUTABLE", "SWIG_EXECUTABLE", "PERL_EXECUTABLE", "PYTHON_EXECUTABLE", "Python_EXECUTABLE",
+        "Python2_EXECUTABLE", "Python3_EXECUTABLE", "Ruby_EXECUTABLE", "RUBY_EXECUTABLE", "HG_EXECUTABLE", "Subversion_SVN_EXECUTABLE", "Java_JAVA_EXECUTABLE", "Java_JAVAC_EXECUTABLE",
+        "Java_JAR_EXECUTABLE", "GETTEXT_MSGFMT_EXECUTABLE", "GETTEXT_MSGMERGE_EXECUTABLE", "Protobuf_PROTOC_EXECUTABLE", "PROTOBUF_PROTOC_EXECUTABLE", "QT_MOC_EXECUTABLE", "QT_UIC_EXECUTABLE",
+        "QT_RCC_EXECUTABLE", "QT_QMAKE_EXECUTABLE", "CUDA_NVCC_EXECUTABLE", "CUDAToolkit_NVCC_EXECUTABLE", "CURL_CONFIG_EXECUTABLE", "GSL_CONFIG_EXECUTABLE", "KDE4_KDECONFIG_EXECUTABLE"};
+    return ok.count(n) > 0;
 }
 
 bool searchFolder(const std::string& n) {
     static const Words ok{"CMAKE_MODULE_PATH", "CMAKE_PREFIX_PATH", "CMAKE_FIND_ROOT_PATH", "CMAKE_FRAMEWORK_PATH", "CMAKE_APPBUNDLE_PATH", "CMAKE_SYSTEM_PREFIX_PATH",
-        "CMAKE_SYSTEM_FRAMEWORK_PATH", "CMAKE_SYSTEM_APPBUNDLE_PATH"};
+        "CMAKE_SYSTEM_FRAMEWORK_PATH", "CMAKE_SYSTEM_APPBUNDLE_PATH", "PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR"};
     return ok.count(n) > 0;
 }
 
@@ -903,7 +1142,7 @@ bool ownToolset(const std::string& toolset) { return lower(toolset).find("vctarg
 
 bool rawFlags(const std::string& n) {
     // the one for Java is a list of its own
-    return (startsWith(n, "CMAKE_") && !startsWith(n, "CMAKE_JAVA_") && n.find("_FLAGS") != std::string::npos) || n == "COMPILE_FLAGS" || startsWith(n, "LINK_FLAGS") || startsWith(n, "STATIC_LIBRARY_FLAGS");
+    return (startsWith(n, "CMAKE_") && !startsWith(n, "CMAKE_JAVA_") && (n.find("_FLAG") != std::string::npos || endsWith(n, "_COMPILER_ARG1") || endsWith(n, "_STANDARD_LIBRARIES"))) || n == "COMPILE_FLAGS" || startsWith(n, "LINK_FLAGS") || startsWith(n, "STATIC_LIBRARY_FLAGS");
 }
 
 bool shellInFlags(const std::string& t) {
@@ -930,6 +1169,7 @@ static bool linkerPlugin(const std::string& w, bool flags) {
         const size_t e = std::min(w.find(',', from), w.size());
         const std::string one = w.substr(from, e - from);
         if (one == "-plugin" || one == "--plugin" || startsWith(one, "-plugin=") || startsWith(one, "--plugin=") || startsWith(one, "--load-pass-plugin=")) return true;
+        if (one[0] == '@' && one.size() > 1 && !startsWith(one, "@rpath") && !startsWith(one, "@loader_path") && !startsWith(one, "@executable_path") && std::count(one.begin(), one.end(), '@') == 1) return true;
         from = e + 1;
     }
     return false;
@@ -941,7 +1181,7 @@ static bool compilerParts(const std::string& w) {
     if (w[0] == '@') return w.size() > 1 && !startsWith(w, "@rpath") && !startsWith(w, "@loader_path") && !startsWith(w, "@executable_path") && std::count(w.begin(), w.end(), '@') == 1;
     if (startsWith(w, "-B")) return !startsWith(w, "-Bstatic") && !startsWith(w, "-Bdynamic") && !startsWith(w, "-Bsymbolic") && !startsWith(w, "-Bgroup");
     for (auto* p : {"-specs=", "--specs="}) if (startsWith(w, p)) return !shipped.count(w.substr(w.find('=') + 1));
-    for (auto* p : {"--prefix=", "--gcc-toolchain=", "--gcc-install-dir=", "--config="}) if (startsWith(w, p)) return true;
+    for (auto* p : {"--prefix=", "--gcc-toolchain=", "--gcc-install-dir=", "--config=", "--config-user-dir=", "--config-system-dir="}) if (startsWith(w, p)) return true;
     return false;
 }
 
@@ -961,15 +1201,17 @@ std::vector<std::string> loadingOptions(const std::string& text, bool flags) {
             break;
         }
         if (w.empty()) continue;
-        if (linkerPlugin(w, flags) || (flags && w == "-B")) { out.push_back(all[i] + ((w.back() == 'n' || w == "-B") && i + 1 < all.size() ? " " + all[i + 1] : "")); continue; }
+        if ((linkerPlugin(w, flags) && !(i && all[i - 1] == "-Xlinker")) || (flags && w == "-B")) { out.push_back(all[i] + ((w.back() == 'n' || w == "-B") && i + 1 < all.size() ? " " + all[i + 1] : "")); continue; }
         if (flags && compilerParts(w)) { out.push_back(all[i]); continue; }
-        if (endsWith(w, "analyze:plugin") || w == "-wrapper" || (w == "-load" && i && all[i - 1] == "-Xclang")) {
+        // "--config Release" belongs to cmake --build
+        if (flags && (w == "--config" || w == "-specs" || w == "--specs") && i + 1 < all.size() && all[i + 1].find_first_of("./") != std::string::npos) { out.push_back(w + " " + all[i + 1]); continue; }
+        if (endsWith(w, "analyze:plugin") || w == "-wrapper" || ((w == "-load" || w == "-plugin") && i && (all[i - 1] == "-Xclang" || all[i - 1] == "-Xlinker"))) {
             std::string o = w;
-            for (size_t k = i + 1; k < all.size() && k < i + 3; ++k) { o += " " + all[k]; if (all[k] != "-Xclang") break; }
+            for (size_t k = i + 1; k < all.size() && k < i + 3; ++k) { o += " " + all[k]; if (all[k] != "-Xclang" && all[k] != "-Xlinker") break; }
             out.push_back(o);
             continue;
         }
-        for (auto* p : {"-fplugin=", "-fpass-plugin=", "-fmodule-mapper=", "-fuse-ld=", "--ld-path=", "analyze:plugin"})
+        for (auto* p : {"-fplugin=", "-iplugindir=", "-fpass-plugin=", "-fmodule-mapper=", "-fuse-ld=", "--ld-path=", "analyze:plugin"})
             if (w.find(p) != std::string::npos) { out.push_back(all[i]); break; }
     }
     return out;

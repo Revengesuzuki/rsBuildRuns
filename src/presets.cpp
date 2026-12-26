@@ -12,7 +12,9 @@ namespace {
 // Options for make, Ninja or MSBuild that name another compiler
 bool nativeSetting(const std::string& option) {
     const std::string l = lower(option);
-    return l.find("toolexe=") != std::string::npos || l.find("toolpath=") != std::string::npos || startsWith(l, "cc=") || startsWith(l, "cxx=");
+    if (l == "-f" || startsWith(l, "--eval") || startsWith(l, "--file=") || startsWith(l, "--makefile=")) return true;
+    for (auto* n : {"cc=", "cxx=", "shell=", "cmake_command=", "makefiles=", "-logger:", "/logger:"}) if (startsWith(l, n)) return true;
+    return l.find("toolexe=") != std::string::npos || l.find("toolpath=") != std::string::npos;
 }
 
 // CMakeSettings.json, which Visual Studio reads when a folder has no presets
@@ -69,19 +71,23 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
         }
     };
     const std::string name = lower(path.substr(path.find_last_of('/') + 1));
-    std::string variable;
+    std::string variable, last;
     Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
         if (name == "cmakesettings.json") { settings(at, v, line, variable, path, out, add); return; }
         if (at.size() == 2 && at[0] == "include") {
             out.links.push_back({v});
-            if (fileType(v) != FileType::presets)
-                if (Command* c = add("include", v, line)) c->notes.push_back("included as CMake presets, but its name is not one rsBuildRuns reads");
+            if (Command* c = add("include", v, line)) {
+                if (fileType(v) != FileType::presets) c->notes.push_back("included as CMake presets, but its name is not one rsBuildRuns reads");
+                else c->need = Command::Need::outside;
+            }
             return;
         }
         // tests are left out here as well
         if (at.size() < 3 || !endsWith(at[0], "Presets") || at[0] == "testPresets") return;
         const std::string& field = at[2];
-        if (at.size() == 3 && (field == "toolchainFile" || field == "cmakeExecutable")) add("preset " + field, v, line);
+        if (field == "targets" && (at.size() == 3 || at.size() == 4)) out.cache.push_back({"a build preset", line, "target " + v, path, Value::Scope::cache});
+        else if (field == "variables" && at.size() == 4) { if (buildSetting(at[3])) add("preset setting " + at[3], v, line); }
+        else if (at.size() == 3 && (field == "toolchainFile" || field == "cmakeExecutable" || field == "configFile")) add("preset " + field, v, line);
         else if (field == "toolset" && (at.size() == 3 || (at.size() == 4 && at[3] == "value"))) { if (ownToolset(v)) add("preset toolset", v, line); }
         else if (field == "cacheVariables" && (at.size() == 4 || (at.size() == 5 && at[4] == "value"))) {
             out.cache.push_back({tidy(v), line, at[3], path, Value::Scope::cache});
@@ -94,7 +100,12 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
             if (environmentSetting(at[3])) add("preset environment " + at[3], v, line);
             else if (searchFolder(at[3])) search("preset environment " + at[3], at[3], v, line);
             else for (auto& o : loadingOptions(v, endsWith(at[3], "FLAGS"))) add("compiler option", o, line);
-        } else if (field == "nativeToolOptions" && at.size() == 4 && nativeSetting(v)) add("preset nativeToolOptions", v, line);
+        } else if (field == "nativeToolOptions" && at.size() == 4) {
+            // the file of make -f is the next one
+            if (last == "-f") add("preset nativeToolOptions", "-f " + v, line);
+            else if (v != "-f" && nativeSetting(v)) add("preset nativeToolOptions", v, line);
+            last = v;
+        }
     }};
     const bool ok = j.file();
     // only these names are fixed, any other .json file has to look like one

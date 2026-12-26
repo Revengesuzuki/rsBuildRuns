@@ -10,7 +10,7 @@
 
 #include "vars.hpp"
 
-enum class FileType { none, msbuild, cmake, presets, globaljson, tools, unreal };
+enum class FileType { none, msbuild, solution, cmake, presets, globaljson, tools, unreal };
 FileType fileType(const std::string& path);
 // The same names as git patterns
 std::vector<std::string> buildFilePatterns();
@@ -25,7 +25,9 @@ struct Command {
     enum class Need {
         nothing, program, address, source,
         list,     // is there a COMMAND in the variable?
-        outside,  // does the path leave the repository?
+        outside,  // does the path leave the repository, or name a file we do not read?
+        options,  // is there an option among them that loads something, once the variables are filled in?
+        value,    // does anything here set the variable?
         script    // does the CMake code written to a file start anything once its variables are filled in?
     };
 
@@ -103,12 +105,16 @@ struct Extracted {
 Extracted extract(const std::string& path, const std::string& raw);
 Extracted extractMsbuild(const std::string& text);
 Extracted extractResponseFile(const std::string& text);
+Extracted extractSolution(const std::string& text);
 Extracted extractCmake(const std::string& path, const std::string& text);
 Extracted extractPresets(const std::string& path, const std::string& text);
 Extracted extractGlobalJson(const std::string& text);
 Extracted extractTools(const std::string& text);
 Extracted extractUnreal(const std::string& text);
 
+// A file name that build code would not be looked for in
+bool unreadName(const std::string& path);
+bool scriptName(const std::string& path);
 // Is this an operation of "cmake -E" that only works on files?
 bool fileOperation(const std::string& word);
 // Could this word start something, or reach outside the project, when a shell sees it?
@@ -120,6 +126,8 @@ bool toolName(const std::string& variable);
 // The same, and what brings in more CMake code or other sources
 bool buildSetting(const std::string& variable);
 bool environmentSetting(const std::string& variable);
+// CMake variables with a program that a find module starts
+bool moduleProgram(const std::string& variable);
 // CMake variables with folders in which packages, modules and what belongs to them are looked up
 bool searchFolder(const std::string& variable);
 // MSBuild properties that swap a tool or bring in more build code, in lower case

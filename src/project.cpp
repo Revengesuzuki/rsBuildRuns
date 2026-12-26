@@ -56,7 +56,7 @@ static std::string programs(const std::string& text) {
     return out;
 }
 
-Project::Project(const Snapshot& s) : files(s.files) {
+Project::Project(const Snapshot& s) : files(s.files), others(s.others) {
     const size_t n = files.size();
     includes.resize(n);
     users.resize(n);
@@ -73,6 +73,7 @@ Project::Project(const Snapshot& s) : files(s.files) {
         for (auto& v : files[i].read->cache) given[v.name].push_back(v);
         sought.insert(files[i].read->sought.begin(), files[i].read->sought.end());
         for (auto& [name, vs] : files[i].read->vars.all()) {
+            if (type == FileType::cmake) for (auto& v : vs) if (startsWith(v.text, "find_program ")) for (auto& w : words(v.text)) asksFor.insert(lower(w));
             sets[type][name].push_back(f);
             if (type == FileType::cmake) for (auto& v : vs) if (v.scope == Value::Scope::cache) {
                 cache[name].push_back(v);
@@ -80,6 +81,7 @@ Project::Project(const Snapshot& s) : files(s.files) {
             }
         }
     }
+    if (others) for (auto& o : *others) if (o.find("bin/") != std::string::npos || endsWith(o, ".pc")) lookedAt.push_back(o);
     connect();
     giveBack();
 }
@@ -269,7 +271,7 @@ std::vector<Value> Project::lookup(int file, const std::string& key) {
         out = *own;
         for (auto& v : out) v.file = path(file);
         // set(FLAGS ${FLAGS} more) still depends on what was there
-        outside = usesItself(e.vars, key, *own);
+        outside = usesItself(e.vars, key, *own) || std::all_of(own->begin(), own->end(), [](const Value& v) { return v.text == "(unset)"; });
     }
     if (auto it = returned[static_cast<size_t>(file)].find(key); it != returned[static_cast<size_t>(file)].end()) {
         outside = outside && !out.empty();
@@ -299,10 +301,26 @@ std::vector<Value> Project::lookup(int file, const std::string& key) {
     return out;
 }
 
+// The variables a text names, and for ${tool_${arch}} the ones it can mean
+std::vector<std::string> Project::namesIn(int file, const std::string& text) {
+    const Vars& v = read(file).vars;
+    std::vector<std::string> out = v.names(text);
+    if (!v.nested(text)) return out;
+    for (size_t p = 0; (p = text.find("${", p)) != std::string::npos; ++p) {
+        size_t e = p + 2;
+        int depth = 1;
+        for (; e < text.size() && depth; ++e) depth += text[e] == '{' ? 1 : text[e] == '}' ? -1 : 0;
+        const std::string name = text.substr(p + 2, e - p - 3);
+        if (depth || name.find("${") == std::string::npos || v.nested(name)) continue;
+        for (auto& t : filled(file, name)) if (t.find_first_of("$ ") == std::string::npos) out.push_back(t);
+    }
+    return out;
+}
+
 Values Project::behind(int file, const std::string& text, bool program) {
     Values out;
     const Vars& v = read(file).vars;
-    std::vector<std::string> todo = v.names(text);
+    std::vector<std::string> todo = namesIn(file, text);
     std::set<std::string> done;
     while (!todo.empty() && done.size() < 400) {
         const std::string k = v.key(todo.back());
@@ -311,10 +329,31 @@ Values Project::behind(int file, const std::string& text, bool program) {
         auto found = lookup(file, k);
         if (found.empty()) continue;
         for (auto& x : found)
-            for (auto& n : v.names(program && !startsWith(x.text, "find_program ") && x.text.find(" -> ") == std::string::npos ? programs(x.text) : x.text)) todo.push_back(n);
+            for (auto& n : namesIn(file, program && !startsWith(x.text, "find_") && x.text.find(" with ") == std::string::npos ? programs(x.text) : x.text)) todo.push_back(n);
         out[k] = std::move(found);
     }
     return out;
+}
+
+// What is behind a command without a variable: the file of an imported program, the sources of one the build makes,
+// and the text of a script that the build writes
+void Project::behindNames(int file, Command& c) {
+    if (fileType(path(file)) != FileType::cmake || c.need == Command::Need::outside || c.cls == Command::Class::download) return;
+    std::vector<std::string> names;
+    for (std::string w : words(c.decides)) {
+        if (startsWith(w, "$<TARGET_FILE:") && endsWith(w, ">")) w = w.substr(14, w.size() - 15);
+        std::replace(w.begin(), w.end(), ':', '.');
+        if (w.find_first_of("$ ") == std::string::npos) for (auto& n : {"PROPERTY/" + w + "/IMPORTED_LOCATION", "SOURCES/" + w}) names.push_back(n);
+    }
+    std::vector<std::string> all = words(c.text);
+    for (auto& [n, vs] : c.values) for (auto& v : vs) if (v.text.size() < 2000) for (auto& w : words(v.text)) all.push_back(w);
+    for (auto& w : all) if (const std::string l = lower(w.substr(w.find_last_of("/}") + 1)); scriptName(l)) names.push_back("WRITTEN/" + l);
+    for (auto& n : names) {
+        const auto found = lookup(file, n);
+        if (found.empty()) continue;
+        if (!startsWith(n, "SOURCES/")) for (auto& [m, vs] : behind(file, "${" + n + "}")) c.values.emplace(m, vs);
+        c.values.emplace(n, found);
+    }
 }
 
 // The variables of a condition the way behind() reads them. if(A AND B) writes them without ${}.
@@ -372,8 +411,9 @@ Values Project::callers(int file, const Command& c) {
 std::string Project::unresolved(int file, const std::string& text, std::set<std::string>& done, const Function* fn) {
     const Vars& v = read(file).vars;
     const bool cm = fileType(path(file)) == FileType::cmake;
-    if (v.nested(text)) return text;
-    for (auto& n : v.names(text)) {
+    const auto names = namesIn(file, text);
+    if (v.nested(text) && names.size() == v.names(text).size()) return text;
+    for (auto& n : names) {
         const std::string k = v.key(n);
         if (!done.insert(k).second) continue;
         const auto vs = lookup(file, k);
@@ -387,7 +427,7 @@ std::string Project::unresolved(int file, const std::string& text, std::set<std:
             return cm ? "${" + n + "}" : "$(" + n + ")";
         }
         for (auto& x : vs)
-            if (auto w = unresolved(file, x.text, done, fn); !w.empty()) return w;
+            if (auto w = unresolved(file, x.text, done, fn); !w.empty()) return startsWith(w, "${PROPERTY/") ? "${" + n + "}" : w;
     }
     return "";
 }
@@ -539,7 +579,7 @@ Wrappers Project::wrappers() {
         if (e.functions.empty()) continue;
         withFunctions.push_back(f);
         for (auto& c : e.commands) {
-            if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list || c.need == Command::Need::outside || c.need == Command::Need::script) continue;
+            if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list || c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options || c.need == Command::Need::value) continue;
             Wrapper w{path(f) + ":" + std::to_string(c.line), c.kind, c.cls, {}, {}, {}, {}};
             const Function& fn = e.functions[static_cast<size_t>(c.function)];
             // for a download the whole address counts, github.com/${who} is anybody
@@ -596,7 +636,7 @@ std::set<std::string> Project::filled(int file, const std::string& text) {
             if (at == std::string::npos) continue;
             for (auto& x : lookup(file, v.key(n))) {
                 // one that only repeats itself says nothing
-                if (x.text.empty() || x.text == "\"\"" || x.text.find(how) != std::string::npos) continue;
+                if (x.text.empty() || x.text == "\"\"" || x.text == "(unset)" || x.text.find(how) != std::string::npos) continue;
                 todo.push_back(t.substr(0, at) + (x.file.empty() || x.file == path(file) ? x.text : fromThere(x)) + t.substr(at + how.size()));
                 any = true;
             }
@@ -624,6 +664,54 @@ static std::vector<std::string> folders(const std::string& text, bool environmen
         if (!one.empty()) out.push_back(one);
     }
     return out;
+}
+
+// Is this build code in a file that is not read? The name was put together from variables, or has no ending.
+bool Project::unread(int file, const std::string& kind, const std::string& where) const {
+    std::string t = where;
+    std::replace(t.begin(), t.end(), '\\', '/');
+    const std::string last = lastPart(t);
+    if (last.empty() || last.find_first_of("$<>*;@ ") != std::string::npos || endsWith(last, ")")) return false;
+    if (last.find('.') != std::string::npos) {
+        // a .sln can be built, and a .user file is read with its project
+        const std::string l = lower(last);
+        return (endsWith(kind, "include") || kind == "Import" || kind == "ProjectReference" || kind == "MSBuild" || kind == "project in a solution") && !endsWith(l, ".user") && unreadName(l) && !endsWith(l, "notfound");
+    }
+    if (!endsWith(kind, "include") || !others || !target(file, t).empty()) return false;
+    // include(notes) takes a file of that name when there is no module
+    const size_t v = t.rfind('}');
+    if (v != std::string::npos) t = t.substr(v + 1);
+    while (startsWith(t, "/") || startsWith(t, "./")) t = t.substr(t.find('/') + 1);
+    const std::string dir = folder(path(file));
+    if (std::binary_search(others->begin(), others->end(), (dir.empty() ? "" : dir + "/") + t)) return true;
+    return v != std::string::npos && t.find('/') != std::string::npos && std::any_of(others->begin(), others->end(), [&](const std::string& o) { return o == t || endsWith(o, "/" + t); });
+}
+
+// A program in the bin folder below this one that find_program asks for, or nothing
+std::string Project::programIn(const std::string& where) const {
+    if (lookedAt.empty()) return "";
+    std::string t = where;
+    if (const size_t v = t.rfind('}'); v != std::string::npos) {
+        // a variable from somewhere else is no folder of the repository
+        const std::string from = t.substr(0, v + 1);
+        if (!startsWith(from, "${//") && !endsWith(from, "_SOURCE_DIR}") && from != "${CMAKE_CURRENT_LIST_DIR}") return "";
+        t = t.substr(v + 1);
+    }
+    while (startsWith(t, "/") || startsWith(t, "./")) t = t.substr(t.find('/') + 1);
+    while (endsWith(t, "/")) t.pop_back();
+    if (startsWith(where, "/") || startsWith(where, "$ENV") || t.find_first_of("$<") != std::string::npos) return "";
+    for (auto& o : lookedAt) {
+        if (t.empty() ? o.find('/') == std::string::npos && endsWith(o, ".pc") : endsWith(o, ".pc") && endsWith("/" + folder(o), "/" + t)) return o;
+        for (auto* bin : {"bin/", "sbin/"}) {
+            const std::string in = (t.empty() ? "" : t + "/") + bin;
+            const size_t at = ("/" + o).find("/" + in);
+            if (at == std::string::npos || (t.empty() && at)) continue;
+            std::string name = lower(o.substr(at + in.size()));
+            for (auto* e : {".exe", ".bat", ".cmd", ".com"}) if (endsWith(name, e)) name.resize(name.size() - 4);
+            if (asksFor.count(name)) return o;
+        }
+    }
+    return "";
 }
 
 // Does this path lead to a place that is not in the repository? here: it starts in the folder of the file for sure
@@ -686,12 +774,27 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         for (auto& [n, vs] : c.values)
             for (auto& v : vs) plain = plain && !shellWord(v.text) && v.text.find("$ENV{") == std::string::npos;
         // the operation itself can be in a variable
-        if (const auto w = words(c.text); w.size() > 2 && !fileOperation(w[2]))
+        if (const auto w = words(c.text); w.size() > 2 && w[1] == "-E" && !fileOperation(w[2]))
             for (auto& one : filled(file, w[2])) plain = plain && fileOperation(one);
         if (!plain) c.cls = Command::Class::run;
     }
     if (!c.folder.empty())
         for (auto& [n, vs] : behind(file, c.folder)) c.values.emplace(n, vs);
+    behindNames(file, c);
+    if (c.need == Command::Need::value) return;
+    if (c.need == Command::Need::options) {
+        // those that can be read in one piece are found where they are written
+        std::set<std::string> known;
+        for (auto& [n, vs] : c.values) for (auto& v : vs) if (const int f = find(v.file); f >= 0)
+            for (auto& k : read(f).commands) if (k.need == Command::Need::nothing && endsWith(k.kind, "compiler option")) known.insert(k.text);
+        for (auto& t : filled(file, c.decides)) for (auto& o : loadingOptions(t, true)) {
+            if (known.count(o) || o.find("${") != std::string::npos) continue;
+            c.need = Command::Need::nothing;
+            c.notes.push_back("with its variables filled in there is " + o);
+            return;
+        }
+        return;
+    }
     auto open = [&](const std::string& why) {
         c.unknown = true;
         c.notes.insert(c.notes.begin(), why);
@@ -714,14 +817,28 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         const bool cm = type == FileType::cmake, lookedUp = !c.matters.empty();
         // what a .props file says about a project starts in the folder of that project
         const bool here = cm ? lower(lastPart(c.file)) == "cmakelists.txt" : c.kind != "ProjectReference" || endsWith(lower(c.file), "proj");
-        for (auto& t : filled(file, c.decides)) {
+        for (auto t : filled(file, c.decides)) {
+            // "x with a -> b" is x and b, what was replaced is gone
+            for (size_t at, to; (at = t.find(" with ")) != std::string::npos && (to = t.find(" -> ", at)) != std::string::npos;) t.replace(at, to + 4 - at, " ");
             // a list can hold several
             for (auto& one : lookedUp ? folders(t, c.kind.find("ENV{") != std::string::npos || c.kind.find("environment") != std::string::npos) : t == c.text ? std::vector<std::string>{t} : words(t)) {
+                // from string(REPLACE "\\" "/")
+                if (one == "/" && t != one) continue;
                 // find_package looks there on its own
                 if (lookedUp && one.find("..") == std::string::npos && std::any_of(std::begin(searched), std::end(searched), [&](const char* s) { return startsWith(one + "/", s); })) continue;
+                if (!lookedUp && type != FileType::presets && unread(file, c.kind, one)) {
+                    c.need = Command::Need::nothing;
+                    c.notes.push_back(std::string("run as ") + (cm ? "CMake" : "build") + " code, but its name is not one rsBuildRuns reads");
+                    return;
+                }
+                if (const std::string p = lookedUp && cm ? programIn(one) : ""; !p.empty()) {
+                    c.need = Command::Need::nothing;
+                    c.notes.push_back("programs or .pc files are looked up there, and it has " + p);
+                    return;
+                }
                 if (!outside(file, one, here, c.built)) continue;
                 c.need = Command::Need::nothing;
-                c.notes.push_back(lookedUp ? "packages are looked up there, and their CMake code is run. It is not in this repository"
+                c.notes.push_back(c.kind.find("PKG_CONFIG") != std::string::npos ? "pkg-config takes options for the compiler from there. It is not in this repository" : lookedUp ? "packages are looked up there, and their CMake code is run. It is not in this repository"
                     : std::string("the ") + (cm ? "CMake" : "build") + " code there is run, and it is not in this repository");
                 return;
             }
@@ -778,7 +895,8 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
     }
     for (auto& c : out) judge(file, c, w);
     out.erase(std::remove_if(out.begin(), out.end(), [](const Command& c) {
-        if (c.need == Command::Need::outside || c.need == Command::Need::script) return true;
+        if (c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options) return true;
+        if (c.need == Command::Need::value) return c.values.empty();
         if (c.need != Command::Need::list) return false;
         for (auto& [n, vs] : c.values)
             for (auto& v : vs) for (auto& x : words(v.text)) if (x == "COMMAND") return false;

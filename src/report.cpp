@@ -10,6 +10,15 @@
 
 #include "text.hpp"
 
+// Properties and the like are kept as variables with a name of their own
+static std::string called(const std::string& name) {
+    const size_t s = name.find('/'), e = name.rfind('/');
+    if (startsWith(name, "PROPERTY/")) return printable(e == s ? "property " + name.substr(s + 1) : name.substr(e + 1) + " of " + name.substr(s + 1, e - s - 1));
+    if (startsWith(name, "GLOBAL/")) return printable("global property " + name.substr(s + 1));
+    if (startsWith(name, "SOURCES/")) return printable("sources of " + name.substr(s + 1));
+    if (startsWith(name, "WRITTEN/")) return printable("what is written to " + name.substr(s + 1));
+    return printable(name);
+}
 namespace {
 std::string clip(const std::string& s, size_t max) {
     if (s.size() <= max) return s;
@@ -43,7 +52,7 @@ void one(std::string& o, const Finding& f) {
     if (!f.sameText && !c.folder.empty()) o += "  runs in " + oneLine(c.folder, 300) + "\n";
     if (!f.was.empty()) o += "  before: " + oneLine(f.was, 500) + "\n";
     for (auto& v : f.changes) {
-        o += "  " + printable(v.name);
+        o += "  " + called(v.name);
         if (v.line) o += ", " + at(v.file, v.line, c.file);
         if (v.before.empty()) o += ", is now " + oneLine(v.after, 300);
         else if (v.after.empty()) o += ", was " + oneLine(v.before, 300) + ", now nothing here sets it";
@@ -54,7 +63,7 @@ void one(std::string& o, const Finding& f) {
         int shown = 0;
         for (auto& [n, vs] : c.values) for (auto& v : vs) {
             if (v.text.empty() || ++shown > 6) continue;
-            o += "  with " + printable(v.name) + ", " + at(v.file, v.line, c.file) + ": " + oneLine(v.text, 200) + "\n";
+            o += "  with " + called(v.name) + ", " + at(v.file, v.line, c.file) + ": " + oneLine(v.text, 200) + "\n";
         }
         if (shown > 6) o += "  and " + std::to_string(shown - 6) + " more values\n";
     }
@@ -150,7 +159,7 @@ size_t sameStart(const std::string& a, const std::string& b) {
 }
 std::string what(const Switched& s) {
     const ValueChange& v = s.change;
-    const std::string name = printable(v.name), was = oneLine(v.before, 200), now = oneLine(v.after, 200);
+    const std::string name = called(v.name), was = oneLine(v.before, 200), now = oneLine(v.after, 200);
     if (v.name == "file") return "brings in " + printable(s.command.file) + ", when: " + now + (was.empty() ? ". Nothing did before" : "\n    before when: " + was);
     if (v.name.find(' ') != std::string::npos) return name + " was not used before, now by " + now;
     return name + (!v.line ? " was " + was + ", now nothing here sets it" : was.empty() ? " is now " + now : ": " + was + "  ->  " + now);
@@ -192,18 +201,20 @@ std::string asText(const Report& r) {
         }
         o += "\n";
     }
-    if (!r.settings.empty()) {
-        o += "Only a number, an on/off value or names of source files in the arguments changed, not counted:\n";
+    for (const bool fewer : {false, true}) {
+        if (std::none_of(r.settings.begin(), r.settings.end(), [&](const Finding& f) { return f.fewer == fewer; })) continue;
+        o += fewer ? "A variable has fewer values or the same in another order, so that another one can decide, not counted:\n" : "Only a number, an on/off value or names of source files in the arguments changed, not counted:\n";
         for (auto& f : r.settings) {
+            if (f.fewer != fewer) continue;
             o += "  " + place(f.command.file, f.command.line) + "  " + oneLine(f.command.text, 120) + "\n";
             if (!f.was.empty()) o += "    before: " + oneLine(f.was, 120) + "\n";
-            for (auto& v : f.changes) o += "    " + printable(v.name) + ": " + oneLine(v.before, 80) + "  ->  " + oneLine(v.after, 80) + "\n";
+            for (auto& v : f.changes) o += "    " + called(v.name) + ": " + oneLine(v.before, 80) + "  ->  " + oneLine(v.after, 80) + "\n";
             if (!f.same.empty()) o += "    " + moreFiles(f.same) + "\n";
         }
         o += "\n";
     }
     if (!r.fileWork.empty()) {
-        o += "Plain file work by cmake -E, not counted:\n";
+        o += "Plain file work, not counted:\n";
         for (auto& f : r.fileWork) o += "  " + place(f.command.file, f.command.line) + "  " + oneLine(f.command.text, 160) + (f.same.empty() ? "" : ", " + moreFiles(f.same)) + "\n";
         o += "\n";
     }
