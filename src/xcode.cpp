@@ -239,6 +239,11 @@ void setting(Extracted& out, const std::string& written, const std::string& valu
         else place(out, "folder for the product " + name, text, line);
         return;
     }
+    if (name == "PRODUCT_NAME" || name == "WRAPPER_NAME" || name == "EXECUTABLE_NAME" || name == "FULL_PRODUCT_NAME" || name == "EXECUTABLE_PREFIX") {
+        if (text.find("../") != std::string::npos) push(out, "name of the product " + name, text, line).notes.push_back("it leaves the folder for the product");
+        else if (text != "$(TARGET_NAME)" && text != "$(PRODUCT_NAME)") place(out, "name of the product " + name, text, line);
+        return;
+    }
     if (name == "DEPLOYMENT_LOCATION" && text == "YES") {
         push(out, name, "$(DSTROOT)$(INSTALL_PATH)", line).notes.push_back("it is set to YES, so every build puts the product there");
         return;

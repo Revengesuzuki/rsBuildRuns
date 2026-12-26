@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <string_view>
 
 #include "text.hpp"
 
@@ -44,7 +45,9 @@ bool usesItself(const Vars& v, const std::string& key, const std::vector<Value>&
 }  // namespace
 
 bool shellWord(const std::string& t) {
-    return t.find_first_of("&|`;\n~") != std::string::npos || t.find("$ENV{") != std::string::npos || t.find("$(") != std::string::npos ||
+    // a shell only looks at a ~ in front of a word
+    for (size_t p = 0; (p = t.find('~', p)) != std::string::npos; ++p) if (!p || std::string_view(" \t\"'=:").find(t[p - 1]) != std::string_view::npos) return true;
+    return t.find_first_of("&|`;\n") != std::string::npos || t.find("$ENV{") != std::string::npos || t.find("$(") != std::string::npos ||
         startsWith(t, "/") || (t.size() > 2 && t[1] == ':' && (t[2] == '/' || t[2] == '\\'));
 }
 
@@ -248,7 +251,7 @@ void Project::connect() {
         if (type == FileType::cmake && name == "cmakelists.txt") {
             if (const int up = nearest("cmakelists.txt", false); up >= 0) users[i].push_back(up);
         } else if (type == FileType::msbuild && !endsWith(name, ".props") && !endsWith(name, ".targets") && !endsWith(name, ".user")) {
-            for (auto* auto_ : {"directory.build.props", "directory.build.targets", "directory.packages.props", "directory.build.rsp"})
+            for (auto* auto_ : {"directory.build.props", "directory.build.targets", "directory.packages.props", "directory.build.rsp", "msbuild.rsp"})
                 if (const int up = nearest(auto_, true); up >= 0) link(f, up);
         }
     }
@@ -889,14 +892,24 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
     c.values = behind(file, c.matters.empty() ? c.text : c.matters);
     if (c.cls == Command::Class::files) {
         bool plain = !e.vars.find("CMAKE_COMMAND");
+        // the pattern of string(REGEX REPLACE) is no part of the value, what it puts in is
+        auto written = [](const std::string& t) {
+            const size_t with = t.find(" with "), to = t.rfind(" -> ");
+            return with == std::string::npos || to == std::string::npos || to < with ? t : t.substr(0, with) + " " + t.substr(to + 4);
+        };
         for (auto& [n, vs] : c.values)
-            for (auto& v : vs) plain = plain && (startsWith(v.text, "find_") || (!shellWord(v.text) && v.text.find("$ENV{") == std::string::npos));  // what find_file gives back is a path
+            for (auto& v : vs) plain = plain && (startsWith(v.text, "find_") || !shellWord(written(v.text)));  // what find_file gives back is a path
         // the operation itself can be in a variable
         if (const auto w = words(c.text); w.size() > 2 && w[1] == "-E" && !fileOperation(w[2]))
             for (auto& one : filled(file, w[2])) plain = plain && fileOperation(one);
         if (plain && c.text.find('$') != std::string::npos) for (auto& t : filled(file, c.text)) for (auto& one : words(t)) if (plain && runsThere(one)) {
             plain = false;
             c.notes.push_back("not part of the build, but something else can run it from there");
+        }
+        // cmake -E tar and the like put their files into the folder they run in
+        if (plain && !c.folder.empty()) for (auto& t : filled(file, c.folder)) if (plain && (runsThere(t) || gitFolder(t))) {
+            plain = false;
+            c.notes.push_back("its folder is not part of the build, but something else can run what lies there");
         }
         if (!plain) c.cls = Command::Class::run;
     }
@@ -926,7 +939,12 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
     if (c.need == Command::Need::place) {
         const FileType type = fileType(c.file);
         auto counts = [&](const std::string& t) {
-            if (type == FileType::msbuild || type == FileType::cmake) return runsThere(t) || (type == FileType::msbuild && !endsWith(c.kind, " into a folder") && fileType(t) == FileType::msbuild);
+            // nothing but the name, for Xcode and for a file that is copied beside the product
+            std::string way = t;
+            std::replace(way.begin(), way.end(), '\\', '/');
+            if ((type == FileType::xcode && startsWith(c.kind, "name of the product")) || c.kind == "copy of a file") return way.find("../") != std::string::npos || runsThere(t);
+            if (type == FileType::cmake && startsWith(c.kind, "tool setting CPACK_")) return packageCommand(c.kind.substr(13), t);
+            if (type == FileType::msbuild || type == FileType::cmake) return runsThere(t) || (endsWith(t, "/") && gitFolder(t)) || (type == FileType::msbuild && !endsWith(c.kind, " into a folder") && !startsWith(c.kind, "folder for") && !startsWith(c.kind, "name of") && fileType(t) == FileType::msbuild);
             return c.kind == "DEPLOYMENT_LOCATION" ? t == "YES" : c.kind.find("SDK") != std::string::npos ? sdkFolder(t) : startedFolder(t);
         };
         for (auto& t : filled(file, c.decides)) if (counts(t)) {

@@ -161,6 +161,7 @@ bool shellWord(const std::string& t);
 std::vector<std::string> deciding(const std::vector<std::string>& line);
 // CMake variables and properties that name a compiler, a launcher or a checker run next to it
 bool toolName(const std::string& variable);
+bool packageCommand(const std::string& variable, const std::string& value);
 // The same, and what brings in more CMake code or other sources
 bool buildSetting(const std::string& variable);
 // The same for environment variables. Some only count with certain values, RUSTFLAGS when it names a linker.
@@ -169,6 +170,10 @@ bool environmentSetting(const std::string& variable, const std::string& value);
 bool startedFolder(const std::string& folder);
 // The home folder and the hooks of git, as CMake and MSBuild write them
 bool runsThere(const std::string& path);
+// The folder .git itself, which counts when something is put into it
+bool gitFolder(const std::string& path);
+// python, bash and the like, by the last part of its path in lower case
+bool interpreter(const std::string& name);
 // Is this value of SDKROOT a folder that did not come with Xcode?
 bool sdkFolder(const std::string& text);
 // Build settings of Xcode that name a compiler or another tool
