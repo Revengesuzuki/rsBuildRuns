@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -18,10 +19,11 @@ static const struct {
     FileType type;
 } known[] = {{".vcxproj", FileType::msbuild}, {".csproj", FileType::msbuild}, {".vbproj", FileType::msbuild}, {".fsproj", FileType::msbuild}, {".proj", FileType::msbuild},
     {".props", FileType::msbuild}, {".targets", FileType::msbuild}, {".vcxitems", FileType::msbuild},
-    {".projitems", FileType::msbuild}, {"proj.user", FileType::msbuild}, {".pubxml", FileType::msbuild}, {".sln", FileType::solution}, {".slnx", FileType::solution}, {".slnf", FileType::solution}, {"cmakesettings.json", FileType::presets}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
+    {".projitems", FileType::msbuild}, {"proj.user", FileType::msbuild}, {".vsprops", FileType::msbuild}, {".cproject", FileType::msbuild}, {".uvprojx", FileType::msbuild}, {".ewp", FileType::msbuild}, {".pubxml", FileType::msbuild}, {".sln", FileType::solution}, {".slnx", FileType::solution}, {".slnf", FileType::solution}, {"cmakesettings.json", FileType::presets}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
     {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {"msbuild.rsp", FileType::msbuild}, {"dotnet-tools.json", FileType::tools}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal},
-    {".pbxproj", FileType::xcode}, {".xcconfig", FileType::xcode}, {".xcscheme", FileType::scheme}, {".xcworkspacedata", FileType::scheme}, {"package.resolved", FileType::swiftpins}, {"configuration/mirrors.json", FileType::swiftsources}, {"configuration/registries.json", FileType::swiftsources},
-    {"vcpkg.json", FileType::vcpkg}, {"vcpkg-configuration.json", FileType::vcpkg}, {"buildconfiguration.xml", FileType::unreal}, {"upl.xml", FileType::unreal}, {"apl.xml", FileType::unreal}};
+    {".pbxproj", FileType::xcode}, {".xcconfig", FileType::xcode}, {".xcscheme", FileType::scheme}, {".xcbkptlist", FileType::scheme}, {".xcworkspacedata", FileType::scheme}, {"package.resolved", FileType::swiftpins}, {"configuration/mirrors.json", FileType::swiftsources}, {"configuration/registries.json", FileType::swiftsources},
+    {"vcpkg.json", FileType::vcpkg}, {"vcpkg-configuration.json", FileType::vcpkg}, {"buildconfiguration.xml", FileType::unreal}, {"upl.xml", FileType::unreal}, {"apl.xml", FileType::unreal},
+    {".vscode/tasks.json", FileType::tasks}, {".code-workspace", FileType::tasks}, {"tasks.vs.json", FileType::tasks}, {".vscode/settings.json", FileType::presets}, {".vscode/cmake-kits.json", FileType::presets}};
 
 FileType fileType(const std::string& path) {
     const std::string p = lower(path);
@@ -34,6 +36,8 @@ FileType fileType(const std::string& path) {
     const std::string name = p.substr(p.find_last_of('/') + 1);
     // packages.lock.json, or one for each project
     if (startsWith(name, "packages.") && endsWith(name, ".lock.json")) return FileType::lock;
+    // A_UPL_Android.xml, and the scripts of BuildGraph, which lie in a folder Build in most cases
+    if (endsWith(name, ".xml") && (name.find("_upl_") != std::string::npos || name.find("graph") != std::string::npos || ("/" + p).find("/build/") != std::string::npos)) return FileType::unreal;
     if (name == "global.json") return FileType::globaljson;
     // one for a certain version of Swift wins over the plain one
     if (name == "package.swift" || (startsWith(name, "package@swift-") && endsWith(name, ".swift"))) return FileType::swiftpackage;
@@ -45,6 +49,9 @@ std::vector<std::string> buildFilePatterns() {
     for (auto& k : known) out.push_back(std::string("*") + k.tail);
     out.push_back("*proj");
     out.push_back("*preset*.json");
+    out.push_back("*_upl_*.xml");
+    out.push_back("*graph*.xml");
+    out.push_back("*build/*.xml");
     out.push_back("*global.json");
     out.push_back("*packages.*lock.json");
     out.push_back("*package.swift");
@@ -84,6 +91,7 @@ Extracted extract(const std::string& path, const std::string& raw) {
     if (tidy(*text).empty()) return out;
     switch (fileType(path)) {
         case FileType::msbuild:
+            for (auto* tail : {".vcproj", ".vsprops", ".vdproj", ".cproject", ".uvproj", ".uvprojx", ".ewp"}) if (endsWith(lower(path), tail)) return extractOlder(path, *text);
             // Delphi, Keil and others use such endings as well, and not all of them are XML
             if (endsWith(lower(path), "proj") && std::none_of(std::begin(known), std::end(known), [&](auto& k) { return endsWith(lower(path), k.tail); }) && !isProject(*text)) { out.other = true; return out; }
             if (endsWith(lower(path), ".rsp")) return extractResponseFile(*text);
@@ -111,6 +119,14 @@ Extracted extract(const std::string& path, const std::string& raw) {
         case FileType::swiftpackage: return extractSwiftPackage(*text);
         case FileType::swiftsources: return extractSwiftSources(*text);
         case FileType::vcpkg: return extractVcpkg(path, *text);
+        case FileType::tasks: {
+            out = extractTasks(*text);
+            if (!endsWith(lower(path), ".code-workspace") || !out.error.empty()) return out;
+            Extracted more = extractPresets(path, *text);
+            std::move(more.commands.begin(), more.commands.end(), std::back_inserter(out.commands));
+            out.cache = std::move(more.cache);
+            return out;
+        }
         case FileType::none: break;
     }
     return out;

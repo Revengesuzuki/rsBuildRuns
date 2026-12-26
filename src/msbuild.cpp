@@ -105,8 +105,13 @@ private:
     }
     // <author> and <repository> of trustedSigners
     void signers(const XmlNode& n) {
-        for (auto& k : n.kids) for (auto& c : k.kids) if (auto* a = c.is("certificate") ? c.attr("fingerprint") : nullptr)
-            if (Command* s = add("signature that is trusted", a->value + (k.attr("name") ? " of " + k.attr("name")->value : ""), a->line)) s->notes.push_back("packages that are signed with it are taken");
+        for (auto& k : n.kids) {
+            // without <owners> it is everybody who has a package there
+            std::string owners;
+            for (auto& c : k.kids) if (c.is("owners")) owners += ", for packages of " + tidy(c.text);
+            for (auto& c : k.kids) if (auto* a = c.is("certificate") ? c.attr("fingerprint") : nullptr)
+                if (Command* s = add("signature that is trusted", a->value + (k.attr("name") ? " of " + k.attr("name")->value : "") + owners, a->line)) s->notes.push_back("packages that are signed with it are taken");
+        }
     }
     void properties(const XmlNode& n) {
         if (n.is("PropertyGroup"))
@@ -715,6 +720,10 @@ bool propertyFunctions(std::string& value, const std::string& calls) {
         else if (name == "substring" && number(0) <= value.size()) value = value.substr(number(0), number(1));
         else if (name == "remove" && number(0) <= value.size()) value.erase(number(0), number(1));
         else if (name == "insert" && number(0) <= value.size() && a.size() > 1) value.insert(number(0), a[1]);
+        else if ((name == "padright" || name == "padleft") && number(0) < 1000) {
+            const std::string fill(number(0) > value.size() ? number(0) - value.size() : 0, a.size() > 1 && !a[1].empty() ? a[1][0] : ' ');
+            value = name == "padright" ? value + fill : fill + value;
+        }
         else if (name == "split" && !a[0].empty() && at < calls.size() && calls[at] == '[') {
             const size_t e = calls.find(']', at);
             if (e == std::string::npos || e < at + 2 || e > at + 4 || calls.find_first_not_of("0123456789", at + 1) != e) return false;
@@ -829,7 +838,7 @@ bool logsThere(const std::string& option) {
         const size_t file = lower(to).find("logfile=");
         if (file == std::string::npos) return false;
         to = to.substr(file + 8, to.find(';', file) == std::string::npos ? std::string::npos : to.find(';', file) - file - 8);
-    } else if (what != "pp" && what != "preprocess" && what != "getresultoutputfile" && what != "orc" && what != "outputresultscache" && what != "ts") return false;
+    } else if (what != "profileevaluation" && what != "prof" && what != "pp" && what != "preprocess" && what != "getresultoutputfile" && what != "orc" && what != "outputresultscache" && what != "ts") return false;
     return runsThere(to);
 }
 
@@ -925,14 +934,22 @@ Extracted extractResponseFile(const std::string& text) {
         if (!c.text.empty()) out.commands.push_back(std::move(c));
     };
     for (size_t from = 0; from < text.size();) {
-        const size_t end = std::min(text.find('\n', from), text.size());
+        // .NET takes a carriage return for the end of a line
+        const size_t end = std::min(text.find_first_of("\r\n", from), text.size());
         const std::string l = tidy(text.substr(from, end - from));
-        from = end + 1;
+        from = end + (text.compare(end, 2, "\r\n") == 0 ? 2 : 1);
         ++line;
         if (startsWith(l, "#")) continue;
         for (auto& w : words(l)) {
             if (startsWith(w, "@")) { add("response file", w, "that file was not read"); continue; }
-            if (!startsWith(w, "-") && !startsWith(w, "/")) continue;
+            if (!startsWith(w, "-") && !startsWith(w, "/")) {
+                // without a project on the command line this one is built
+                add("project that MSBuild builds", w, nullptr);
+                std::string to = w;
+                std::replace(to.begin(), to.end(), '\\', '/');
+                out.links.push_back({to, line, "", false, false, "", true});
+                continue;
+            }
             const size_t name = w.find_first_not_of("-/"), colon = std::min(w.find(':'), w.size());
             if (name == std::string::npos || colon <= name) continue;
             const std::string option = lower(w.substr(name, colon - name)), value = colon < w.size() ? w.substr(colon + 1) : "";
@@ -984,16 +1001,27 @@ Extracted extractSolution(const std::string& text) {
     };
     const size_t first = text.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return out;
-    // a .slnf picks some projects of a solution
+    // a .slnf picks some projects of a solution, with their paths from the folder of that one
     if (text[first] == '{') {
+        std::string of;
+        std::vector<std::pair<std::string, int>> picked;
         Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
-            if (at.size() == 2 && at[0] == "solution" && at[1] == "path") add("solution behind a filter", v, line);
+            if (at.size() == 2 && at[0] == "solution" && at[1] == "path") { add("solution behind a filter", v, line); of = v; }
+            else if (at.size() == 3 && at[0] == "solution" && at[1] == "projects") picked.emplace_back(v, line);
         }};
         j.comments = true;
         if (!j.file()) {
             out = {};
             out.error = j.error;
             out.errorLine = j.line;
+            return out;
+        }
+        std::replace(of.begin(), of.end(), '\\', '/');
+        of.resize(of.rfind('/') == std::string::npos ? 0 : of.rfind('/') + 1);
+        for (auto& [p, at] : picked) {
+            std::string to = of + tidy(p);
+            std::replace(to.begin(), to.end(), '\\', '/');
+            out.links.push_back({to, at, "", false, false, "", true});
         }
         return out;
     }
@@ -1007,8 +1035,14 @@ Extracted extractSolution(const std::string& text) {
         std::vector<const XmlNode*> todo{&x.root};
         for (size_t i = 0; i < todo.size(); ++i) {
             if (todo[i]->is("Project")) if (auto* a = todo[i]->attr("Path")) {
-                bool built = true;
-                for (auto& k : todo[i]->kids) if (auto* v = k.is("Build") && !k.attr("Solution") ? k.attr("Project") : nullptr) built = lower(tidy(v->value)) != "false";
+                bool built = true, some = false;
+                for (auto& k : todo[i]->kids) if (auto* v = k.is("Build") ? k.attr("Project") : nullptr) {
+                    const bool on = lower(tidy(v->value)) != "false";
+                    // <Build Solution="Release|x64" Project="true"/> is enough
+                    if (k.attr("Solution")) some = some || on;
+                    else built = on;
+                }
+                built = built || some;
                 project(a->value, a->line, built);
             }
             for (auto& k : todo[i]->kids) todo.push_back(&k);
@@ -1024,9 +1058,10 @@ Extracted extractSolution(const std::string& text) {
     bool chosen = false;
     int line = 0;
     for (size_t from = 0; from < text.size();) {
-        const size_t end = std::min(text.find('\n', from), text.size());
+        // .NET takes a carriage return for the end of a line
+        const size_t end = std::min(text.find_first_of("\r\n", from), text.size());
         const std::string l = tidy(text.substr(from, end - from));
-        from = end + 1;
+        from = end + (text.compare(end, 2, "\r\n") == 0 ? 2 : 1);
         ++line;
         chosen = chosen || startsWith(l, "GlobalSection(ProjectConfigurationPlatforms)");
         // {id}.Debug|x64.Build.0 = Debug|x64

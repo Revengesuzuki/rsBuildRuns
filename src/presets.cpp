@@ -80,6 +80,28 @@ void settings(const std::vector<std::string>& at, const std::string& v, int line
         }
     }
 }
+
+// What the CMake extension of VS Code reads from .vscode/settings.json and .vscode/cmake-kits.json
+void code(const std::vector<std::string>& at, const std::string& v, int line, bool kits, const std::string& path, Extracted& out, const std::function<Command*(const std::string&, const std::string&, int)>& add, const std::function<void(const std::string&, const std::string&, const std::string&, int)>& variable) {
+    if (at.size() < (kits ? 2u : 1u)) return;
+    const std::string& field = at[kits ? 1 : 0];
+    const std::string& last = at.back().empty() && at.size() > 1 ? at[at.size() - 2] : at.back();
+    // {"X": "y"}, {"X": {"type": "PATH", "value": "y"}} and {"X": ["y", "z"]}
+    const size_t under = kits ? 2 : 1;
+    if (field == "cmake.configureSettings" || field == "cmakeSettings") {
+        if (at.size() <= under || at.back() == "type") return;
+        out.cache.push_back({tidy(v), line, at[under], path, Value::Scope::cache});
+        variable("setting ", at[under], v, line);
+    } else if (field == "environmentVariables" || field == "cmake.environment" || field == "cmake.configureEnvironment" || field == "cmake.buildEnvironment") {
+        if (environmentSetting(last, v)) add("setting environment " + last, v, line);
+    } else if (field == "cmake.configureArgs" || field == "cmake.buildArgs" || field == "cmake.buildToolArgs") {
+        const std::string d = startsWith(v, "-D") ? v.substr(2) : "", n = d.substr(0, d.find_first_of(":=")), to = d.find('=') == std::string::npos ? "" : d.substr(d.find('=') + 1);
+        if (!n.empty()) variable("setting " + field + " ", n, to, line);
+        else if (nativeSetting(v) || startsWith(v, "-C") || startsWith(v, "--toolchain")) add("setting " + field, v, line);
+    } else if (field == "compilers" || field == "toolchainFile" || field == "environmentSetupScript" || field == "cmake.cmakePath" || field == "cmake.ctestPath" || field == "cmake.additionalKits") {
+        if (v != "cmake" && v != "ctest" && v != "${workspaceFolder}/.vscode/cmake-kits.json") add("setting " + (last == field ? field : field + " " + last), v, line);
+    }
+}
 }  // namespace
 
 Extracted extractPresets(const std::string& path, const std::string& text) {
@@ -136,7 +158,10 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
         std::string& all = waits[place];
         all += (all.empty() ? "" : " ") + (at.size() > 3 && !at.back().empty() ? at.back() + " " : "") + v;
     };
+    const bool kits = name == "cmake-kits.json", workspace = endsWith(name, ".code-workspace"), editor = kits || workspace || endsWith(lower(path), ".vscode/settings.json");
     auto read = [&](const std::vector<std::string>& at, const std::string& v, int line) {
+        if (workspace) { if (at.size() > 1 && at[0] == "settings") code({at.begin() + 1, at.end()}, v, line, false, path, out, add, cacheVariable); return; }
+        if (editor) { code(at, v, line, kits, path, out, add, cacheVariable); return; }
         if (name == "cmakesettings.json") { settings(at, v, line, variable, path, out, add, cacheVariable); return; }
         if (at.size() == 2 && at[0] == "include") {
             out.links.push_back({v});
@@ -205,10 +230,11 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
     j.onOther = [&](const std::vector<std::string>& at, const std::string& v, int) {
         if (at.size() > 2 && at[2] == "condition" && endsWith(at[0], "Presets")) condition(at, v, {at[0], (*nth)[1]});
     };
+    j.comments = editor;
     const bool ok = j.file();
     for (size_t i = 0; i < out.commands.size(); ++i) if (const auto w = waits.find(of[i]); w != waits.end() && w->second != "true") out.commands[i].condition = w->second == "false" ? "switched off" : "with the condition " + w->second;
     // only these names are fixed, any other .json file has to look like one
-    bool presets = name == "cmakesettings.json" || name == "cmakepresets.json" || name == "cmakeuserpresets.json";
+    bool presets = kits || (editor && text.find("\"cmake.") != std::string::npos) || name == "cmakesettings.json" || name == "cmakepresets.json" || name == "cmakeuserpresets.json";
     for (auto* word : {"\"configurePresets\"", "\"buildPresets\"", "\"packagePresets\"", "\"workflowPresets\"", "\"cmakeMinimumRequired\""})
         presets = presets || text.find(word) != std::string::npos;
     if (!presets) {

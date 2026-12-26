@@ -11,7 +11,7 @@
 
 #include "vars.hpp"
 
-enum class FileType { none, msbuild, solution, cmake, presets, globaljson, tools, unreal, xcode, scheme, swiftpins, swiftsources, swiftpackage, vcpkg, lock };
+enum class FileType { none, msbuild, solution, cmake, presets, globaljson, tools, unreal, xcode, scheme, swiftpins, swiftsources, swiftpackage, vcpkg, lock, tasks };
 FileType fileType(const std::string& path);
 // The same names as git patterns
 std::vector<std::string> buildFilePatterns();
@@ -138,6 +138,8 @@ Extracted extractGlobalJson(const std::string& text);
 Extracted extractTools(const std::string& text);
 Extracted extractUnreal(const std::string& text);
 Extracted extractUnrealXml(const std::string& path, const std::string& text);
+Extracted extractTasks(const std::string& text);
+Extracted extractOlder(const std::string& path, const std::string& text);
 Extracted extractLock(const std::string& text);
 Extracted extractXcode(const std::string& text);
 Extracted extractXcconfig(const std::string& text);

@@ -345,7 +345,15 @@ private:
         got.clear();
         for (auto& [n, v, line] : all) {
             const std::string own = "${" + n + "}";
-            const size_t with = v.find(" with "), to = v.rfind(" -> ");
+            // the last one is from this program, one further in front can be from the file
+            static const Words ways{"REVERSE", "REPEAT", "SUBSTRING", "MATCH", "MATCHALL", "GET", "LENGTH", "FIND", "SUBLIST", "JOIN", "POP_FRONT", "POP_BACK", "TRANSFORM", "GLOB", "GLOB_RECURSE", "READ", "STRINGS", "SORT", "FILTER", "REMOVE_ITEM", "REMOVE_AT", "REMOVE_DUPLICATES",
+                "STRIP", "TOLOWER", "TOUPPER", "GENEX_STRIP", "MAKE_C_IDENTIFIER", "HEX", "ASCII", "CONFIGURE", "RANDOM", "TIMESTAMP", "UUID", "load_cache"};
+            const size_t to = v.rfind(" -> ");
+            size_t with = v.rfind(" with ", to);
+            if (with != std::string::npos && to == std::string::npos) {
+                const std::string way = v.substr(with + 6, v.find(' ', with + 6) - with - 6);
+                if (!ways.count(way) && !startsWith(way, "REPLACE_") && !startsWith(way, "REMOVE_") && !startsWith(way, "INSERT")) with = std::string::npos;
+            }
             const bool looked = startsWith(v, "find_"), asked = startsWith(v, "the output of ");
             // file(TO_CMAKE_PATH "${X}" X) and list(SORT X) bring nothing new, string(STRIP "${X} y" X) does
             std::string rest = v.substr(0, with);
@@ -1026,9 +1034,12 @@ private:
         }
         if (n == "vcpkg_replace_string" && a.size() > 2) {
             const std::string file = lower(a[0].t.substr(a[0].t.find_last_of("/}") + 1));
+            static const Words others{"build", "workspace", "module.bazel", "sconstruct", "sconscript", "wscript", "jamroot", "jamfile", "cargo.toml", "build.rs", "package.json", "build.gradle", "gnumakefile", "autogen.sh"};
+            bool built = others.count(file) > 0 || file.empty();
+            for (auto* e : {".gyp", ".gypi", ".gn", ".gni", ".pro", ".pri", ".bazel", ".bzl", ".jam", ".am", ".ac", ".m4", "configure.in"}) built = built || endsWith(file, e);
             if (startsCode(a[2].t)) inner(n, a[2]);
             // a patch in another form
-            else if (fileType(file) == FileType::cmake || fileType(file) == FileType::msbuild || startsWith(file, "makefile") || startsWith(file, "configure") || startsWith(file, "meson") || scriptName(file))
+            else if (fileType(file) == FileType::cmake || fileType(file) == FileType::msbuild || startsWith(file, "makefile") || startsWith(file, "configure") || startsWith(file, "meson") || scriptName(file) || built)
                 if (Command* k = add(n, join(a, 0, a.size()), c.line)) { k->decides = k->text; k->notes.push_back("changes how the source is built"); }
         }
         if (startsWith(n, "vcpkg_") && endsWith(n, "nmake")) for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i].t == "PROJECT_NAME") if (Command* k = add(n, "PROJECT_NAME " + shown(a[i + 1]), a[i].line)) k->decides = k->text;
@@ -1122,7 +1133,15 @@ private:
             if (Command* k = add(n, join(a, 0, a.size()), c.line)) { k->decides = k->text; k->notes.push_back("takes every setting from the cache of another build, also those for a compiler or a launcher"); }
         }
         // the commands of a script for ctest -S
-        else if (n == "ctest_configure") handed(a, 0, a.size(), n);
+        else if (n == "ctest_configure") {
+            handed(a, 0, a.size(), n);
+            for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i].t == "OPTIONS" && startsWith(a[i + 1].t, "${")) if (Command* k = add(n + " OPTIONS", a[i + 1].t, a[i].line)) k->decides = k->text;
+        }
+        else if (n == "ctest_run_script") { if (Command* k = add(n, join(a, 0, a.size()), c.line)) { k->decides = k->text; k->notes.push_back("CMake runs this script"); } }
+        else if (n == "ctest_read_custom_files" && !a.empty()) { if (Command* k = add(n, shown(a[0]), c.line)) { k->need = Command::Need::outside; k->decides = "\"" + a[0].t + "\""; k->built = false; } }
+        else if (n == "ctest_submit" || n == "ctest_upload") {
+            for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i].t == (n == "ctest_submit" ? "SUBMIT_URL" : "FILES")) if (Command* k = add(n, join(a, i + 1, n == "ctest_submit" ? i + 2 : a.size()), a[i].line)) { k->decides = k->text; k->notes.push_back("sends files away"); break; }
+        }
         else if (n == "ctest_build") { for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i].t == "FLAGS" && makeOptions(a[i + 1].t)) if (Command* k = add(n + " FLAGS", a[i + 1].t, a[i].line)) k->decides = k->text; }
         else if (n == "ctest_coverage_collect_gcov") { for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i].t == "GCOV_COMMAND") command(n, a, i + 1, i + 2, a[i].line); }
         // the functions of Qt that write a script for the installation
@@ -1477,7 +1496,7 @@ static std::string shortest(std::string t) {
 // What $<...> can become where the build files are generated, for the kinds that say it. A condition is taken to hold.
 static std::vector<std::string> withoutExpressions(const std::string& text) {
     std::vector<std::string> done, todo{text};
-    for (int round = 0; round < 200 && !todo.empty(); ++round) {
+    for (int round = 0; round < 4000 && !todo.empty(); ++round) {
         std::string t = todo.back();
         todo.pop_back();
         // the last one that starts has no other inside
@@ -1514,6 +1533,8 @@ static std::vector<std::string> withoutExpressions(const std::string& text) {
         else by = {"1"};
         for (auto& b : by) todo.push_back(t.substr(0, at) + b + t.substr(end + 1));
     }
+    // nobody writes a path with so many choices in it, so it counts like one that leads there
+    if (!todo.empty()) done.push_back(".git/hooks/");
     return done;
 }
 
@@ -1527,6 +1548,12 @@ static bool hookName(const std::string& n) {
 // Could file(GLOB) mean this name by a pattern with * and ? in it?
 static bool matches(std::string_view pattern, std::string_view name) {
     if (pattern.empty()) return name.empty();
+    if (const size_t e = pattern[0] == '[' ? pattern.find(']', 2) : std::string_view::npos; e != std::string_view::npos) {
+        // [a-z] and [!x] are taken to fit
+        const std::string_view in = pattern.substr(1, e - 1);
+        const bool range = in.find('-') != std::string_view::npos || in[0] == '!' || in[0] == '^';
+        return !name.empty() && (range || in.find(name[0]) != std::string_view::npos) && matches(pattern.substr(e + 1), name.substr(1));
+    }
     if (pattern[0] == '*') return matches(pattern.substr(1), name) || (!name.empty() && matches(pattern, name.substr(1)));
     return !name.empty() && (pattern[0] == '?' || pattern[0] == name[0]) && matches(pattern.substr(1), name.substr(1));
 }
@@ -1540,6 +1567,8 @@ bool runsThere(const std::string& path) {
         const auto all = withoutExpressions(tidy(path));
         if (std::any_of(all.begin(), all.end(), [](const std::string& x) { return x.find("$<") == std::string::npos && runsThere(x); })) return true;
     }
+    // an expression cannot be worked out here, but the pieces are there
+    if ((t.find("regex") != std::string::npos || (t.find(" with ") != std::string::npos && t.find(" -> ") != std::string::npos)) && t.find(".git") != std::string::npos && t.find("hook") != std::string::npos) return true;
     // $penv{HOME} is how a preset writes it, and install() looks at \$ENV{HOME} once more
     if (startsWith(t, "$penv{")) t.erase(1, 1);
     if (startsWith(t, "/$env{")) t.erase(0, 1);
@@ -1555,7 +1584,7 @@ bool runsThere(const std::string& path) {
     // ${GIT_DIR}/hooks/pre-commit, when that is not a folder of the project itself
     if (const size_t name = t.rfind('/'); t[0] == '$' && name != std::string::npos && endsWith(t.substr(0, name), "}/hooks") && t.find("source_dir}") == std::string::npos && t.find("list_dir}") == std::string::npos && t.find("binary_dir}") == std::string::npos && hookName(t.substr(name + 1))) return true;
     const size_t git = t.find(".git/");
-    if (t.find_first_of("*?") != std::string::npos) for (size_t from = 0, e; (e = t.find('/', from)) != std::string::npos; from = e + 1) {
+    if (t.find_first_of("*?[") != std::string::npos) for (size_t from = 0, e; (e = t.find('/', from)) != std::string::npos; from = e + 1) {
         const std::string one = t.substr(from, e - from), next = t.substr(e + 1, t.find('/', e + 1) - e - 1);
         if (one.size() < 20 && next.size() < 20 && one != "*" && matches(one, ".git") && matches(next, "hooks")) return true;
     }
@@ -1594,15 +1623,21 @@ bool buildSetting(const std::string& n) {
 // %define __strip x and the like: the names rpmbuild has for the shell, the tools and the steps of its own
 static bool rpmMacro(const std::string& v) {
     static const Words nothing{"%{nil}", "0", "1", ":", "true", "/bin/true", "/usr/bin/true", "%{?nil}"};
-    for (auto* how : {"%define ", "%global "}) for (size_t p = 0; (p = v.find(how, p)) != std::string::npos;) {
-        p = v.find_first_not_of(' ', p + 8);
+    // %{define __strip x} and %{define:__strip x} do the same
+    for (auto* how : {"define", "global"}) for (size_t p = 0; (p = v.find(how, p)) != std::string::npos;) {
+        const size_t at = p;
+        p += 6;
+        if (!at || (v[at - 1] != '%' && v[at - 1] != '{') || p >= v.size() || std::string_view(" \t:").find(v[p]) == std::string_view::npos) continue;
+        p = v.find_first_not_of(" \t:", p);
         if (p == std::string::npos) break;
-        const size_t e = std::min(v.find_first_of(" (\n;", p), v.size());
+        const size_t e = std::min(v.find_first_of(" \t(\n;", p), v.size());
         const std::string name = v.substr(p, e - p);
         if (!startsWith(name, "__") && name != "_buildshell") continue;
         if (name.find("exclude") != std::string::npos || name.find("jar_repack") != std::string::npos) continue;
-        const size_t b = v.find_first_not_of(' ', e);
-        if (b != std::string::npos && !nothing.count(v.substr(b, v.find_first_of(" \n;\"\\", b) - b))) return true;
+        const size_t b = v.find_first_not_of(" \t", e);
+        std::string what = b == std::string::npos ? "" : v.substr(b, v.find_first_of(" \n;\"\\", b) - b);
+        if (v[at - 1] == '{' && endsWith(what, "}") && !startsWith(what, "%{")) what.pop_back();
+        if (!what.empty() && !nothing.count(what)) return true;
     }
     return false;
 }

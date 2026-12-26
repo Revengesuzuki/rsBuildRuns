@@ -10,7 +10,7 @@
 Extracted extractGlobalJson(const std::string& text) {
     Extracted out;
     // web projects like to call their translations global.json
-    if (text.find("\"msbuild-sdks\"") == std::string::npos && text.find("\"sdk\"") == std::string::npos && text.find("\\u") == std::string::npos) {
+    if (text.find("msbuild-sdks") == std::string::npos && text.find("\"sdk\"") == std::string::npos && text.find("\\u") == std::string::npos) {
         out.other = true;
         return out;
     }
