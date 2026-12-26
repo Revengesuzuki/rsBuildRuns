@@ -1,6 +1,4 @@
-# rsBuildRuns
-
-See the commands a pull request adds to your build, before you build it.
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/banner-light.webp"><img width="100%" src="docs/images/art/banner-dark.webp" alt="rsBuildRuns. See the commands a pull request adds to your build, before you build it. A brick with a burning fuse."></picture>
 
 A Visual Studio project can run a command before it compiles anything. So can a CMake file, an Xcode project and an Unreal plugin. In a pull request that command is one more line in a file few people read, and the build is green either way. rsBuildRuns compares two commits and prints what the build would now run or download that it did not before.
 
@@ -20,7 +18,11 @@ The second one is easy to miss by eye. The download line was not touched. A vers
 
 rsBuildRuns tells you that a command is new. It does not tell you whether the command is safe. You still have to read it, but there is less to read.
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. A pull request touches your build files. rsBuildRuns compares the two commits. You see what the build would now run or download."></picture>
+
 ## On every pull request
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
 ```yaml
 name: New build commands
@@ -44,6 +46,8 @@ The step reads git objects. It does not check out, configure or build the pull r
 
 ## On your computer
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/install-light.webp"><img align="right" width="110" src="docs/images/art/install-dark.webp" alt=""></picture>
+
 You need git, CMake 3.20 and a C++20 compiler.
 
 ```sh
@@ -61,6 +65,8 @@ build/rsbuildruns main...their-branch
 | 2 | Something could not be checked: a file that does not parse, a commit this clone does not have |
 
 A file that cannot be read never counts as clean.
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
 ## Where it looks
 
@@ -113,6 +119,8 @@ Some things are listed below the findings and do not fail the check:
 
 ## Where it does not
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/limits-light.webp"><img align="right" width="110" src="docs/images/art/limits-dark.webp" alt=""></picture>
+
 CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns reads the files and does not run them, so some of it stays out of sight.
 
 - When the program or address depends on something only known while the build runs, the command is marked `cannot tell`.
@@ -133,7 +141,11 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - `add_test` is left out. It runs with the tests, not with the build. `gtest_discover_tests` does run the test program during the build, and is not mentioned either.
 - What a finished package does when somebody installs it is left out, such as a `postinst` for Debian or the commands of an installer.
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
 ## Tried on
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/measured-light.webp"><img align="right" width="110" src="docs/images/art/measured-dark.webp" alt=""></picture>
 
 The numbers are from December 2026, on about one year of history of 486 public projects, most of them in C++ or C#, in the ninth, tenth, seventeenth and eighteenth group also Swift and Objective-C. Nothing was built, only read. All groups but the first were set aside and only used once that version was finished.
 
@@ -236,5 +248,7 @@ The tests pass on Linux, Windows and macOS. The numbers above come from Linux, a
 In June 2025 Trend Micro described [a campaign it links to at least 76 GitHub accounts](https://www.trendaisecurity.com/en/resources-insights/trendai-security-blog/water-curse). The repositories looked like useful tools, and the harmful command sat in the `PreBuildEvent` of a Visual Studio project. Sophos counted [111 repositories using the same trick](https://www.sophos.com/en-us/blog/the-strange-tale-of-ischhfd83-when-cybercriminals-eat-their-own) that month. Those were whole repositories built to deceive, not pull requests. A pull request can put the same line into a project you already trust, and that is the case rsBuildRuns is for.
 
 ## License
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/license-light.webp"><img align="right" width="110" src="docs/images/art/license-dark.webp" alt=""></picture>
 
 Copyright (C) 2026 Revengesuzuki. GPL-3.0-or-later, with the terms in [NOTICE](NOTICE): keep the author's name and the project link, and do not present a changed version as the original.
