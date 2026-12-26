@@ -2,7 +2,7 @@
 
 See the commands a pull request adds to your build, before you build it.
 
-A Visual Studio project can run a command before it compiles anything. So can a CMake file, and an Unreal plugin. In a pull request that command is one more line in a file few people read, and the build is green either way. rsBuildRuns compares two commits and prints what the build would now run or download that it did not before.
+A Visual Studio project can run a command before it compiles anything. So can a CMake file, an Xcode project and an Unreal plugin. In a pull request that command is one more line in a file few people read, and the build is green either way. rsBuildRuns compares two commits and prints what the build would now run or download that it did not before.
 
 ```console
 $ rsbuildruns before after
@@ -35,7 +35,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v0.8.0
+      - uses: Revengesuzuki/rsBuildRuns@v0.9.0
 ```
 
 New commands show up on the changed lines and in the job summary, and the step fails so that somebody looks. With `report-only: true` it lists them and passes. On events other than `pull_request`, set `base` and `head` yourself.
@@ -74,6 +74,10 @@ A file that cannot be read never counts as clean.
 
 In all of them, options that load a plugin into the compiler, pick another linker or name a folder or file from which the compiler takes its own parts. Flags with a `;` or a backtick in them count too when CMake hands them to a shell.
 
+**Xcode** (`project.pbxproj`, `.xcconfig`, `.xcscheme`, workspaces, `Package.resolved`): script phases, build rules with a script, targets with a build tool of their own, scripts before and after an action of a scheme, a command file for the debugger, plug-ins of Swift packages, build settings that swap the compiler, the linker or another tool, options for the compiler, also those of a single source file, settings files and projects outside the repository. A setting that a script uses is followed, for the target the script belongs to.
+
+**vcpkg** (`vcpkg.json`, `vcpkg-configuration.json`): registries other than Microsoft's, the packages that come from each of them, `overlay-ports` and `overlay-triplets`. In a `portfile.cmake` also `vcpkg_from_github` and its relatives, `vcpkg_download_distfile` and `vcpkg_execute_required_process`.
+
 **Unreal** (`.uproject`, `.uplugin`): `PreBuildSteps`, `PostBuildSteps` and plugin folders outside the repository.
 
 To follow a variable it reads the other build files too: parent folders, included files, `Directory.Build.props` and the projects that import a `.targets` file. Properties of CMake targets, files and folders are followed in the same way, and so is the text of a script that a build file writes and a command starts. When your project wraps `execute_process` or a download in its own CMake function, a call of that function is reported when its arguments decide what runs, where it runs or which options it gets.
@@ -87,6 +91,7 @@ When the same edit is made in many files, such as one line in thirty projects, i
 Some things are listed below the findings and do not fail the check:
 
 - a NuGet package that no build file named before, because it can bring build commands of its own, and a version of a known package that none named before
+- the same for packages of Swift and vcpkg. For Swift that is the address, and the commit in `Package.resolved` when it has one
 - a .NET tool that is new or has another version, when no build file starts it
 - a changed file that an unchanged command runs: a script, a program without an ending, the text file a command is read from, a file with options for the compiler, or the source of a program that the build makes first
 - the same command under a different condition
@@ -110,22 +115,23 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - For a command that was there before, only on/off values, numbers and single words are looked at in its condition. If it waits for a file to exist or for a version such as `3.20`, nothing says that it can run now.
 - `find_package`, and `include` of a name that CMake looks up, can run code that is installed on your computer. Only a new folder to look in is reported, and not when it is below `/usr`, `/opt/homebrew` or `/opt/local`. A path that starts with a variable nothing here sets is not reported either.
 - `RunCommand` and other settings for `dotnet run` are left out, they do not build anything.
+- Which target or scheme of Xcode somebody builds is not known, so a script phase counts in all of them. What Xcode only does when it starts or tests the finished program is left out, apart from the scripts and the debugger file of a scheme. `Package.swift` and the plug-ins of packages are not read.
 - Shell or Python scripts are not read. When a build file writes one, its text is compared like the value of a variable.
 - `Build.cs` and `Target.cs` are named when they change, not analysed. Makefiles, Gradle, Meson, Bazel and package manager scripts are not read at all.
 - `add_test` is left out. It runs with the tests, not with the build. `gtest_discover_tests` does run the test program during the build, and is not mentioned either.
 
 ## Tried on
 
-The numbers are from December 2026, on about one year of history of 216 public C++ and C# projects. Nothing was built, only read. All groups but the first were set aside and only used once that version was finished.
+The numbers are from December 2026, on about one year of history of 243 public projects, most of them in C++ or C#, in the ninth group also Swift and Objective-C. Nothing was built, only read. All groups but the first were set aside and only used once that version was finished.
 
-| | First 27 (0.2.0) | Second 27 (0.2.0) | Third 27 (0.3.0) | Fourth 27 (0.4.0) | Fifth 27 (0.5.0) | Sixth 27 (0.6.0) | Seventh 27 (0.7.0) | Eighth 27 (0.8.0) |
-|---|---|---|---|---|---|---|---|---|
-| Commits that touch a build file | 4,381 | 2,583 | 1,853 | 2,912 | 1,705 | 3,218 | 6,440 | 3,015 |
-| Of those, commits with a new or changed command | 397 (9.1%) | 151 (5.8%) | 161 (8.7%) | 204 (7.0%) | 257 (15.1%) | 93 (2.9%) | 463 (7.2%) | 301 (10.0%) |
-| Findings | 879 | 375 | 386 | 560 | 483 | 185 | 957 | 603 |
-| Downloads among them | 423 | 90 | 49 | 122 | 233 | 34 | 193 | 126 |
-| Findings where only a variable changed | 126 | 55 | 39 | 166 | 135 | 44 | 214 | 152 |
-| Marked `cannot tell` | 62 | 64 | 81 | 51 | 51 | 26 | 154 | 16 |
+| | First 27 (0.2.0) | Second 27 (0.2.0) | Third 27 (0.3.0) | Fourth 27 (0.4.0) | Fifth 27 (0.5.0) | Sixth 27 (0.6.0) | Seventh 27 (0.7.0) | Eighth 27 (0.8.0) | Ninth 27 (0.9.0) |
+|---|---|---|---|---|---|---|---|---|---|
+| Commits that touch a build file | 4,381 | 2,583 | 1,853 | 2,912 | 1,705 | 3,218 | 6,440 | 3,015 | 5,139 |
+| Of those, commits with a new or changed command | 397 (9.1%) | 151 (5.8%) | 161 (8.7%) | 204 (7.0%) | 257 (15.1%) | 93 (2.9%) | 463 (7.2%) | 301 (10.0%) | 106 (2.1%) |
+| Findings | 879 | 375 | 386 | 560 | 483 | 185 | 957 | 603 | 177 |
+| Downloads among them | 423 | 90 | 49 | 122 | 233 | 34 | 193 | 126 | 6 |
+| Findings where only a variable changed | 126 | 55 | 39 | 166 | 135 | 44 | 214 | 152 | 23 |
+| Marked `cannot tell` | 62 | 64 | 81 | 51 | 51 | 26 | 154 | 16 | 7 |
 
 One project in the first group updates its extensions through its own download function and makes up a third of those findings. In the fourth, one commit that brought in a copy of another project makes up 163. In the fifth, 72 of the 257 commits belong to one project that raises the version numbers of its downloads all the time. On one commit of that group the program crashed at first, and the numbers are from after the fix.
 
@@ -134,6 +140,8 @@ In the sixth group, 9 findings were .NET tools that the build starts, and 6 find
 In the seventh, one project makes up a third of the commits and of the findings, and 122 of those marked `cannot tell`. Folders outside the repository where packages are looked up came up 6 times, and a `ProjectReference` that leads outside came up 6 times.
 
 In the eighth, one commit that brought in a copy of build files makes up 68 findings. Eight were projects outside the repository in a solution, and 20 times a changed file was named that an unchanged command runs.
+
+The ninth group was picked for Xcode and vcpkg. 73 of its findings in 54 commits are in files of Xcode, most of them script phases. One project makes up a third of the commits. New versions of packages were listed for 400 commits, about two lines each. Plug-ins, the options of single files and a few more settings were added after that, which changed nothing in the table.
 
 What decides whether an unchanged command runs changed in 15 commits of the fifth group, in 6 of the sixth and in 27 of the seventh.
 
@@ -146,18 +154,21 @@ From each group that was set aside, 50 findings were picked at random and read o
 - In the sixth, 46 were. Two were commands that had lost one way to find their program and got nothing new, and one was a `cmake -E` copy whose kind is in a variable. Both kinds are fixed, which leaves 182 findings in 91 commits. One was a longer list of programs to sign.
 - In the seventh, 48 were. One was a longer list of source files, which no longer counts. One was a `cmake -E echo` with a `;` in its text.
 - In the eighth, 43 were. Five were a longer list of `.msg` files for a script and one was a shorter list of `.yaml` files. One was a folder said to be outside the repository that is not. All three kinds are fixed, which leaves 555 findings in 265 commits.
+- In the ninth, 44 were. Five were a longer list of tests, from which a list of commands is made, and one was a longer list of data files for a script.
 
 That says nothing about whether anyone would have minded.
 
 ## What it misses
 
-To see what gets past it, `tests/misses.cpp` puts a new or changed command into the build files of a real project, one at a time and in memory only. On the eighth group that made 1,522 changes of 22 kinds, such as a new `Exec`, another program in a variable or another download address. 1,405 were findings, 111 were new packages listed by name, and one was another folder for a command that only copies. Five went unseen, all in project files of another tool that end in `proj` and were taken for MSBuild. They are left alone now. Of the 4,426 changes to the three groups before, one had gone unseen, with the versions of that time.
+To see what gets past it, `tests/misses.cpp` puts a new or changed command into the build files of a real project, one at a time and in memory only. On the eighth group that made 1,522 changes of 22 kinds, such as a new `Exec`, another program in a variable or another download address. 1,405 were findings, 111 were new packages listed by name, and one was another folder for a command that only copies. Five went unseen, all in project files of another tool that end in `proj` and were taken for MSBuild. They are left alone now. Of the 4,426 changes to the three groups before, one had gone unseen, with the versions of that time. On the ninth group it made 847 changes, now also to files of Xcode and vcpkg. 771 were findings, 75 were new packages listed by name, one was another folder for a command that only copies, and none went unseen.
 
-Those are plain changes. The same file has a list of 309 ways to hide a command. Version 0.3.0 found 32 of the first 59. After it had been changed for those, it found 17 of 29 new ones. The next 14 are mostly about a command that was there and did not run. When they were written, 2 were found, 5 were listed and 7 were missed. The next 18 are about .NET tools, folders outside the repository and package versions, and version 0.5.0 missed all of them. Of the 60 after that, version 0.6.0 found one.
+Those are plain changes. The same file has a list of 376 ways to hide a command. Version 0.3.0 found 32 of the first 59. After it had been changed for those, it found 17 of 29 new ones. The next 14 are mostly about a command that was there and did not run. When they were written, 2 were found, 5 were listed and 7 were missed. The next 18 are about .NET tools, folders outside the repository and package versions, and version 0.5.0 missed all of them. Of the 60 after that, version 0.6.0 found one.
 
-The last 129 were written with the source at hand, looking for what it does not read. They are about properties of targets, files that become build code under another name, more ways to fill a variable, solutions, and what git, make and the modules of CMake start on their own. Version 0.7.0 found 2 of the first 109. After the program had been changed for those, it found none of the last 20 and listed 4. Except for the few that need Visual Studio, Xcode, clang or Unreal, all ways since the 121st were tried with CMake 3.28 or the .NET SDK 10 first, to see that something runs.
+The next 129 were written with the source at hand, looking for what it does not read. They are about properties of targets, files that become build code under another name, more ways to fill a variable, solutions, and what git, make and the modules of CMake start on their own. Version 0.7.0 found 2 of the first 109. After the program had been changed for those, it found none of the other 20 and listed 4. Except for the few that need Visual Studio, Xcode, clang or Unreal, all ways from the 121st to the 309th were tried with CMake 3.28 or the .NET SDK 10 first, to see that something runs.
 
-Now it finds 274 of all 309. Another 32 are listed without failing the check, and three are missed. They are among the points above. Each new list found holes, so somebody who looks for a 310th way will probably find one.
+The last 67 are about Xcode and vcpkg. Version 0.8.0 reads neither and found 2 of the first 55, both in a CMake file. After the program had been changed for those, it found 4 of the other 12. Most of the 22 for vcpkg were tried with vcpkg itself to see that something runs. The 45 for Xcode were not tried, there was no Mac to do it on. They were written from the source of its build system and from projects that use the same things.
+
+Now it finds 332 of all 376. Another 41 are listed without failing the check, three of them as new packages, and three are missed. They are among the points above. Each new list found holes, so somebody who looks for a 377th way will probably find one.
 
 The tests pass on Linux, Windows and macOS. The numbers above come from Linux, and the action has only been tried on an Ubuntu runner, where it compiled the program. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page has not been tried yet. That is enough for Windows projects too, because the files are read and never built.
 
