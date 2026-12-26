@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.7.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.8.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -55,6 +55,17 @@ For whoever picks this up next. The README says what the program does, this says
 - The arguments of such a function are followed one by one, also through `cmake_parse_arguments`. Where the keywords cannot be told, all arguments count.
 - A function that runs git in a folder it is given does not count for the folder.
 - Every option that loads a plugin into the compiler or picks another linker is a finding, wherever it is set.
+- Properties of targets, files and folders are variables called `PROPERTY/<target>/<name>`, and once more without the target for the case that a loop gives its name. Properties that most targets have, such as `COMPILE_DEFINITIONS`, are only kept with their target. `SOURCES/<program>` and `WRITTEN/<script>` are kept in the same way. `called()` in `report.cpp` turns these names into something to read.
+- What `unset()` leaves is the value `(unset)`. In a file that only cleans up a variable, the values from other files still count.
+- When a variable has the same values in another order, that is listed only if they are all in one file, and only for the variable with the program. Which one wins depends on the conditions around them.
+- An option for the compiler is reported where it is written. Where it only shows up once the variables are filled in, `add_compile_options(-f${x}=y)`, it is reported there.
+- `include(notes)` counts when there is a file `notes` and no module of that name. For this and for programs in a `bin` folder, `Snapshot::others` has the names of all files that are not build files.
+- A folder in `CMAKE_PREFIX_PATH` that is in the repository counts when its `bin` has a program that some `find_program` asks for, or when a `.pc` file lies in it. Everything else in it is read anyway.
+- `<name>_EXECUTABLE` counts for the names that the modules of CMake start themselves. A command of the project that uses such a variable is followed as always.
+- `check_cxx_compiler_flag(-fuse-ld=lld)` only asks, so it does not count. With a plugin it does, the compiler loads it to find out.
+- A copy or a written file counts when it becomes CMake code from a name that is not read, or when it goes to `.git/hooks` or to the home folder.
+- A changed file without the ending of a script is listed when the command starts it. `./configure` and other names without a folder have to lie next to the build file, most of them belong to a downloaded project.
+- Files with an unknown ending in `proj` are left alone when their outermost element is not `<Project>`. Other tools use such endings too, and one of them has a `<Project>` further inside.
 - A file that does not parse gives exit code 2. `config.h.cmake` and its kind are listed but do not, since CMake could not run them either.
 - The action needs the merge commit with both parents. It stops when it does not have it, because a wrong base would hide commits.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
@@ -94,6 +105,8 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 
 ## Ideas that are left
 
-- Properties of a target that `get_target_property` puts into a command.
-- Programs that lie in a folder of the repository which `CMAKE_PREFIX_PATH` names.
+- Xcode projects. A build phase with a shell script in `project.pbxproj` is the same case as `PreBuildEvent`, and malware has used it.
+- `vcpkg.json` and `vcpkg-configuration.json`: new packages, and other places to take them from.
+- Libraries in a program that the build makes and runs. Their sources would be named with every change of a large project, so this needs a limit first.
+- `include_external_msproject` and `VS_PACKAGE_REFERENCES`. Both need Visual Studio to try them.
 - A comment on the pull request is not planned, the annotations do the job without a token.

@@ -19,6 +19,8 @@ struct Snapshot {
         std::shared_ptr<const Extracted> read;
     };
     std::vector<File> files;
+    // the names of all other files, sorted
+    std::shared_ptr<const std::vector<std::string>> others = {};
 };
 
 // The arguments of a CMake function that end up in one place
@@ -94,9 +96,16 @@ private:
     std::string relevant(int file, const Call& c, const Wrapper& w, const Reach& r, bool withNames);
     bool outside(int file, const std::string& path, bool here, bool built = true);
     void giveBack();
+    std::vector<std::string> namesIn(int file, const std::string& text);
+    void behindNames(int file, Command& c);
+    bool unread(int file, const std::string& kind, const std::string& path) const;
+    std::string programIn(const std::string& folder) const;
     void judge(int file, Command& c, const Wrappers& w);
 
     std::vector<Snapshot::File> files;
+    std::shared_ptr<const std::vector<std::string>> others;
+    std::vector<std::string> lookedAt;  // those of the others that lie in a bin folder, and .pc files
+    std::set<std::string> asksFor;  // what some find_program asks for
     std::unordered_map<std::string, int> byPath;
     std::unordered_map<std::string, std::vector<int>> byName;  // last part of the path, lower case
     std::vector<std::vector<int>> includes, users;             // users: who includes it, or its parent folder

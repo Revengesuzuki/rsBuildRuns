@@ -27,6 +27,7 @@ struct Finding {
     Command command;
     bool sameText = false;  // the command reads the same, a variable in it changed
     bool sameFolder = true;  // otherwise the folder it runs in did
+    bool fewer = false;      // a variable has no new value, but lost one or has them in another order
     std::string was;        // the command it seems to replace
     std::vector<ValueChange> changes;
     std::vector<Place> also;  // other commands changed by the same variable

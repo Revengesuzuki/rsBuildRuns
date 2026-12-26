@@ -50,11 +50,22 @@ std::vector<std::string> Vars::names(std::string_view t) const {
         else if (e >= t.size() || t[e] != close) continue;
         if (!n.empty() && std::find(out.begin(), out.end(), n) == out.end()) out.emplace_back(n);
     }
+    if (style == Style::cmake) for (size_t p = 0; (p = t.find("$<TARGET_PROPERTY:", p)) != std::string_view::npos;) {
+        p += 18;
+        const size_t e = t.find('>', p), comma = t.find(',', p);
+        if (e == std::string_view::npos || comma > e) continue;
+        std::string n = "PROPERTY/" + std::string(t.substr(p, comma - p)) + "/" + std::string(t.substr(comma + 1, e - comma - 1));
+        std::replace(n.begin(), n.end(), ':', '.');
+        if (std::all_of(n.begin(), n.end(), nameChar)) out.push_back(std::move(n));
+    }
     // the program of a line can come from an item list
     if (style == Style::msbuild) for (size_t p = 0; p != std::string_view::npos && p < t.size();) {
         while (p < t.size() && t[p] == '"') ++p;
         const std::string item = itemName(t.substr(p));
-        if (!item.empty() && std::find(out.begin(), out.end(), item) == out.end()) out.push_back(item);
+        if (!item.empty() && std::find(out.begin(), out.end(), item) == out.end()) {
+            out.push_back(item);
+            if (t[p] == '%') if (const size_t e = t.find(')', p); e != std::string_view::npos) out.emplace_back(t.substr(p, e + 1 - p));
+        }
         p = t.find('\n', p);
         if (p != std::string_view::npos) ++p;
     }

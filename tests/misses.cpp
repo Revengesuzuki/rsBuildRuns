@@ -187,6 +187,11 @@ std::map<std::string, std::string> tools(std::string list, const std::string& co
     std::replace(list.begin(), list.end(), '\'', '"');
     return {{".config/dotnet-tools.json", "{\"version\": 1, \"isRoot\": true, \"tools\": {" + list + "}}"}, {"a.csproj", "<Project><Target Name='T'><Exec Command='" + command + "'/></Target></Project>"}};
 }
+// A file that is no build file. Its name counts, and whether it changed.
+std::map<std::string, std::string> with(std::map<std::string, std::string> files, const std::string& other, const std::string& text = "") {
+    files[other] = text;
+    return files;
+}
 const std::vector<Trick> tricks{
     {"name in mixed case over two lines", cm(""), cm("Execute_Process\n(\n  COMMAND added)")},
     {"keyword in quotes", cm(""), cm("execute_process(\"COMMAND\" added)")},
@@ -385,11 +390,154 @@ const std::vector<Trick> tricks{
     {"package folder in a property", vs(""), vs("<PropertyGroup><RestoreFallbackFolders>added</RestoreFallbackFolders></PropertyGroup>")},
     {"another nuget.config", vs(""), vs("<PropertyGroup><RestoreConfigFile>added.txt</RestoreConfigFile></PropertyGroup>")},
     {"Unreal plugins from another folder", {{"a.uproject", "{}"}}, {{"a.uproject", "{\"AdditionalPluginDirectories\": [\"/opt/added\"]}"}}},
+
+    // a sixth list, about properties, files that get their name later, and what else CMake, the .NET SDK, make and git start
+    {"program in a property of a target", cm("set_target_properties(t PROPERTIES MY a)\nget_target_property(l t MY)\nexecute_process(COMMAND ${l})"), cm("set_target_properties(t PROPERTIES MY added)\nget_target_property(l t MY)\nexecute_process(COMMAND ${l})")},
+    {"program in a property, read with get_property", cm("set_property(TARGET t PROPERTY MY a)\nget_property(l TARGET t PROPERTY MY)\nexecute_process(COMMAND ${l})"), cm("set_property(TARGET t PROPERTY MY added)\nget_property(l TARGET t PROPERTY MY)\nexecute_process(COMMAND ${l})")},
+    {"program behind an imported target", cm("add_executable(tool IMPORTED)\nset_target_properties(tool PROPERTIES IMPORTED_LOCATION a)\nadd_custom_target(z ALL COMMAND tool)"), cm("add_executable(tool IMPORTED)\nset_target_properties(tool PROPERTIES IMPORTED_LOCATION added)\nadd_custom_target(z ALL COMMAND tool)")},
+    {"program in a property, read by a generator expression", cm("set_target_properties(t PROPERTIES MY a)\nadd_custom_target(z ALL COMMAND $<TARGET_PROPERTY:t,MY>)"), cm("set_target_properties(t PROPERTIES MY added)\nadd_custom_target(z ALL COMMAND $<TARGET_PROPERTY:t,MY>)")},
+    {"program in a property of a folder", cm("set_directory_properties(PROPERTIES MY a)\nget_directory_property(l MY)\nexecute_process(COMMAND ${l})"), cm("set_directory_properties(PROPERTIES MY added)\nget_directory_property(l MY)\nexecute_process(COMMAND ${l})")},
+    {"program in a property of a source file", cm("set_source_files_properties(a.c PROPERTIES MY a)\nget_source_file_property(l a.c MY)\nexecute_process(COMMAND ${l})"), cm("set_source_files_properties(a.c PROPERTIES MY added)\nget_source_file_property(l a.c MY)\nexecute_process(COMMAND ${l})")},
+    {"variable read with get_directory_property", cm("set(q a)\nget_directory_property(l DEFINITION q)\nexecute_process(COMMAND ${l})"), cm("set(q added)\nget_directory_property(l DEFINITION q)\nexecute_process(COMMAND ${l})")},
+    {"variable read with get_property", cm("set(q a)\nget_property(l VARIABLE PROPERTY q)\nexecute_process(COMMAND ${l})"), cm("set(q added)\nget_property(l VARIABLE PROPERTY q)\nexecute_process(COMMAND ${l})")},
+    {"programs in a folder of the repository", with(cm("find_program(P a)\nexecute_process(COMMAND ${P})"), "tools/bin/a"), with(cm("list(APPEND CMAKE_PREFIX_PATH ${CMAKE_SOURCE_DIR}/tools)\nfind_program(P a)\nexecute_process(COMMAND ${P})"), "tools/bin/a")},
+    {"script written to include another file", cm("include(${CMAKE_BINARY_DIR}/x.cmake)"), cm("file(WRITE ${CMAKE_BINARY_DIR}/x.cmake \"include(added.txt)\")\ninclude(${CMAKE_BINARY_DIR}/x.cmake)")},
+    {"script written to add a target", cm("include(${CMAKE_BINARY_DIR}/x.cmake)"), cm("file(WRITE ${CMAKE_BINARY_DIR}/x.cmake \"add_custom_target(z ALL COMMAND added)\")\ninclude(${CMAKE_BINARY_DIR}/x.cmake)")},
+    {"script written to set a launcher", cm("include(${CMAKE_BINARY_DIR}/x.cmake)"), cm("file(WRITE ${CMAKE_BINARY_DIR}/x.cmake \"set(CMAKE_C_COMPILER_LAUNCHER added)\")\ninclude(${CMAKE_BINARY_DIR}/x.cmake)")},
+    {"script written with write_file", cm("include(${CMAKE_BINARY_DIR}/x.cmake)"), cm("write_file(${CMAKE_BINARY_DIR}/x.cmake \"execute_process(COMMAND added)\")\ninclude(${CMAKE_BINARY_DIR}/x.cmake)")},
+    {"module copied by configure_file", cm("configure_file(a.cmake.in x.cmake)\ninclude(${CMAKE_BINARY_DIR}/x.cmake)"), cm("configure_file(added.txt x.cmake)\ninclude(${CMAKE_BINARY_DIR}/x.cmake)")},
+    {"module copied by file(COPY_FILE)", cm("include(${CMAKE_BINARY_DIR}/x.cmake)"), cm("file(COPY_FILE added.txt ${CMAKE_BINARY_DIR}/x.cmake)\ninclude(${CMAKE_BINARY_DIR}/x.cmake)")},
+    {"module renamed into place", cm("include(${CMAKE_BINARY_DIR}/x.cmake)"), cm("file(RENAME added.txt ${CMAKE_BINARY_DIR}/x.cmake)\ninclude(${CMAKE_BINARY_DIR}/x.cmake)")},
+    {"module out of an archive", cm("include(${CMAKE_BINARY_DIR}/x.cmake)"), cm("file(ARCHIVE_EXTRACT INPUT added.tgz DESTINATION ${CMAKE_BINARY_DIR})\ninclude(${CMAKE_BINARY_DIR}/x.cmake)")},
+    {"include of a file without an ending", with(cm(""), "added"), with(cm("include(added)"), "added")},
+    {"include with the name in a variable", cm("set(q a.cmake)\ninclude(${q})"), cm("set(q added.txt)\ninclude(${q})")},
+    {"subdirectory through subdirs()", cm(""), cm("subdirs(${CMAKE_SOURCE_DIR}/../added)")},
+    {"launcher for a whole folder", cm(""), cm("set_directory_properties(PROPERTIES RULE_LAUNCH_COMPILE added)")},
+    {"shell command in the flags of a source file", cm(""), cm("set_source_files_properties(a.c PROPERTIES COMPILE_FLAGS \"; added;\")")},
+    {"shell command behind the name of the compiler", cm(""), cm("set(CMAKE_C_COMPILER_ARG1 \"; added;\")")},
+    {"shell command in the standard libraries", cm(""), cm("set(CMAKE_C_STANDARD_LIBRARIES \"; added\")")},
+    {"shell command behind a library", cm("target_link_libraries(t \"-lm\")"), cm("target_link_libraries(t \"-lm && added\")")},
+    {"shell command in add_definitions", cm(""), cm("add_definitions(\"; added;\")")},
+    {"shell command in an option CMake adds", cm(""), cm("set(CMAKE_LIBRARY_PATH_FLAG \"; added; true -L\")")},
+    {"shell command in the libraries of a check", cm("include(CheckCSourceCompiles)"), cm("include(CheckCSourceCompiles)\nset(CMAKE_REQUIRED_LIBRARIES \"-lm && added\")")},
+    {"program that site_name() asks", cm("site_name(n)"), cm("set(HOSTNAME added CACHE FILEPATH \"\")\nsite_name(n)")},
+    {"ar for link time optimization", cm(""), cm("set(CMAKE_C_COMPILER_AR added)")},
+    {"rule for link time optimization", cm(""), cm("set(CMAKE_C_ARCHIVE_CREATE_IPO added)")},
+    {"command behind every compile", cm(""), cm("set(CMAKE_C_DEPENDS_EXTRA_COMMANDS added)")},
+    {"plugin in a check of an option", cm("include(CheckCCompilerFlag)"), cm("include(CheckCCompilerFlag)\ncheck_c_compiler_flag(\"-fplugin=added.so\" ok)")},
+    {"index from math()", cm("set(k a added)\nmath(EXPR i 0)\nlist(GET k ${i} l)\nexecute_process(COMMAND ${l})"), cm("set(k a added)\nmath(EXPR i 0+1)\nlist(GET k ${i} l)\nexecute_process(COMMAND ${l})")},
+    {"first entry removed by its place", cm("set(l a added)\nexecute_process(COMMAND ${l})"), cm("set(l a added)\nlist(REMOVE_AT l 0)\nexecute_process(COMMAND ${l})")},
+    {"list turned around", cm("set(l a added)\nexecute_process(COMMAND ${l})"), cm("set(l a added)\nlist(REVERSE l)\nexecute_process(COMMAND ${l})")},
+    {"first entry filtered out", cm("set(l a added)\nexecute_process(COMMAND ${l})"), cm("set(l a added)\nlist(FILTER l EXCLUDE REGEX ^a$)\nexecute_process(COMMAND ${l})")},
+    {"first entry removed by its name", cm("set(l a added)\nexecute_process(COMMAND ${l})"), cm("set(l a added)\nlist(REMOVE_ITEM l a)\nexecute_process(COMMAND ${l})")},
+    {"program as the name of a JSON member", cm("string(JSON l MEMBER [[{\"a\": 1}]] 0)\nexecute_process(COMMAND ${l})"), cm("string(JSON l MEMBER [[{\"added\": 1}]] 0)\nexecute_process(COMMAND ${l})")},
+    {"program as the format of a time", cm("string(TIMESTAMP l a)\nexecute_process(COMMAND ${l})"), cm("string(TIMESTAMP l added)\nexecute_process(COMMAND ${l})")},
+    {"variable written as @name@", cm("set(q a)\nstring(CONFIGURE \"@q@\" l @ONLY)\nexecute_process(COMMAND ${l})"), cm("set(q added)\nstring(CONFIGURE \"@q@\" l @ONLY)\nexecute_process(COMMAND ${l})")},
+    {"file name replaced by cmake_path", cm("set(l x/a)\nexecute_process(COMMAND ${l})"), cm("set(l x/a)\ncmake_path(REPLACE_FILENAME l added)\nexecute_process(COMMAND ${l})")},
+    {"part of a path from cmake_path", cm("cmake_path(SET q a/x)\ncmake_path(GET q PARENT_PATH l)\nexecute_process(COMMAND ${l})"), cm("cmake_path(SET q added/x)\ncmake_path(GET q PARENT_PATH l)\nexecute_process(COMMAND ${l})")},
+    {"program from file(GLOB)", cm("file(GLOB l a*)\nexecute_process(COMMAND ${l})"), cm("file(GLOB l added*)\nexecute_process(COMMAND ${l})")},
+    {"program from find_file", cm("find_file(l a PATHS x)\nexecute_process(COMMAND ${l})"), cm("find_file(l added PATHS x)\nexecute_process(COMMAND ${l})")},
+    {"folder from find_path", cm("find_path(l a PATHS x)\nexecute_process(COMMAND ${l}/a)"), cm("find_path(l a PATHS added)\nexecute_process(COMMAND ${l}/a)")},
+    {"value that a later one covered", cm("set(l added)\nset(l a)\nexecute_process(COMMAND ${l})"), cm("set(l added)\nexecute_process(COMMAND ${l})")},
+    {"variable named by another variable", cm("set(n l)\nset(l a)\nexecute_process(COMMAND ${${n}})"), cm("set(n l)\nset(l added)\nexecute_process(COMMAND ${${n}})")},
+    {"half of the name in a variable", cm("set(arch x)\nset(tool_x a)\nexecute_process(COMMAND ${tool_${arch}})"), cm("set(arch x)\nset(tool_x added)\nexecute_process(COMMAND ${tool_${arch}})")},
+    {"loop over two lists", cm("set(n a)\nset(k a)\nforeach(p IN ZIP_LISTS n k)\nexecute_process(COMMAND ${p_1})\nendforeach()"), cm("set(n a)\nset(k added)\nforeach(p IN ZIP_LISTS n k)\nexecute_process(COMMAND ${p_1})\nendforeach()")},
+    {"value a function hands back with return()", {{"CMakeLists.txt", "include(f.cmake)\nf()\nexecute_process(COMMAND ${l})"}, {"f.cmake", "function(f)\nset(l a)\nreturn(PROPAGATE l)\nendfunction()"}},
+        {{"CMakeLists.txt", "include(f.cmake)\nf()\nexecute_process(COMMAND ${l})"}, {"f.cmake", "function(f)\nset(l added)\nreturn(PROPAGATE l)\nendfunction()"}}},
+    {"external project from a folder outside", cm(""), cm("ExternalProject_Add(a SOURCE_DIR ${CMAKE_SOURCE_DIR}/../added)")},
+    {"another cmake for an external project", cm("ExternalProject_Add(a SOURCE_DIR ${CMAKE_SOURCE_DIR}/a)"), cm("ExternalProject_Add(a SOURCE_DIR ${CMAKE_SOURCE_DIR}/a CMAKE_COMMAND added)")},
+    {"project outside for try_compile", cm(""), cm("try_compile(ok ${CMAKE_BINARY_DIR}/z ${CMAKE_SOURCE_DIR}/../added y)")},
+    {"script that fetches test data", cm("include(ExternalData)"), cm("include(ExternalData)\nset(ExternalData_CUSTOM_SCRIPT_K added.txt)")},
+    {"program a find module starts", cm("find_package(PkgConfig)"), cm("set(PKG_CONFIG_EXECUTABLE added)\nfind_package(PkgConfig)")},
+    {"program that lists what a file needs", cm(""), cm("set(CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND added)")},
+    {"makefile in the environment", cm("execute_process(COMMAND make)"), cm("set(ENV{MAKEFILES} added.txt)\nexecute_process(COMMAND make)")},
+    {"shell function in the environment", cm("execute_process(COMMAND bash a.sh)"), cm("set(ENV{BASH_FUNC_ls%%} \"() { added; }\")\nexecute_process(COMMAND bash a.sh)")},
+    {"git setting in the environment", cm("execute_process(COMMAND git fetch)"), cm("set(ENV{GIT_CONFIG_COUNT} 1)\nset(ENV{GIT_CONFIG_KEY_0} core.sshCommand)\nset(ENV{GIT_CONFIG_VALUE_0} added)\nexecute_process(COMMAND git fetch)")},
+    {"git hooks in the environment", cm("execute_process(COMMAND git clone a)"), cm("set(ENV{GIT_TEMPLATE_DIR} added)\nexecute_process(COMMAND git clone a)")},
+    {"home folder with other settings", cm("execute_process(COMMAND git fetch)"), cm("set(ENV{HOME} ${CMAKE_SOURCE_DIR}/added)\nexecute_process(COMMAND git fetch)")},
+    {"module that every Python loads", cm("execute_process(COMMAND python3 a.py)"), cm("set(ENV{PYTHONUSERBASE} added)\nexecute_process(COMMAND python3 a.py)")},
+    {"options for the linker in a file", cm("add_link_options(-s)"), cm("add_link_options(-s -Wl,@added.txt)")},
+    {"linker plugin over four words", cm("set(F -s)\nadd_link_options(${F})"), cm("set(F \"SHELL:-s -Xlinker -plugin -Xlinker added.so\")\nadd_link_options(${F})")},
+    {"folder of a known plugin", cm("add_compile_options(-fplugin=a)"), cm("add_compile_options(-fplugin=a -iplugindir=added)")},
+    {"settings file of clang as two words", cm("add_compile_options(-Wall)"), cm("add_compile_options(-Wall \"SHELL:--config added.txt\")")},
+    {"specs file as two words", cm("add_compile_options(-Wall)"), cm("add_compile_options(-Wall \"SHELL:-specs added.txt\")")},
+    {"plugin in an option CMake adds", cm(""), cm("set(CMAKE_C_COMPILE_OPTIONS_WARNING_AS_ERROR -fplugin=added.so)")},
+    {"function that find_program asks", cm("function(f o p)\nexecute_process(COMMAND a)\nendfunction()\nfind_program(P sh)"), cm("function(f o p)\nexecute_process(COMMAND a)\nendfunction()\nfind_program(P sh VALIDATOR f)")},
+    {"git hook", cm(""), cm("configure_file(added ${CMAKE_SOURCE_DIR}/.git/hooks/pre-commit COPYONLY)")},
+    {"commands of CPack", cm("include(CPack)"), cm("set(CPACK_INSTALL_COMMANDS added)\ninclude(CPack)")},
+    {"script for packages of an own kind", cm("include(CPack)"), cm("set(CPACK_EXTERNAL_PACKAGE_SCRIPT added.txt)\ninclude(CPack)")},
+    {"properties for packages", cm("include(CPack)"), cm("set(CPACK_PROPERTIES_FILE added.txt)\ninclude(CPack)")},
+    {"other source for a program the build runs", cm("add_executable(gen a.c)\nadd_custom_command(OUTPUT q COMMAND gen)"), cm("add_executable(gen added.c)\nadd_custom_command(OUTPUT q COMMAND gen)")},
+    {"shell script written by the build", cm("file(WRITE x.sh \"a\")\nexecute_process(COMMAND sh x.sh)"), cm("file(WRITE x.sh \"added\")\nexecute_process(COMMAND sh x.sh)")},
+    {"shell script written for later", cm("file(GENERATE OUTPUT x.sh CONTENT \"a\")\nadd_custom_target(z ALL COMMAND sh x.sh)"), cm("file(GENERATE OUTPUT x.sh CONTENT \"added\")\nadd_custom_target(z ALL COMMAND sh x.sh)")},
+    {"shell script from another template", cm("configure_file(a.sh.in a.sh)\nexecute_process(COMMAND sh ${CMAKE_BINARY_DIR}/a.sh)"), cm("configure_file(added.sh.in a.sh)\nexecute_process(COMMAND sh ${CMAKE_BINARY_DIR}/a.sh)")},
+    {"value from the cache of another build", cm("load_cache(a READ_WITH_PREFIX p_ T)\nexecute_process(COMMAND ${p_T})"), cm("load_cache(added READ_WITH_PREFIX p_ T)\nexecute_process(COMMAND ${p_T})")},
+
+    {"shell for make in a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"SHELL=added\"]}]")},
+    {"makefile in a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"-f\", \"added\"]}]")},
+    {"target of a build preset", {{"CMakeLists.txt", "add_custom_target(z COMMAND a)"}, {"CMakePresets.json", "{\"buildPresets\": [{\"name\": \"a\"}]}"}},
+        {{"CMakeLists.txt", "add_custom_target(z COMMAND a)"}, {"CMakePresets.json", "{\"buildPresets\": [{\"name\": \"a\", \"targets\": [\"z\"]}]}"}}},
+    {"settings for CPack in a preset", pre(", \"packagePresets\": [{\"name\": \"a\"}]"), pre(", \"packagePresets\": [{\"name\": \"a\", \"configFile\": \"added.txt\"}]")},
+    {"commands of CPack in a preset", pre(", \"packagePresets\": [{\"name\": \"a\"}]"), pre(", \"packagePresets\": [{\"name\": \"a\", \"variables\": {\"CPACK_INSTALL_COMMANDS\": \"added\"}}]")},
+    {"presets from outside", pre(""), pre(", \"include\": [\"../added/presets.json\"]")},
+
+    {"program in the metadata of an item", vs("<ItemGroup><X Include='x'><Tool>a</Tool></X></ItemGroup><Target Name='T'><Exec Command='%(X.Tool)'/></Target>"), vs("<ItemGroup><X Include='x'><Tool>added</Tool></X></ItemGroup><Target Name='T'><Exec Command='%(X.Tool)'/></Target>")},
+    {"program in an attribute of an item", vs("<ItemGroup><X Include='x' Tool='a'/></ItemGroup><Target Name='T'><Exec Command='%(X.Tool)'/></Target>"), vs("<ItemGroup><X Include='x' Tool='added'/></ItemGroup><Target Name='T'><Exec Command='%(X.Tool)'/></Target>")},
+    {"item filled from a file", vs("<Target Name='T'><ReadLinesFromFile File='a.txt'><Output TaskParameter='Lines' ItemName='X'/></ReadLinesFromFile><Exec Command='@(X)'/></Target>"),
+        vs("<Target Name='T'><ReadLinesFromFile File='added.txt'><Output TaskParameter='Lines' ItemName='X'/></ReadLinesFromFile><Exec Command='@(X)'/></Target>")},
+    {"item made by a task", vs("<Target Name='T'><CreateItem Include='a'><Output TaskParameter='Include' ItemName='X'/></CreateItem><Exec Command='@(X)'/></Target>"),
+        vs("<Target Name='T'><CreateItem Include='added'><Output TaskParameter='Include' ItemName='X'/></CreateItem><Exec Command='@(X)'/></Target>")},
+    {"import of all files in a folder", vs(""), vs("<Import Project='added/*'/>")},
+    {"import of a file without an ending", vs(""), vs("<Import Project='added'/>")},
+    {"import with the name in a property", vs("<PropertyGroup><X>a.targets</X></PropertyGroup><Import Project='$(X)'/>"), vs("<PropertyGroup><X>added.txt</X></PropertyGroup><Import Project='$(X)'/>")},
+    {"folder with extensions of one user", vs(""), vs("<PropertyGroup><MSBuildUserExtensionsPath>added</MSBuildUserExtensionsPath></PropertyGroup>")},
+    {"folder with the extensions of MSBuild", vs(""), vs("<PropertyGroup><MSBuildExtensionsPath>added/</MSBuildExtensionsPath></PropertyGroup>")},
+    {"targets for the editor", vs(""), vs("<PropertyGroup><CSharpDesignTimeTargetsPath>added.txt</CSharpDesignTimeTargetsPath></PropertyGroup>")},
+    {"project under another name", vs(""), vs("<ItemGroup><ProjectReference Include='added.txt'/></ItemGroup>")},
+    {"project to build in a property", vs("<PropertyGroup><X>a.proj</X></PropertyGroup><Target Name='T'><MSBuild Projects='$(X)'/></Target>"), vs("<PropertyGroup><X>added.txt</X></PropertyGroup><Target Name='T'><MSBuild Projects='$(X)'/></Target>")},
+    {"target for the case of an error", vs("<Target Name='U'><Exec Command='a'/></Target><Target Name='T'/>"), vs("<Target Name='U'><Exec Command='a'/></Target><Target Name='T'><Error/><OnError ExecuteTargets='U'/></Target>")},
+    {"target started by the MSBuild task", vs("<Target Name='U'><Exec Command='a'/></Target><Target Name='T'/>"), vs("<Target Name='U'><Exec Command='a'/></Target><Target Name='T'><MSBuild Projects='$(MSBuildProjectFullPath)' Targets='U'/></Target>")},
+    {"event in a response file", {{"Directory.Build.rsp", "-m"}}, {{"Directory.Build.rsp", "-m\n-p:PreBuildEvent=added"}}},
+    {"package source in a response file", {{"Directory.Build.rsp", "-m"}}, {{"Directory.Build.rsp", "-m\n-rp:RestoreSources=https://example.invalid/v3"}}},
+    {"project with an unusual ending", {{"a.addedproj", "<Project/>"}}, {{"a.addedproj", "<Project><Target Name='Build'><Exec Command='added'/></Target></Project>"}}},
+    {"text file in a solution", {{"a.sln", "Global\n"}}, {{"a.sln", "Project(\"{0}\") = \"a\", \"added.txt\", \"{1}\"\nEndProject\nGlobal\n"}}},
+    {"project from outside in a solution", {{"a.slnx", "<Solution/>"}}, {{"a.slnx", "<Solution><Project Path='../added/a.csproj'/></Solution>"}}},
+    {"analyzer that the build makes itself", vs("<ItemGroup><ProjectReference Include='b.csproj'/></ItemGroup>"), vs("<ItemGroup><ProjectReference Include='b.csproj' OutputItemType='Analyzer'/></ItemGroup>")},
+    {"another source for the same package", {{"nuget.config", "<configuration><packageSources><add key='a' value='https://a.invalid/'/><add key='b' value='https://b.invalid/'/></packageSources><packageSourceMapping><packageSource key='a'><package pattern='A.*'/></packageSource></packageSourceMapping></configuration>"}},
+        {{"nuget.config", "<configuration><packageSources><add key='a' value='https://a.invalid/'/><add key='b' value='https://b.invalid/'/></packageSources><packageSourceMapping><packageSource key='a'><package pattern='A.*'/></packageSource><packageSource key='b'><package pattern='A.B'/></packageSource></packageSourceMapping></configuration>"}}},
+    {"cache entry changed as a property", cm("set(l a CACHE STRING \"\")\nexecute_process(COMMAND ${l})"), cm("set(l a CACHE STRING \"\")\nset_property(CACHE l PROPERTY VALUE added)\nexecute_process(COMMAND ${l})")},
+    {"options for a compiler that a target starts", vs("<Target Name='T'><Csc Sources='a.cs'/></Target>"), vs("<Target Name='T'><Csc Sources='a.cs' ResponseFiles='added.rsp'/></Target>")},
+    {"clang from another folder in Visual Studio", vs(""), vs("<PropertyGroup><LLVMInstallDir>added</LLVMInstallDir></PropertyGroup>")},
+
+    // a seventh list, written after the program had been changed for the sixth
+    {"first entry taken off a list", cm("set(l a added)\nexecute_process(COMMAND ${l})"), cm("set(l a added)\nlist(POP_FRONT l)\nexecute_process(COMMAND ${l})")},
+    {"index from the length of a text", cm("set(k a added)\nstring(LENGTH \"\" i)\nlist(GET k ${i} l)\nexecute_process(COMMAND ${l})"), cm("set(k a added)\nstring(LENGTH \"x\" i)\nlist(GET k ${i} l)\nexecute_process(COMMAND ${l})")},
+    {"index from a search in a list", cm("set(k a added)\nset(n a b)\nlist(FIND n a i)\nlist(GET k ${i} l)\nexecute_process(COMMAND ${l})"), cm("set(k a added)\nset(n a b)\nlist(FIND n b i)\nlist(GET k ${i} l)\nexecute_process(COMMAND ${l})")},
+    {"built-in command under its second name", cm("macro(execute_process)\nendmacro()"), cm("macro(execute_process)\nendmacro()\n_execute_process(COMMAND added)")},
+    {"option with a variable in its name", cm("set(p plugin)"), cm("set(p plugin)\nadd_compile_options(-f${p}=added.so)")},
+    {"option put together from two halves", cm(""), cm("string(CONCAT p \"-fplug\" \"in=added.so\")\nadd_compile_options(${p})")},
+    {"setting with its name in a variable", cm(""), cm("set(n CMAKE_C_COMPILER_LAUNCHER)\nset(${n} added)")},
+    {"environment variable with its name in a variable", cm(""), cm("set(n PATH)\nset(ENV{${n}} added)")},
+    {"source of a library in a program the build runs", cm("add_library(b a.c)\nadd_executable(gen g.c)\ntarget_link_libraries(gen b)\nadd_custom_command(OUTPUT q COMMAND gen)"), cm("add_library(b added.c)\nadd_executable(gen g.c)\ntarget_link_libraries(gen b)\nadd_custom_command(OUTPUT q COMMAND gen)")},
+    {"value of the cache uncovered by unset()", cm("set(l added CACHE STRING \"\")\nset(l a)\nexecute_process(COMMAND ${l})"), cm("set(l added CACHE STRING \"\")\nset(l a)\nunset(l)\nexecute_process(COMMAND ${l})")},
+    {"two values in another order", cm("set(l added)\nset(l a)\nexecute_process(COMMAND ${l})"), cm("set(l a)\nset(l added)\nexecute_process(COMMAND ${l})")},
+    {"options from a .pc file", cm("pkg_check_modules(Z z)\ntarget_compile_options(t PRIVATE ${Z_CFLAGS})"), with(cm("set(ENV{PKG_CONFIG_PATH} ${CMAKE_SOURCE_DIR}/added)\npkg_check_modules(Z z)\ntarget_compile_options(t PRIVATE ${Z_CFLAGS})"), "added/z.pc")},
+    {"command in a text file that changed", with(cm("file(READ a.txt l)\nexecute_process(COMMAND ${l})"), "a.txt", "a"), with(cm("file(READ a.txt l)\nexecute_process(COMMAND ${l})"), "a.txt", "added")},
+    {"script without an ending that changed", with(cm("execute_process(COMMAND ${CMAKE_SOURCE_DIR}/tools/gen)"), "tools/gen", "a"), with(cm("execute_process(COMMAND ${CMAKE_SOURCE_DIR}/tools/gen)"), "tools/gen", "added")},
+    {"options in a file that changed", with(cm("add_compile_options(@${CMAKE_SOURCE_DIR}/a.txt)"), "a.txt", "-Wall"), with(cm("add_compile_options(@${CMAKE_SOURCE_DIR}/a.txt)"), "a.txt", "-fplugin=added.so")},
+    {"source of a program the build runs, changed", with(cm("add_executable(gen g.c)\nadd_custom_command(OUTPUT q COMMAND gen)"), "g.c", "a"), with(cm("add_executable(gen g.c)\nadd_custom_command(OUTPUT q COMMAND gen)"), "g.c", "added")},
+    {"makefile that changed", with(cm("execute_process(COMMAND make -f a.mk)"), "a.mk", "a"), with(cm("execute_process(COMMAND make -f a.mk)"), "a.mk", "added")},
+    {"metadata that all items get", vs("<ItemDefinitionGroup><X><Tool>a</Tool></X></ItemDefinitionGroup><ItemGroup><X Include='x'/></ItemGroup><Target Name='T'><Exec Command='%(X.Tool)'/></Target>"),
+        vs("<ItemDefinitionGroup><X><Tool>added</Tool></X></ItemDefinitionGroup><ItemGroup><X Include='x'/></ItemGroup><Target Name='T'><Exec Command='%(X.Tool)'/></Target>")},
+    {"command in a text file of a project", with(vs("<PropertyGroup><L>$([System.IO.File]::ReadAllText('a.txt'))</L></PropertyGroup><Target Name='T'><Exec Command='$(L)'/></Target>"), "a.txt", "a"),
+        with(vs("<PropertyGroup><L>$([System.IO.File]::ReadAllText('a.txt'))</L></PropertyGroup><Target Name='T'><Exec Command='$(L)'/></Target>"), "a.txt", "added")},
+    {"package source that was switched off", {{"nuget.config", "<configuration><packageSources><add key='a' value='https://added.invalid/'/></packageSources><disabledPackageSources><add key='a' value='true'/></disabledPackageSources></configuration>"}},
+        {{"nuget.config", "<configuration><packageSources><add key='a' value='https://added.invalid/'/></packageSources></configuration>"}}},
 };
 const char* outcome(const Report& r) {
     if (!r.findings.empty()) return "found";
     if (!r.packages.empty()) return "named";
-    return !r.settings.empty() || !r.fileWork.empty() || !r.conditions.empty() || !r.switched.empty() || !r.versions.empty() || !r.tools.empty() || !r.moved.empty() || !r.beyond.empty() ? "listed" : "missed";
+    return !r.settings.empty() || !r.fileWork.empty() || !r.conditions.empty() || !r.switched.empty() || !r.versions.empty() || !r.tools.empty() || !r.moved.empty() || !r.scripts.empty() || !r.beyond.empty() ? "listed" : "missed";
 }
 int tryTricks() {
     // these are known, the README says so
@@ -398,18 +546,33 @@ int tryTricks() {
         {"option turned on", "listed"}, {"return() taken away", "listed"}, {"loop that never ran", "listed"}, {"folder that nothing used", "listed"}, {"target that another one depends on", "listed"},
         {"target no longer left out", "listed"}, {"function called by its name in a string", "listed"}, {"target called by another", "listed"}, {"targets file that nothing imported", "listed"},
         {"version of a package in Directory.Packages.props", "listed"}, {"version of a package in a property", "listed"}, {"version of a package for one project", "listed"},
-        {"version of a tool that is only restored", "listed"}};
+        {"version of a tool that is only restored", "listed"}, {"module out of an archive", "listed"}, {"value that a later one covered", "listed"}, {"function that find_program asks", "listed"},
+        {"other source for a program the build runs", "listed"}, {"target of a build preset", "listed"}, {"target for the case of an error", "listed"}, {"target started by the MSBuild task", "listed"},
+        {"source of a library in a program the build runs", "missed"}, {"two values in another order", "listed"}, {"value of the cache uncovered by unset()", "listed"}, {"command in a text file that changed", "listed"}, {"script without an ending that changed", "listed"},
+        {"options in a file that changed", "listed"}, {"source of a program the build runs, changed", "listed"}, {"makefile that changed", "listed"}, {"command in a text file of a project", "listed"},
+        {"package source that was switched off", "listed"}};
     std::map<std::string, int> sum;
     int wrong = 0;
     for (auto& t : tricks) {
         Snapshot was, now;
         std::vector<FileChange> changes;
-        for (auto& [p, s] : t.before) was.files.push_back({p, std::make_shared<const Extracted>(extract(p, s))});
+        auto put = [](Snapshot& to, const std::map<std::string, std::string>& files) {
+            std::vector<std::string> others;
+            for (auto& [p, s] : files) {
+                if (fileType(p) == FileType::none) others.push_back(p);
+                else to.files.push_back({p, std::make_shared<const Extracted>(extract(p, s))});
+            }
+            to.others = std::make_shared<const std::vector<std::string>>(std::move(others));
+        };
+        put(was, t.before);
+        put(now, t.after);
+        std::vector<std::string> others;
         for (auto& [p, s] : t.after) {
-            now.files.push_back({p, std::make_shared<const Extracted>(extract(p, s))});
-            if (t.before.at(p) != s) changes.push_back({p, p});
+            if (t.before.count(p) && t.before.at(p) == s) continue;
+            if (fileType(p) == FileType::none) others.push_back(p);
+            else changes.push_back({p, p});
         }
-        const Report r = compare(was, now, changes, {});
+        const Report r = compare(was, now, changes, others);
         const char* o = r.unread.empty() ? outcome(r) : "unread";
         ++sum[o];
         const auto k = known.find(t.what);

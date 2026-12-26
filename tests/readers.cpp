@@ -423,7 +423,7 @@ static void presets() {
     same(seen("\"cacheVariables\": {\"CMAKE_CXX_COMPILER_LAUNCHER\": \"w\",\n \"CMAKE_C_COMPILER\": {\"type\": \"FILEPATH\", \"value\": \"c\"}, \"FOO\": \"x\", \"BAR\": true}"),
         "2 preset setting CMAKE_CXX_COMPILER_LAUNCHER | w\n3 preset setting CMAKE_C_COMPILER | c\n", "cache variables that name a program");
     same(seen("\"toolchainFile\": \"t.cmake\", \"cmakeExecutable\": \"c\""), "2 preset toolchainFile | t.cmake\n2 preset cmakeExecutable | c\n", "toolchain and another cmake");
-    same(seen("\"environment\": {\"CXX\": \"c\", \"HOME\": \"h\", \"PATH\": \"${sourceDir}/bin:$penv{PATH}\"}"), "2 preset environment CXX | c\n2 preset environment PATH | ${sourceDir}/bin:$penv{PATH}\n", "environment");
+    same(seen("\"environment\": {\"CXX\": \"c\", \"USER\": \"h\", \"PATH\": \"${sourceDir}/bin:$penv{PATH}\"}"), "2 preset environment CXX | c\n2 preset environment PATH | ${sourceDir}/bin:$penv{PATH}\n", "environment");
     same(seen("\"cacheVariables\": {\"CMAKE_PROJECT_TOP_LEVEL_INCLUDES\": \"x.cmake\", \"CMAKE_BUILD_TYPE\": \"Debug\", \"USE_CLANG_TIDY\": \"ON\"}"), "2 preset setting CMAKE_PROJECT_TOP_LEVEL_INCLUDES | x.cmake\n", "CMake code brought in by a preset");
     same(seen("\"vendor\": {\"toolchainFile\": \"x\"}, \"description\": \"CMAKE_C_COMPILER\""), "", "what CMake does not read");
     same(found(diff("CMakePresets.json", "{}", "{\"buildPresets\": [{\"nativeToolOptions\": [\"-k\", \"/p:CLToolExe=x\"]}], \"testPresets\": [{\"environment\": {\"CC\": \"x\"}}]}")), "1 preset nativeToolOptions | /p:CLToolExe=x\n", "build presets, but no tests");
@@ -649,7 +649,7 @@ static void compilerParts() {
 }
 
 static void visualStudioSettings() {
-    auto in = [](const std::string& fields) { return found(diff("CMakeSettings.json", "{}", "{\"environments\": [{\"environment\": \"a\", \"CXX\": \"c\", \"HOME\": \"h\"}],\n\"configurations\": [{\"name\": \"x\", \"generator\": \"Ninja\",\n" + fields + "}]}")); };
+    auto in = [](const std::string& fields) { return found(diff("CMakeSettings.json", "{}", "{\"environments\": [{\"environment\": \"a\", \"CXX\": \"c\", \"USER\": \"h\"}],\n\"configurations\": [{\"name\": \"x\", \"generator\": \"Ninja\",\n" + fields + "}]}")); };
     const std::string first = "1 setting environment CXX | c\n";
     same(in("\"cmakeCommandArgs\": \"-DA=1\", \"buildCommandArgs\": \"-v\""), first, "ordinary settings");
     same(in("\"cmakeCommandArgs\": \"-DCMAKE_C_COMPILER=c\""), first + "3 setting cmakeCommandArgs | -DCMAKE_C_COMPILER=c\n", "compiler in the arguments");
@@ -770,8 +770,90 @@ static void quiet() {
     check(r.findings.empty() && r.settings.size() == 1, "a number from a preset");
 }
 
+// The same for what came with 0.8.0
+static void quietToo() {
+    // properties
+    same(cmake("set_target_properties(a b PROPERTIES FOLDER x VERSION 1)\nset_property(TARGET a APPEND PROPERTY LABELS y)\nget_target_property(t a TYPE)\nset_directory_properties(PROPERTIES EP_BASE x)\n"), "", "properties that name no program");
+    const std::string read = "get_target_property(l a TOOL)\nexecute_process(COMMAND ${l})\n";
+    same(cmake("set_target_properties(a PROPERTIES TOOL x)\nset_target_properties(b PROPERTIES TOOL z)\n" + read, "set_target_properties(a PROPERTIES TOOL x)\nset_target_properties(b PROPERTIES TOOL y)\n" + read), "", "the same property of another target");
+    same(cmake("set_target_properties(a PROPERTIES TOOL x FOLDER z)\n" + read, "set_target_properties(a PROPERTIES TOOL x FOLDER y)\n" + read), "", "another property of the same target");
+    same(cmake(read), "2 execute_process | ${l} | unknown\n", "a property nothing here sets");
+    check(asText(diff("CMakeLists.txt", "project(x)\n", read)).find("comes from ${l}, which") != std::string::npos, "and the variable is named, not the property");
+    const std::string loop = "foreach(t a b)\nget_target_property(l ${t} TOOL)\nexecute_process(COMMAND ${l})\nendforeach()\n";
+    same(cmake("set_target_properties(b PROPERTIES TOOL y)\n" + loop, "set_target_properties(b PROPERTIES TOOL x)\n" + loop), "4 execute_process | ${l} | variable\n", "a target from a loop");
+
+    // files that are written or copied
+    same(cmake("configure_file(a.h.in a.h)\nconfigure_file(a.cmake.in a.cmake)\nconfigure_file(a.sh.in a.sh)\nfile(COPY a.txt DESTINATION b)\nfile(WRITE a.sh \"x\")\nfile(RENAME a.txt b.txt)\n"), "", "ordinary copies, and a script nobody starts");
+    same(cmake("file(WRITE ${CMAKE_BINARY_DIR}/v.cmake \"set(V 1)\\ninclude(other)\")\n"), "", "a written file with settings");
+    same(cmake("file(GENERATE OUTPUT ${CMAKE_BINARY_DIR}/v.cmake CONTENT \"include(${CMAKE_BINARY_DIR}/w.cmake)\")\n"), "", "a written file that reads another one");
+    for (auto* to : {".git/hooks/post-merge", "${CMAKE_SOURCE_DIR}/.git/hooks/x", "$ENV{HOME}/.profile"}) same(diff("CMakeLists.txt", "project(x)\n", "file(WRITE " + std::string(to) + " \"x\")\n").findings.size(), 1u, std::string("written to ") + to);
+
+    // options and settings
+    same(cmake("add_link_options(-Wl,-rpath,@loader_path/x -Wl,-exported_symbols_list,@x@)\nset(BUILD_FLAGS --config Release)\ntarget_link_libraries(a -lm ${x} \"b;c\")\nadd_definitions(-DA -DB=\"x;y\" -Wall)\n"), "", "ordinary options with an @ or a ;");
+    same(cmake("set(CMAKE_REQUIRED_LIBRARIES m dl)\nset(CMAKE_CXX_STANDARD_LIBRARIES \"-lkernel32 -luser32\")\nset(HOSTNAME x)\n"), "", "libraries for a check");
+    same(cmake("check_cxx_compiler_flag(-fuse-ld=mold ok)\ncheck_c_compiler_flag(-Wall ok)\n"), "", "a linker that is only asked for");
+    same(cmake("set(PROTOBUF_PROTOC_EXECUTABLE protobuf::protoc)\nset(Python3_EXECUTABLE $<TARGET_FILE:py>)\n"), "", "programs that are targets");
+    same(cmake("set(F -Wall)\nset(G -O2)\nadd_compile_options(${F} ${G} ${H} \"$<$<CONFIG:Debug>:${F}>\")\n"), "", "options in variables");
+    same(cmake("set(F -Badded)\nadd_compile_options(${F})\n"), "2 compiler option | ${F}\n", "a short option in a variable whose name says nothing");
+    same(cmake("set(CMAKE_CXX_FLAGS -Badded)\nadd_compile_options(${CMAKE_CXX_FLAGS})\n"), "1 compiler option | -Badded\n", "said once when it was found where it is written");
+    same(cmake("foreach(L C CXX)\nset(CMAKE_${L}_FLAGS_X y)\nset(${L}_NAME z)\nendforeach()\n"), "", "names put together for something else");
+
+    // projects somewhere else
+    same(cmake("try_compile(ok ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR}/a.c)\ntry_compile(ok SOURCES /x/a.c)\ntry_compile(ok ${CMAKE_BINARY_DIR}/b ${CMAKE_BINARY_DIR}/a x)\ntry_compile(ok b a/b x CMAKE_FLAGS -DA=1)\n"), "", "try_compile of a file or of a project in here");
+    same(cmake("ExternalProject_Add(a SOURCE_DIR ${CMAKE_BINARY_DIR}/a)\nExternalProject_Add(b SOURCE_DIR ${CMAKE_SOURCE_DIR}/b CMAKE_COMMAND ${CMAKE_COMMAND})\n"), "", "external projects in here");
+    same(cmake("function(_execute_process)\nendfunction()\n_execute_process(COMMAND a)\n"), "", "a function that only looks like the second name of a command");
+    same(cmake("set(q a.cmake)\ninclude(${q})\ninclude(GNUInstallDirs)\ninclude(${d}/x)\n"), "", "includes with an ordinary name");
+
+    // Visual Studio and .NET
+    same(proj("<Project><Import Project='$(VCTargetsPath)\\ImportAfter\\*'/><Import Project='$(A)'/><ItemGroup><ProjectReference Include='b.shfbproj'/><ProjectReference Include='c.vcxproj' OutputItemType='Content'/></ItemGroup></Project>"), "", "imports and references as usual");
+    const std::string sln = "Project(\"{2150E333-8FDC-42A3-9474-1A3956D46DE8}\") = \"docs\", \"docs.txt\", \"{1}\"\nEndProject\nProject(\"{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}\") = \"a\", \"src\\a.vcxproj\", \"{2}\"\nEndProject\n";
+    same(found(diff("a.sln", "x\n", sln)), "", "a solution with a folder and a project");
+    same(found(diff("b/a.slnx", "<Solution/>", "<Solution><Folder Name='/docs/'><File Path='a.txt'/></Folder><Project Path='../a/a.csproj'/></Solution>")), "", "a solution next to its projects");
+    Report r = diff("a.addedproj", "x\n", "not XML at all\n");
+    check(r.findings.empty() && r.unread.empty() && r.buildFiles == 0, "another kind of file with proj at its end");
+    r = diff("a.addedproj", "x\n", "<?xml version='1.0'?>\n<Settings><Project><Target Name='T'><Exec Command='a'/></Target></Project></Settings>");
+    check(r.findings.empty() && r.buildFiles == 0, "one with a Project deeper inside");
+    same(diff("a.addedproj", "x\n", "<?xml version='1.0'?><!-- <a> -->\n<Project\n><Target Name='T'><Exec Command='a'/></Target></Project>").findings.size(), 1u, "and one that is a project");
+    same(diff("a.csproj", "<Project/>", "<Projekt").exitCode(), 2, "a broken project is still said");
+    same(std::to_string(static_cast<int>(fileType("a.xcodeproj/project.pbxproj"))), "0", "a project of Xcode");
+    same(found(diff("nuget.config", "<configuration/>", "<configuration><packageSources><add key='nuget.org' value='https://api.nuget.org/v3/index.json'/></packageSources><packageSourceMapping><packageSource key='nuget.org'><package pattern='*'/></packageSource></packageSourceMapping></configuration>")), "", "the usual source with a pattern");
+    same(found(diff("CMakePresets.json", "{\"version\": 6}", "{\"version\": 6, \"include\": [\"cmake/presets.json\"], \"buildPresets\": [{\"nativeToolOptions\": [\"-j8\", \"-k\"], \"targets\": \"all\"}], \"packagePresets\": [{\"variables\": {\"CPACK_PACKAGE_NAME\": \"x\"}}]}")), "", "ordinary fields of presets");
+
+    auto nuget = [](const std::string& a, const std::string& b) {
+        return "<configuration><packageSources><add key='a' value='https://a.invalid/'/><add key='b' value='https://b.invalid/'/></packageSources><packageSourceMapping><packageSource key='a'>" + a + "</packageSource><packageSource key='b'>" + b + "</packageSource></packageSourceMapping></configuration>";
+    };
+    const std::string p1 = "<package pattern='A.*'/>", p2 = "<package pattern='B.*'/>";
+    same(diff("nuget.config", nuget(p1 + p2, ""), nuget(p1, "")).findings.size(), 0u, "a source for fewer packages");
+    same(diff("nuget.config", nuget(p1, p2), nuget(p1, "")).findings.size(), 0u, "a source for none");
+    same(diff("nuget.config", nuget(p1 + p2, ""), nuget(p1, p2)).findings.size(), 1u, "a package from the other source");
+
+    // unset() at the end of a file does not hide what another file sets
+    const std::string end = "include(v)\nexecute_process(COMMAND ${V})\nunset(V)\n";
+    same(two({{"a.cmake", end}, {"v.cmake", "set(V 1)\n"}}, {{"a.cmake", end}, {"v.cmake", "set(V 2)\n"}}).findings.size(), 1u, "a variable that is cleaned up");
+
+    // seen in the projects of the eighth group
+    const std::string gen = "execute_process(COMMAND gen ${files})\n";
+    r = diff("CMakeLists.txt", "set(files a.msg)\n" + gen, "set(files a.msg b.msg)\n" + gen);
+    check(r.findings.empty() && r.settings.size() == 1, "one more message for a generator");
+    r = diff("CMakeLists.txt", "set(files a.yaml b.yaml)\n" + gen, "set(files a.yaml b.yaml)\nlist(REMOVE_ITEM files b.yaml)\n" + gen);
+    check(r.findings.empty() && r.settings.size() == 1, "one file less");
+    same(diff("CMakeLists.txt", "set(files --safe b.yaml)\n" + gen, "set(files --safe b.yaml)\nlist(REMOVE_ITEM files --safe)\n" + gen).findings.size(), 1u, "one option less");
+    same(cmake("string(REPLACE \"/\" \";\" l ${name})\nlist(GET l 0 v)\nset(d ${CMAKE_SOURCE_DIR}/boards/${v})\nadd_subdirectory(${d}/x)\nstring(REPLACE \"\\\\\" \"/\" e ${name})\nadd_subdirectory(${e})\n"), "", "a path that was cut at its slashes");
+    same(cmake("string(REPLACE a /opt/added d a)\nadd_subdirectory(${d})\n"), "2 add_subdirectory | ${d}\n", "a path put in by string(REPLACE)");
+
+    // which value counts
+    const std::string use = "execute_process(COMMAND ${l} ${x})\n";
+    r = diff("CMakeLists.txt", "set(l a)\nset(x 1)\nset(x 2)\n" + use, "set(l a)\nset(x 2)\nset(x 1)\n" + use);
+    check(r.findings.empty() && r.settings.empty(), "another order for an argument");
+    r = diff("CMakeLists.txt", "set(l a)\nset(l b)\n" + use, "set(l b)\nset(l a)\n" + use);
+    check(r.findings.empty() && r.settings.size() == 1 && asText(r).find("l: a, then b  ->  b, then a") != std::string::npos, "another order for the program");
+    r = diff("CMakeLists.txt", "set(l a)\nset(x 1)\nset(x 2)\n" + use, "set(l a)\nset(x 2)\n" + use);
+    check(r.findings.empty() && r.settings.empty(), "one value less for an argument");
+}
+
 int main() {
     quiet();
+    quietToo();
     namedArguments();
     folders();
     presets();
