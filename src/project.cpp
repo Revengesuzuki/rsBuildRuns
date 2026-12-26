@@ -74,7 +74,10 @@ Project::Project(const Snapshot& s) : files(s.files), others(s.others) {
         byName[lower(lastPart(files[i].path))].push_back(f);
         const FileType type = fileType(files[i].path);
         for (auto& v : files[i].read->cache) given[v.name].push_back(v);
-        for (auto& c : files[i].read->commands) if (c.function >= 0 && c.need == Command::Need::place) putsFiles.insert(files[i].read->functions[static_cast<size_t>(c.function)].name);
+        for (auto& c : files[i].read->commands) if (c.function >= 0 && c.need == Command::Need::place) {
+            const Function& fn = files[i].read->functions[static_cast<size_t>(c.function)];
+            putsFiles[fn.name].push_back({&fn, c.decides});
+        }
         sought.insert(files[i].read->sought.begin(), files[i].read->sought.end());
         for (auto& [name, vs] : files[i].read->vars.all()) {
             if (type == FileType::cmake) for (auto& v : vs) if (startsWith(v.text, "find_program ")) for (auto& w : words(v.text)) asksFor.insert(lower(w));
@@ -735,14 +738,46 @@ static std::string fromThere(const Value& v) {
     return t;
 }
 
+// "a/X/b with X -> hooks" is a/hooks/b, when there is nothing in it that would have to be worked out
+static std::vector<std::string> replaced(const std::string& text) {
+    // "a b with JOIN /" is a/b
+    if (const size_t join = text.rfind(" with JOIN "); join != std::string::npos) {
+        std::string value = text.substr(0, join), by = text.substr(join + 11);
+        if (by == "\"\"") by.clear();
+        if (value.find('"') != std::string::npos || value.find(" with ") != std::string::npos || by.find('"') != std::string::npos) return {text};
+        for (size_t at = 0; (at = value.find_first_of(" ;", at)) != std::string::npos; at += by.size()) value.replace(at, 1, by);
+        return {value};
+    }
+    const size_t with = text.find(" with "), to = text.rfind(" -> ");
+    if (with == std::string::npos || to == std::string::npos || to < with + 6 || text.find_first_of("\\\"") != std::string::npos) return {text};
+    std::string value = text.substr(0, with);
+    const std::string what = text.substr(with + 6, to - with - 6), by = text.substr(to + 4);
+    if (what.empty() || what.find_first_of(" $^*+?()[]|") != std::string::npos || value.find(' ') != std::string::npos) return {text};
+    for (size_t at = 0; (at = value.find(what, at)) != std::string::npos; at += by.size()) value.replace(at, what.size(), by);
+    // what a variable in it holds can have that part as well
+    if (value.find('$') != std::string::npos) return {value, text};
+    return {value};
+}
+
 std::set<std::string> Project::filled(int file, const std::string& text) {
+    if (text.find_first_of("$@%") == std::string::npos) return {text};
+    // the same folder is asked about by many commands
+    const std::string key = std::to_string(file) + (deep ? "\x1e" + std::to_string(deep) : "") + '\x1f' + text;
+    if (auto it = known.find(key); it != known.end()) return it->second;
+    auto all = fill(file, text);
+    known.emplace(key, all);
+    return all;
+}
+
+std::set<std::string> Project::fill(int file, const std::string& text) {
     const Vars& v = read(file).vars;
     const FileType type = fileType(path(file));
     const bool ms = type == FileType::msbuild;
     std::set<std::string> out, done;
     std::vector<std::string> todo{text};
     for (size_t at; !ms && (at = todo[0].find("$CACHE{")) != std::string::npos;) todo[0].erase(at + 1, 5);
-    while (!todo.empty() && done.size() < 200) {
+    const size_t most = deep ? 12 / static_cast<size_t>(deep) : 200;
+    while (!todo.empty() && done.size() < most) {
         const std::string t = todo.back();
         todo.pop_back();
         if (!done.insert(t).second) continue;
@@ -750,16 +785,42 @@ std::set<std::string> Project::filled(int file, const std::string& text) {
         if (t.size() > 2000) { out.insert(t); continue; }
         bool any = false;
         for (auto& n : v.names(t)) {
-            std::string how = ms && n[0] == '@' ? n : (ms ? "$(" : type == FileType::presets ? "$env{" : "${") + n + (ms ? ")" : "}");
+            std::string how = ms && (n[0] == '@' || n[0] == '%') ? n : !ms && startsWith(n, "ENV{") ? "$" + n : (ms ? "$(" : type == FileType::presets ? "$env{" : "${") + n + (ms ? ")" : "}");
             size_t at = t.find(how);
             if (type == FileType::xcode) for (auto& other : {"$(" + n + ")", "$" + n}) if (at == std::string::npos) at = t.find(how = other);
             if (at == std::string::npos) continue;
+            std::vector<std::string> values, more;
+            std::string all;
             for (auto& x : lookup(file, v.key(n))) {
-                // one that only repeats itself says nothing
-                if (x.text.empty() || x.text == "\"\"" || x.text == "(unset)" || x.text.find(how) != std::string::npos) continue;
-                todo.push_back(t.substr(0, at) + (x.file.empty() || x.file == path(file) ? x.text : fromThere(x)) + t.substr(at + how.size()));
+                if (x.text.empty() || x.text == "\"\"" || x.text == "(unset)") continue;
+                // string(APPEND D .git/ho) and string(APPEND D oks)
+                if (!x.glued) all.clear();
+                if (x.text.find(how) == std::string::npos && x.text.find(' ') == std::string::npos) all += x.text;
+                if (x.glued && all.size() > x.text.size() && all.size() < 500) values.push_back(all);
+                (x.text.find(how) == std::string::npos ? values : more).push_back(x.file.empty() || x.file == path(file) ? x.text : fromThere(x));
+            }
+            // set(D ${D}/hooks), with what was in it before. One that only repeats itself says nothing.
+            const size_t plain = values.size();
+            for (auto& x : more) for (size_t i = 0; i < plain && values.size() < plain + 10; ++i) if (x != how && x.find(' ') == std::string::npos) {
+                std::string one = x;
+                for (size_t p = 0; (p = one.find(how, p)) != std::string::npos; p += values[i].size()) one.replace(p, how.size(), values[i]);
+                values.push_back(std::move(one));
+            }
+            for (auto& x : values) {
+                // the variables in front of "with JOIN" and "with X -> Y" come first
+                const size_t with = x.find(" with "), dollar = x.find('$');
+                std::set<std::string> parts{x};
+                if (with != std::string::npos && dollar < with && deep < 2 && (x.compare(with, 11, " with JOIN ") == 0 || x.find(" -> ", with) != std::string::npos)) {
+                    parts.clear();
+                    ++deep;
+                    for (auto& front : filled(file, x.substr(0, with))) if (parts.size() < 8) parts.insert(front + x.substr(with));
+                    --deep;
+                }
+                for (auto& part : parts) for (auto& one : replaced(part)) todo.push_back(t.substr(0, at) + one + t.substr(at + how.size()));
                 any = true;
             }
+            // whoever starts the build can set it as well
+            if (any && how[1] == 'E') out.insert(t);
             if (any) break;
         }
         if (!any) out.insert(t);
@@ -885,6 +946,32 @@ bool Project::outside(int file, const std::string& raw, bool here, bool built) {
     return out && (here || (target(file, t).empty() && target(file, t + "/CMakeLists.txt").empty()));
 }
 
+// "x with REPLACE a -> b" is x and b. What was looked for is no part of the value.
+static std::string withoutPatterns(const std::string& text) {
+    if (text.find(" with ") == std::string::npos) return text;
+    std::string out;
+    // a text in quotes is one word, whatever is in it
+    std::vector<std::string> all(1);
+    bool quoted = false;
+    for (char c : text) {
+        if (c == '"') quoted = !quoted;
+        if (!quoted && c == ' ') { if (!all.back().empty()) all.emplace_back(); continue; }
+        all.back() += c;
+    }
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (all[i] == "with" && i + 1 < all.size()) {
+            const std::string& how = all[i + 1];
+            if (i + 3 < all.size() && all[i + 2] == "->") { i += all[i + 3] == ";" || all[i + 3] == "\";\"" ? 3 : 2; continue; }
+            if (startsWith(how, "MATCH")) { i += 2; continue; }
+            if (how == "JOIN" && i + 2 < all.size()) { i += all[i + 2] == ";" || all[i + 2] == "\";\"" ? 2 : 1; continue; }
+            if (how == "TRANSFORM" && i + 4 < all.size() && all[i + 2] == "REPLACE") { i += 3; continue; }
+            if (how == "FILTER" || how == "REMOVE_ITEM") { i = all.size(); continue; }
+        }
+        out += (out.empty() ? "" : " ") + all[i];
+    }
+    return out;
+}
+
 void Project::judge(int file, Command& c, const Wrappers& w) {
     const Extracted& e = read(file);
     const Function* fn = c.function >= 0 ? &e.functions[static_cast<size_t>(c.function)] : nullptr;
@@ -892,17 +979,12 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
     c.values = behind(file, c.matters.empty() ? c.text : c.matters);
     if (c.cls == Command::Class::files) {
         bool plain = !e.vars.find("CMAKE_COMMAND");
-        // the pattern of string(REGEX REPLACE) is no part of the value, what it puts in is
-        auto written = [](const std::string& t) {
-            const size_t with = t.find(" with "), to = t.rfind(" -> ");
-            return with == std::string::npos || to == std::string::npos || to < with ? t : t.substr(0, with) + " " + t.substr(to + 4);
-        };
         for (auto& [n, vs] : c.values)
-            for (auto& v : vs) plain = plain && (startsWith(v.text, "find_") || !shellWord(written(v.text)));  // what find_file gives back is a path
+            for (auto& v : vs) plain = plain && (startsWith(v.text, "find_") || !shellWord(withoutPatterns(v.text)));  // what find_file gives back is a path
         // the operation itself can be in a variable
         if (const auto w = words(c.text); w.size() > 2 && w[1] == "-E" && !fileOperation(w[2]))
             for (auto& one : filled(file, w[2])) plain = plain && fileOperation(one);
-        if (plain && c.text.find('$') != std::string::npos) for (auto& t : filled(file, c.text)) for (auto& one : words(t)) if (plain && runsThere(one)) {
+        if (plain && c.text.find('$') != std::string::npos) for (auto& t : filled(file, c.text)) for (auto& one : words(withoutPatterns(t))) if (plain && (runsThere(one) || (one == "${CMAKE_COMMAND}" ? false : gitFolder(one)))) {
             plain = false;
             c.notes.push_back("not part of the build, but something else can run it from there");
         }
@@ -947,8 +1029,16 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
             if (type == FileType::msbuild || type == FileType::cmake) return runsThere(t) || (endsWith(t, "/") && gitFolder(t)) || (type == FileType::msbuild && !endsWith(c.kind, " into a folder") && !startsWith(c.kind, "folder for") && !startsWith(c.kind, "name of") && fileType(t) == FileType::msbuild);
             return c.kind == "DEPLOYMENT_LOCATION" ? t == "YES" : c.kind.find("SDK") != std::string::npos ? sdkFolder(t) : startedFolder(t);
         };
-        for (auto& t : filled(file, c.decides)) if (counts(t)) {
+        // written from something that is not read, under a name that build code has
+        auto named = [&](const std::string& t) {
+            if (c.from.empty() || t == c.decides || !(pickedUp(t) || (fileType(t) == FileType::cmake && c.from != "a text"))) return false;
+            if (startsWith(c.from, "a ")) return true;
+            const auto all = filled(file, c.from);
+            return std::all_of(all.begin(), all.end(), [](const std::string& x) { return !endsWith(x, "}") && unreadName(x); });
+        };
+        for (auto& t : filled(file, c.decides)) if (counts(t) || named(t)) {
             c.need = Command::Need::nothing;
+            if (!counts(t)) c.notes.push_back("becomes build code");
             c.notes.push_back("with its variables filled in it is " + t);
             return;
         }
@@ -1039,7 +1129,21 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
     const Extracted& e = read(file);
     std::vector<Command> out = e.commands;
     for (auto& c : e.calls) {
-        if (putsFiles.count(c.name) && std::any_of(c.args.begin(), c.args.end(), [](const std::string& a) { return runsThere(a); })) {
+        const auto puts = putsFiles.find(c.name);
+        bool there = puts != putsFiles.end() && std::any_of(c.args.begin(), c.args.end(), [](const std::string& a) { return runsThere(a); });
+        if (puts != putsFiles.end() && !there) for (auto& put : puts->second) {
+            // the folder with the arguments of this call in it
+            std::string to = put.to;
+            for (size_t i = 0; i < put.function->params.size() && i < c.args.size(); ++i) {
+                const std::string how = "${" + put.function->params[i] + "}";
+                std::string by = c.args[i];
+                if (by.size() > 1 && by[0] == '"') by = by.substr(1, by.size() - 2);
+                if (by.find(how) != std::string::npos) continue;
+                for (size_t at = 0; (at = to.find(how, at)) != std::string::npos; at += by.size()) to.replace(at, how.size(), by);
+            }
+            if (to != put.to && !there) for (auto& t : filled(file, to)) there = there || runsThere(t) || (endsWith(t, "/") && gitFolder(t));
+        }
+        if (there) {
             Command k;
             k.kind = c.name + "()";
             for (auto& a : c.args) k.text += (k.text.empty() ? "" : " ") + a;
@@ -1049,6 +1153,21 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
             k.notes.push_back("a function of this project that puts files somewhere. Something else can run what lies there");
             out.push_back(std::move(k));
             continue;
+        }
+        // f(CMAKE_C_COMPILER_LAUNCHER), when f() gives a value to what it is named
+        for (auto& a : c.args) if (buildSetting(a)) if (auto to = returned[static_cast<size_t>(file)].find(a); to != returned[static_cast<size_t>(file)].end()) {
+            Command k;
+            k.kind = "tool setting " + a;
+            k.text = c.name;
+            for (auto& x : c.args) k.text += " " + x;
+            for (auto& v : to->second) if (v.line) { k.notes.push_back("the function gives it the value " + v.text); break; }
+            k.decides = k.text;
+            k.matters = k.text + " ${" + a + "}";
+            k.line = c.line;
+            k.function = c.function;
+            k.condition = c.condition;
+            out.push_back(std::move(k));
+            break;
         }
         auto it = w.find(c.name);
         if (it == w.end()) continue;

@@ -12,7 +12,7 @@
 std::string Vars::key(std::string_view name) const { return style == Style::msbuild ? lower(name) : std::string(name); }
 
 void Vars::add(std::string_view name, std::string value, int line, Value::Scope scope, bool more, const std::string& target) {
-    values[key(name)].push_back({tidy(value), line, std::string(name), {}, scope, target, more});
+    values[key(name)].push_back({tidy(value), line, std::string(name), {}, scope, target, more, false});
 }
 
 const std::vector<Value>* Vars::find(std::string_view name) const {

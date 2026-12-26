@@ -134,7 +134,7 @@ static void cmakeFiles() {
     same(cmake("add_custom_command(OUTPUT x COMMAND ${CMAKE_COMMAND} -E copy a b && run)\n"), "1 add_custom_command | ${CMAKE_COMMAND} -E copy a b && run\n", "a second command behind a copy");
     same(cmake("set(X \"b && run\")\nadd_custom_command(OUTPUT x COMMAND ${CMAKE_COMMAND} -E copy a ${X})\n"), "2 add_custom_command | ${CMAKE_COMMAND} -E copy a ${X}\n", "the same, through a variable");
     same(cmake("add_custom_command(OUTPUT x COMMAND ${CMAKE_COMMAND} -E copy a $ENV{HOME}/b)\n"), "1 add_custom_command | ${CMAKE_COMMAND} -E copy a $ENV{HOME}/b\n", "a copy to outside the project");
-    same(cmake("set(CMAKE_COMMAND other)\nadd_custom_command(OUTPUT x COMMAND ${CMAKE_COMMAND} -E copy a b)\n"), "2 add_custom_command | ${CMAKE_COMMAND} -E copy a b\n", "CMAKE_COMMAND replaced");
+    same(cmake("set(CMAKE_COMMAND other)\nadd_custom_command(OUTPUT x COMMAND ${CMAKE_COMMAND} -E copy a b)\n"), "1 tool setting CMAKE_COMMAND | other\n2 add_custom_command | ${CMAKE_COMMAND} -E copy a b\n", "CMAKE_COMMAND replaced");
 }
 
 static void unreal() {
@@ -999,7 +999,7 @@ static void certificates() {
 }
 static void otherLanguages() {
     same(cmake("project(x)\nset(CMAKE_OBJCXX_COMPILER ${CMAKE_CXX_COMPILER})"), "", "the same compiler for another language");
-    same(cmake("project(x)\nset(CMAKE_OBJCXX_COMPILER ${CMAKE_CXX_COMPILER})\nforeach(CMAKE_CXX_COMPILER a)\nendforeach()"), "2 tool setting CMAKE_OBJCXX_COMPILER | ${CMAKE_CXX_COMPILER}\n", "a compiler that a loop sets");
+    same(cmake("project(x)\nset(CMAKE_OBJCXX_COMPILER ${CMAKE_CXX_COMPILER})\nforeach(CMAKE_CXX_COMPILER a)\nendforeach()"), "2 tool setting CMAKE_OBJCXX_COMPILER | ${CMAKE_CXX_COMPILER}\n3 tool setting CMAKE_CXX_COMPILER | a\n", "a compiler that a loop sets");
     same(diff("a/vcpkg.json", "", "# text\n{}").exitCode(), 0, "template of a vcpkg.json");
     same(diff("a/vcpkg.json", "", "{\"name\": @NAME@}").exitCode(), 2, "vcpkg.json that does not parse");
 }
@@ -1139,6 +1139,18 @@ static void writtenByTheBuild() {
     same(pbx("D = {isa = XCBuildConfiguration; buildSettings = {DEPLOYMENT_LOCATION = \"$(X)\"; X = NO; BUILD_DIR = \"$(SRCROOT)/build\"; }; name = Debug; };"), "", "ordinary folders of Xcode");
 }
 
+// Everyday lines that look like what 0.16.0 reads for the first time
+static void valuesByOtherWays() {
+    auto cm = [](const std::string& s) { return found(diff("CMakeLists.txt", "project(x)\n", "project(x)\n" + s)); };
+    auto ms = [](const std::string& s) { return found(diff("a.csproj", "<Project />", "<Project>" + s + "</Project>")); };
+    same(cm("file(TO_CMAKE_PATH \"${CMAKE_TOOLCHAIN_FILE}\" CMAKE_TOOLCHAIN_FILE)\nget_filename_component(CMAKE_TOOLCHAIN_FILE ${CMAKE_TOOLCHAIN_FILE} ABSOLUTE)\nstring(REPLACE \"/W3\" \"/W4\" CMAKE_C_FLAGS \"${CMAKE_C_FLAGS}\")\nstring(REPLACE \";\" \" \" CMAKE_CXX_FLAGS \"${CMAKE_CXX_FLAGS}\")\n"), "", "values that stay what they were");
+    same(cm("string(REGEX MATCH \"a|b\" D ${CMAKE_CURRENT_SOURCE_DIR})\nstring(REPLACE \"/\" \";\" E \"${D}\")\nadd_custom_target(b COMMAND ${CMAKE_COMMAND} -E copy a ${CMAKE_BINARY_DIR}/${D}/${E}/a)\n"), "", "a copy into a folder that string() cuts out");
+    same(cm("set(OP copy)\nif(UNIX)\nset(OP create_symlink)\nendif()\nset(A a${X})\nexecute_process(COMMAND ${CMAKE_COMMAND} -E ${OP} ${A} b WORKING_DIRECTORY ${D})\n"), "", "a link with its name in a variable");
+    same(cm("foreach(f FooConfig.cmake foo.h)\nconfigure_file(cmake/${f}.in ${CMAKE_BINARY_DIR}/${f})\nendforeach()\nset(N foo.h)\nconfigure_file(a.txt ${CMAKE_BINARY_DIR}/${N})\n"), "", "files that are filled in under a name in a variable");
+    same(cm("function(put d)\nfile(COPY a DESTINATION ${d})\nendfunction()\nput(${CMAKE_BINARY_DIR}/a)\ninstall(FILES a DESTINATION lib RENAME b)\nset_target_properties(a PROPERTIES SUFFIX .so OUTPUT_NAME ${N})\nexport(TARGETS a FILE ${CMAKE_BINARY_DIR}/a.cmake)\n"), "", "ordinary folders and names");
+    same(ms("<PropertyGroup><D>bin</D><OutDir>$(D)</OutDir><Q>$([System.IO.Path]::Combine('a', 'b'))</Q></PropertyGroup><ItemGroup><LinkerArg Include=\"-lm\" /><IlcArg Include=\"--stacktracedata\" /><RuntimeHostConfigurationOption Include=\"System.GC.Server\" Value=\"true\" /><X Include=\"a\" /></ItemGroup><Target Name=\"a\"><Copy SourceFiles=\"a\" DestinationFiles=\"@(X)\" /><Csc Sources=\"a.cs\" OutputAssembly=\"$(D)/a.dll\" /></Target>"), "", "ordinary folders and options of MSBuild");
+}
+
 // What 0.15.0 reads for the first time, and its everyday neighbours
 static void packagesAndPlaces() {
     auto cm = [](const std::string& s) { return found(diff("CMakeLists.txt", "project(x)\n", "project(x)\n" + s)); };
@@ -1200,6 +1212,7 @@ int main() {
     manifests();
     readUnasked();
     packagesAndPlaces();
+    valuesByOtherWays();
     output();
     return done();
 }

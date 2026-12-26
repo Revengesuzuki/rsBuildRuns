@@ -114,10 +114,11 @@ Extracted extractUnrealXml(const std::string& path, const std::string& text) {
     };
     auto walk = [&](auto&& self, const XmlNode& n) -> void {
         const std::string l = lower(n.name);
-        if (endsWith(l, "gradleadditions") || l == "gradleproperties") { add("Gradle code in " + n.name, all(all, n), n.line, "Gradle runs it while the package for Android is made"); return; }
+        if (endsWith(l, "gradleadditions") || l == "gradleproperties" || l == "gradleparameters") { add("Gradle code in " + n.name, all(all, n), n.line, "Gradle runs it while the package for Android is made"); return; }
         if (l == "copyfile" || l == "copydir") if (auto *from = n.attr("src"), *to = n.attr("dst"); from && to) {
             const std::string t = lower(to->value), f = lower(from->value);
-            if (t.find("gradlew") != std::string::npos || t.find("gradle-wrapper") != std::string::npos || endsWith(t, ".gradle") || endsWith(f, ".gradle") || endsWith(t, ".gradle.kts")) add(n.name, from->value + " " + to->value, to->line, "Gradle runs it while the package for Android is made");
+            if (t.find("gradlew") != std::string::npos || t.find("gradle-wrapper") != std::string::npos || endsWith(t, ".gradle") || endsWith(f, ".gradle") || endsWith(t, ".gradle.kts") ||
+                endsWith(t, "gradle.properties") || endsWith(t, "local.properties") || t.find("/buildsrc") != std::string::npos || t.find("/init.d/") != std::string::npos || t.find(".git/hooks") != std::string::npos) add(n.name, from->value + " " + to->value, to->line, "Gradle runs it while the package for Android is made");
         }
         for (auto& k : n.kids) self(self, k);
     };

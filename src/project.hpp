@@ -129,6 +129,14 @@ private:
     std::unordered_map<std::string, std::vector<Value>> cache, given;  // given: by a preset
     std::vector<std::unordered_map<std::string, std::vector<Value>>> looked;
     std::vector<std::unordered_map<std::string, std::vector<Value>>> returned;  // set by a function that was given their name
-    std::set<std::string> putsFiles;  // functions that put something into a folder they may be given
+    // functions that put something into a folder they may be given: the function, its file and that folder
+    struct Put {
+        const Function* function;
+        std::string to;
+    };
+    std::map<std::string, std::vector<Put>> putsFiles;
+    std::set<std::string> fill(int file, const std::string& text);
+    std::unordered_map<std::string, std::set<std::string>> known;  // what filled() gave back before
+    int deep = 0;                  // filled() inside of itself
     std::set<std::string> sought;  // packages that some find_package asks for
 };

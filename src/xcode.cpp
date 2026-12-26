@@ -169,7 +169,7 @@ bool startedFolder(const std::string& folder) {
     // the disk of a Mac mostly does not tell capital letters from small ones
     t = lower(t);
     for (auto* h : {"~", "$(home)", "${home}", "$(user_library_dir)", "$(user_apps_dir)", "/users/", "/library/launch", "$(local_library_dir)/launch"}) if (startsWith(t, h)) return true;
-    return t.find(".git/hooks") != std::string::npos || t.find("../library/launch") != std::string::npos;
+    return t.find("../library/launch") != std::string::npos || runsThere(t) || gitFolder(t);
 }
 
 bool sdkFolder(const std::string& text) {
@@ -234,12 +234,13 @@ void setting(Extracted& out, const std::string& written, const std::string& valu
     const std::string name = tidy(written.substr(0, written.find('['))), text = tidy(value);
     out.vars.add(name, text, line, Value::Scope::file, false, target);
     if (text.empty() || text == "\"\"") return;
-    if ((name == "CONFIGURATION_BUILD_DIR" || name == "SYMROOT" || name == "DSTROOT" || name == "TARGET_BUILD_DIR" || name == "BUILD_DIR" || name == "BUILD_ROOT")) {
+    if ((name == "CONFIGURATION_BUILD_DIR" || name == "SYMROOT" || name == "DSTROOT" || name == "TARGET_BUILD_DIR" || name == "BUILD_DIR" || name == "BUILD_ROOT" || name == "OBJROOT" || name == "DERIVED_FILE_DIR" || name == "DERIVED_FILES_DIR")) {
         if (startedFolder(text)) push(out, "folder for the product " + name, text, line).notes.push_back("not part of the build, but something else can run it from there");
         else place(out, "folder for the product " + name, text, line);
         return;
     }
-    if (name == "PRODUCT_NAME" || name == "WRAPPER_NAME" || name == "EXECUTABLE_NAME" || name == "FULL_PRODUCT_NAME" || name == "EXECUTABLE_PREFIX") {
+    if (name == "PRODUCT_NAME" || name == "WRAPPER_NAME" || name == "EXECUTABLE_NAME" || name == "FULL_PRODUCT_NAME" || name == "EXECUTABLE_PREFIX" || name == "EXECUTABLE_SUFFIX" || name == "WRAPPER_SUFFIX" || name == "EXECUTABLE_EXTENSION" || name == "WRAPPER_EXTENSION" ||
+        name == "EXECUTABLE_PATH" || name == "INFOPLIST_PATH" || name == "PRODUCT_MODULE_NAME" || name == "SWIFT_OBJC_INTERFACE_HEADER_NAME" || name == "LD_MAP_FILE_PATH" || (endsWith(name, "_FOLDER_PATH"))) {
         if (text.find("../") != std::string::npos) push(out, "name of the product " + name, text, line).notes.push_back("it leaves the folder for the product");
         else if (text != "$(TARGET_NAME)" && text != "$(PRODUCT_NAME)") place(out, "name of the product " + name, text, line);
         return;

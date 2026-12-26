@@ -52,6 +52,7 @@ struct Command {
     std::vector<std::string> notes = {};
     Values values = {};         // the variables it uses, filled in once all files are read
     std::set<std::string> targets = {};  // those of Xcode that run it
+    std::string from = {};     // what the file that is written is made from. Set when it counts as well under a name that build code has.
     std::string matters = {};  // for a call of a wrapper: the arguments that end up in the command
 };
 
@@ -170,6 +171,10 @@ bool environmentSetting(const std::string& variable, const std::string& value);
 bool startedFolder(const std::string& folder);
 // The home folder and the hooks of git, as CMake and MSBuild write them
 bool runsThere(const std::string& path);
+// $([System.IO.Path]::Combine('a', 'b')) is a/b, and $([System.Environment]::GetEnvironmentVariable('X')) is $(X)
+std::string plainPath(std::string path);
+// Files that MSBuild and make look for by themselves
+bool pickedUp(const std::string& path);
 // The folder .git itself, which counts when something is put into it
 bool gitFolder(const std::string& path);
 // python, bash and the like, by the last part of its path in lower case

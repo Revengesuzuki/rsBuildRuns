@@ -231,13 +231,19 @@ private:
         }
     }
 
+    // Is there a property or a list in this path?
+    bool open(const std::string& to) {
+        for (size_t p = 0; (p = to.find_first_of("@%", p)) != std::string::npos; ++p) if (const std::string list = itemName(to.substr(p)); !list.empty()) { lists.insert(lower(list)); return true; }
+        return to.find("$(") != std::string::npos;
+    }
+
     // The name of a product or its folder, when that leads to where something else runs it
     void lands(const std::string& kind, const std::string& to, int line, bool isFolder) {
         const bool there = runsThere(to) || (isFolder && gitFolder(to));
-        if (!there && (to.find("$(") == std::string::npos || to.find_first_of("/\\") == std::string::npos)) return;
+        if (!there && !open(to)) return;
         Command* c = add(kind, to, line);
         if (!c) return;
-        c->notes.push_back("not part of the build, but something else can run it from there");
+        if (there) c->notes.push_back("not part of the build, but something else can run it from there");
         if (!there) { c->need = Command::Need::place; c->decides = tidy(to) + (isFolder ? "/" : ""); }
     }
 
@@ -263,9 +269,10 @@ private:
         if (event(l)) addShell(name + how, value, line);
         else if (packageSource(l)) add("package source" + how, value, line, Command::Class::download);
         else if (toolProperty(l) || (l == "vcpkgadditionalinstalloptions" && vcpkgOptions(value))) tool("tool setting " + name + how, value, line);
+        else if ((l == "_extratrimmerargs" && (value.find("custom-step") != std::string::npos || value.find('@') != std::string::npos)) || (l == "publishreadytoruncrossgen2extraargs" && (value.find("jitpath") != std::string::npos || value.find('@') != std::string::npos))) tool("tool setting " + name + how, value, line);
         else if (l == "msbuildprojectextensionspath" || l == "baseintermediateoutputpath") path("folder of generated targets" + how, value, line);
-        for (auto* f : {"outdir", "outputpath", "baseoutputpath", "publishdir", "intermediateoutputpath", "artifactspath"}) if (l == f) lands("folder for the product " + name + how, value, line, true);
-        for (auto* f : {"assemblyname", "targetname", "targetpath", "documentationfile", "generatedassemblyinfofile"}) if (l == f) lands("name of the product " + name + how, value, line, false);
+        for (auto* f : {"outdir", "outputpath", "baseoutputpath", "publishdir", "intermediateoutputpath", "artifactspath", "targetdir", "intdir", "publishurl", "compilergeneratedfilesoutputpath"}) if (l == f) lands("folder for the product " + name + how, value, line, true);
+        for (auto* f : {"assemblyname", "targetname", "targetpath", "documentationfile", "generatedassemblyinfofile", "errorlog"}) if (l == f) lands("name of the product " + name + how, value, line, false);
     }
 
     void item(const XmlNode& n) {
@@ -281,7 +288,26 @@ private:
                 if (!leaves) { c->need = Command::Need::place; c->decides = to; }
             }
         }
-        for (auto& k : n.kids) if (k.is("OutputFile")) lands("name of the product OutputFile", k.text, lineOf(k), false);
+        for (auto* name : {"OutputFile", "ImportLibrary", "PreprocessOutputPath", "AssemblerListingLocation", "ObjectFileName", "ProgramDataBaseFileName", "ProgramDatabaseFile", "ResourceOutputFileName", "TypeLibraryName", "HeaderFileName"})
+            for (auto& k : n.kids) if (k.is(name)) lands(std::string("name of the product ") + name, k.text, lineOf(k), false);
+        // <CopyFileToFolders> of a C++ project, and what the SDK copies next to the program
+        for (auto* name : {"DestinationFolders", "DestinationSubDirectory", "DestinationSubPath"}) if (const std::string to = more(n, name); !to.empty())
+            for (size_t from = 0; from <= to.size();) {
+                const size_t e = std::min(to.find(';', from), to.size());
+                lands("folder for the product " + std::string(name), tidy(to.substr(from, e - from)), n.line, name[14] != 'P');
+                from = e + 1;
+            }
+        // options for the linker and the compiler of native code, which end up in a command line, and what the SDK loads for other steps
+        if (auto* a = n.attr("Include") ? n.attr("Include") : n.attr("Update")) {
+            const std::string l = lower(n.name), v = lower(a->value);
+            if (l == "linkerarg" || l == "customlinkerarg" || l == "customlibarg") {
+                if (a->value.find_first_of(";`|&") != std::string::npos || lower(a->value).find("%3b") != std::string::npos) { if (Command* c = add("shell command in " + n.name, a->value, a->line)) c->decides = c->text; }
+                else if (const auto all = loadingOptions(a->value, true); !all.empty()) for (auto& o : all) tool("compiler option", o, a->line);
+                else if (a->value.find("$(") != std::string::npos) if (Command* c = add("compiler option", a->value, a->line)) { c->need = Command::Need::options; c->decides = c->text; }
+            }
+            if ((l == "ilcarg" && (v.find("jitpath") != std::string::npos || startsWith(v, "@"))) || l == "crossgen2tool" || l == "_trimmercustomsteps") tool("tool setting " + n.name, a->value, a->line);
+            if (l == "runtimehostconfigurationoption" && v == "startup_hooks") if (Command* c = add("tool setting STARTUP_HOOKS", more(n, "Value"), a->line)) c->notes.push_back("the program loads it whenever it starts, in the build as well");
+        }
         // regsvr32 starts the library that was just built
         for (auto& k : n.kids) if (k.is("RegisterOutput") && lower(tidy(k.text)) == "true") if (Command* c = add("RegisterOutput", "true", lineOf(k))) c->notes.push_back("the build starts the library it has made to register it");
         for (auto& k : n.kids) if (k.is("PREfastAdditionalPlugins")) tool("plugin for the compiler", k.text, lineOf(k));
@@ -400,6 +426,10 @@ private:
             auto *name = n.attr("Name"), *value = n.attr("Value");
             if (name && value && environmentSetting(name->value, value->value)) tool("SetEnv " + name->value, value->value, value->line);
         } else if (n.is("DownloadFile")) {
+            if (auto *folder = n.attr("DestinationFolder"), *file = n.attr("DestinationFileName"); folder || file) {
+                const std::string to = (folder ? folder->value : "") + (file ? "/" + file->value : "");
+                if (!runsThere(to) && fileType(to) != FileType::msbuild && open(to)) if (Command* c = add(n.name, "a file for " + to, n.line)) { c->need = Command::Need::place; c->decides = tidy(to) + (file ? "" : "/"); }
+            }
             if (auto* a = n.attr("SourceUrl")) {
                 Command* c = add("DownloadFile", a->value, a->line, Command::Class::download);
                 if (c) {
@@ -442,7 +472,7 @@ private:
             // @(X->'%(Filename).targets')
             const size_t quote = to.rfind('\'');
             if (startsWith(tidy(to), "@(") && quote != std::string::npos && to.find("->") < quote && fileType(to.substr(0, quote)) == FileType::msbuild) { add(n.name, text, line); return; }
-            if (to.find("$(") == std::string::npos || startsWith(tidy(to), "@(")) return;
+            if (!open(to)) return;
             if (Command* c = add(n.name, text, line)) { c->need = Command::Need::place; c->decides = tidy(to); }
         };
         if (n.is("WriteLinesToFile")) if (auto* a = n.attr("File")) {
@@ -467,14 +497,23 @@ private:
             if (auto* a = n.attr(where); a && (copies || n.is("WriteLinesToFile") || n.is("Unzip"))) {
                 const XmlNode::Attr* what = n.attr(copies || n.is("Unzip") ? "SourceFiles" : "Lines");
                 const bool isFolder = std::string(where) == "DestinationFolder", there = runsThere(a->value) || (isFolder && gitFolder(a->value));
-                if (there || a->value.find("$(") != std::string::npos) if (Command* c = add(n.name + (there ? "" : " into a folder"), (what ? what->value + " " : "") + a->value, a->line)) {
-                    c->notes.push_back("not part of the build, but something else can run it from there");
+                if (there || open(a->value)) if (Command* c = add(n.name + (there ? "" : " into a folder"), (what ? what->value + " " : "") + a->value, a->line)) {
+                    if (there) c->notes.push_back("not part of the build, but something else can run it from there");
                     if (!there) { c->need = Command::Need::place; c->decides = tidy(a->value) + (isFolder ? "/" : ""); }
                 }
                 // a command that names this script depends on what is in it
                 const std::string name = lower(tidy(a->value.substr(a->value.find_last_of("/\\)") + 1)));
                 if (what && scriptName(name) && std::string(where) != "DestinationFolder" && !n.is("Unzip")) out.vars.add("WRITTEN/" + name, what->value, what->line);
             }
+        // what other tasks write, such as Csc or TransformXml
+        if (!anyOf(n, {"Copy", "Move", "WriteLinesToFile", "Unzip", "DownloadFile", "XslTransformation", "Output"})) for (auto& a : n.attrs) {
+            const std::string l = lower(a.name);
+            if ((!startsWith(l, "output") && !startsWith(l, "destination")) || l == "outputs" || l == "outputitemtype") continue;
+            const bool isFolder = l.find("folder") != std::string::npos || l.find("director") != std::string::npos, there = runsThere(a.value) || (isFolder && gitFolder(a.value));
+            if (there) { if (Command* c = add(n.name + " " + a.name, a.value, a.line)) c->notes.push_back("not part of the build, but something else can run it from there"); }
+            else written(a.value, a.name + " " + a.value, a.line);
+        }
+        if (anyOf(n, {"RegisterAssembly", "UnregisterAssembly"})) if (auto* a = n.attr("Assemblies")) if (Command* c = add(n.name, a->value, a->line)) c->notes.push_back("code of the assembly runs when it is registered");
         // a text that a task puts into a property
         for (auto [task, value] : {std::pair{"CreateProperty", "Value"}, {"CreateItem", "Include"}, {"ReadLinesFromFile", "File"}, {"XmlPeek", "XmlInputPath"}})
             if (auto* a = n.is(task) ? n.attr(value) : nullptr)
@@ -582,6 +621,37 @@ bool rewrittenName(const std::string& path) {
     return false;
 }
 
+std::string plainPath(std::string path) {
+    for (int round = 0; round < 8; ++round) {
+        const std::string l = lower(path);
+        size_t at = std::string::npos, from = 0;
+        std::string how;
+        for (auto* f : {"$([system.io.path]::combine(", "$([system.io.path]::getfullpath(", "$([msbuild]::normalizepath(", "$([msbuild]::normalizedirectory(", "$([msbuild]::ensuretrailingslash(", "$([system.environment]::getenvironmentvariable(", "$([system.environment]::expandenvironmentvariables("})
+            // the innermost one first
+            if (const size_t p = l.rfind(f); p != std::string::npos && (at == std::string::npos || p > at)) { at = p; from = p + std::string(f).size(); how = f; }
+        if (at == std::string::npos) return path;
+        size_t e = from;
+        for (int depth = 1; e < path.size() && depth; ++e) depth += path[e] == '(' ? 1 : path[e] == ')' ? -1 : 0;
+        if (e >= path.size() || path[e] != ')') return path;
+        std::string inside;
+        for (size_t p = from; p + 1 < e; ++p) {
+            if (path[p] == '\'' || path[p] == '"' || path[p] == '`' || path[p] == ' ') continue;
+            inside += path[p] == ',' ? '/' : path[p];
+        }
+        if (how.find("getenvironment") != std::string::npos) inside = "$(" + inside + ")";
+        if (how.find("expandenvironment") != std::string::npos) {
+            for (size_t p; (p = inside.find("%25")) != std::string::npos;) inside.replace(p, 3, "%");
+            for (size_t p; (p = inside.find('%')) != std::string::npos;) {
+                const size_t to = inside.find('%', p + 1);
+                if (to == std::string::npos) break;
+                inside = inside.substr(0, p) + "$(" + inside.substr(p + 1, to - p - 1) + ")" + inside.substr(to + 1);
+            }
+        }
+        path = path.substr(0, at) + inside + path.substr(e + 1);
+    }
+    return path;
+}
+
 const char* const withoutBuild = " without its build files";
 
 bool packageSource(const std::string& l) {
@@ -632,6 +702,8 @@ bool toolProperty(const std::string& l) {
         "protobuf_protocfullpath", "grpc_pluginfullpath",
         // the MSBuild files of vcpkg start what is there
         "wixtoolpath", "wixtargetspath", "wixtaskspath", "wixtooldir", "wixextdir", "androidsdkdirectory", "androidndkdirectory", "javasdkdirectory",
+        // publishing with a compiler for native code, and the tools that cut out unused code
+        "ilctoolspath", "ilcbuildtaskspath", "cpplinker", "cppcompilerandlinker", "cppcompilerandlinkeralternative", "cpplibcreator", "objcopyname", "objcopynamealternative", "linkerflavor", "xcrun", "_commandprobe", "illinktasksassembly", "emscriptensdktoolspath",
         "vcpkgroot", "_zvcpkgroot", "_zvcpkgexecutable"};
     return endsWith(l, "toolexe") || endsWith(l, "toolpath") || l == "executablepath" || l == "compilerresponsefile" || imports.count(l) || startsWith(l, "custombefore") ||
         startsWith(l, "customafter") || startsWith(l, "forceimport") || startsWith(l, "directorybuild");
@@ -697,7 +769,7 @@ Extracted extractResponseFile(const std::string& text) {
                     if (eq == std::string::npos) continue;
                     out.vars.add(one.substr(0, eq), one.substr(eq + 1), line);
                     const std::string l = lower(one.substr(0, eq));
-                    if ((l == "outdir" || l == "outputpath" || l == "publishdir") && (runsThere(one.substr(eq + 1)) || gitFolder(one.substr(eq + 1)))) add("folder for the product " + one.substr(0, eq), one.substr(eq + 1), "not part of the build, but something else can run it from there");
+                    if ((l == "outdir" || l == "outputpath" || l == "baseoutputpath" || l == "publishdir" || l == "intermediateoutputpath" || l == "artifactspath" || l == "intdir" || l == "targetdir") && (runsThere(one.substr(eq + 1)) || gitFolder(one.substr(eq + 1)))) add("folder for the product " + one.substr(0, eq), one.substr(eq + 1), "not part of the build, but something else can run it from there");
                     if (toolProperty(l)) add("tool setting " + one.substr(0, eq), one.substr(eq + 1), nullptr);
                     else if (event(l)) add(one.substr(0, eq), one.substr(eq + 1), nullptr);
                     else if (packageSource(l)) add("package source", one.substr(eq + 1), nullptr);

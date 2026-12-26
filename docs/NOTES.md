@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.15.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.16.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -149,6 +149,17 @@ For whoever picks this up next. The README says what the program does, this says
 - An environment variable was only added when the program it is for was seen to follow it, or when its documents say so. `GIT_PAGER` and `PYTHONSTARTUP` need a terminal and are left out.
 - `SOURCE_SUBDIR` belongs to a download, because it picks the CMakeLists.txt that runs.
 - A `~` only means the home folder at the start of a word.
+- `given()` in `cmake.cpp` takes the values that do not come from `set()`, and `filledIn()` looks at them like `assigned()` does. Before 0.16.0 only `set`, `list` and a few forms of `string` were looked at, so `string(JOIN "" CMAKE_C_COMPILER_LAUNCHER a b)` went unseen. `find_program` is left to `look()`.
+- `replaced()` in `project.cpp` works out `string(REPLACE)`, `string(REGEX REPLACE)` without anything special in the pattern, and `JOIN`. That is an exception to "nothing is calculated", for folders only. `withoutPatterns()` is for the opposite: a pattern is no part of a value, so `|` in it does not turn `cmake -E copy` into a command for a shell.
+- `set(D ${D}/hooks)` is filled in with what was in `D` before, and `string(APPEND)` glues its pieces together. What `filled()` gave back is kept in `known`, since many commands ask about the same folder. Inside of itself it stops after a few steps. Without that limit one commit took minutes.
+- `Command::from` is what a file is made from when its name is in a variable. It counts when the name turns out to be one of build code and what it is made from is not read.
+- A function that puts something into a folder it is given is kept in `putsFiles` with that folder, and each call is filled in.
+- `CMAKE_INSTALL_*DIR` and the like are still left out where something is put into a folder, because they are looked at where they get their value. Other names that start with `CMAKE_` or `PROJECT_` are followed.
+- `.husky` and `.githooks` count like the hooks of git, and so does `${X}/hooks/pre-commit` when `X` is no folder of the project. `git rev-parse --git-dir` gives such a folder.
+- In a chain of commands in one `execute_process`, the text of `cmake -E echo` or `cat` is what the next one reads, so it counts there.
+- `CPACK_RPM_*_SCRIPT_FILE` and `CPACK_RPM_CHANGELOG_FILE` count, because rpmbuild fills in `%(...)` in them. That was tried. `CPACK_PACKAGE_DESCRIPTION_FILE` does the same but nearly every project sets it to its README, so it is left out and the README says so.
+- `cmake --build` was seen to run in the second folder of `CPACK_INSTALL_CMAKE_PROJECTS`.
+- `CppLinker`, `ObjCopyName`, `IlcToolsPath` and the others for native AOT were found by giving each one a program of our own and publishing. `CustomLinkerArg` and `IlcPath` did nothing.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -187,11 +198,10 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 ## Ideas that are left
 
 - `repositoryPath` in `nuget.config` is read since 0.15.0, but `nuget.exe` was not here to try it.
-- What `*_UPL.xml` copies into the package for Android, apart from files for Gradle.
 - `include_external_msproject`, `VS_SETTINGS`, `VS_PACKAGE_REFERENCES` and the files of Unreal are read since 0.14.0, but nobody has tried them with Visual Studio or Unreal.
 - `PRODUCT_NAME` and `WRAPPER_NAME` of Xcode count with `../` in them since 0.15.0. Nobody has seen yet where such a product lands.
 - Text templates (`.tt`) are programs. Only `TransformOnBuild` is read, not the templates.
-- What `COPY_FILE` of `try_compile` and the output of tasks such as `Csc` write into the home folder.
-- Settings that a program reads when the build starts it, such as `STARTUP_HOOKS` in a `RuntimeHostConfigurationOption`.
+- `$<TARGET_PROPERTY:a,X>` in the name of a file is not filled in, nor is `$(X.Replace(...))` of MSBuild in a folder.
+- The settings of CPack for Android, new in CMake 4.5, and those for Inno Setup were not tried.
 - What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
 - A comment on the pull request is not planned, the annotations do the job without a token.
