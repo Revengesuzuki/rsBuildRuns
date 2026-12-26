@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 
 #include "command.hpp"
 #include "json.hpp"
@@ -16,12 +17,34 @@ struct Way {
     int line = 0, folderLine = 0;
 };
 struct Task {
-    std::string label, type, what;  // what: the script of npm or the target of make, when there is no command
-    int line = 0, opens = 0;
+    std::string label, type, what;  // what: the script of npm, the target of make, and what else a kind of task from an extension is told
+    std::string opens;  // what starts it without being asked
+    std::string more;  // the fields that are not known here
+    int line = 0, first = 0, opensLine = 0;
     std::map<std::string, Way> ways;  // by the name of the system
     std::vector<std::pair<std::string, std::pair<std::string, int>>> environment;
 };
+// Something to ask for when a task starts: a text, one of a list, or what a command of the editor gives back
+struct Input {
+    std::string id, type, values, command;
+    int line = 0;
+};
+// The kinds whose command is a program. For all others it is a word that an extension understands.
+bool startsProgram(const std::string& type) { return type.empty() || type == "shell" || type == "process" || type == "cppbuild" || type == "launch" || type == "default" || type == "remote"; }
+// What a task says about itself, and changes nothing in what it does
+bool onlyShown(const std::string& field) {
+    static const std::set<std::string> ok{"presentation", "problemMatcher", "detail", "icon", "group", "isBackground", "hide", "promptOnClose", "runOptions", "appliesTo", "output", "inheritEnvironments", "version", "$schema"};
+    return ok.count(field) > 0;
+}
 }  // namespace
+
+bool ownProgram(const std::string& path) {
+    const std::string l = lower(path);
+    if (l.find("..") != std::string::npos || l.find("${") != std::string::npos || startsWith(l, "~")) return true;
+    if (l.find_first_of("/\\") == std::string::npos) return false;
+    for (auto* usual : {"/usr/", "/bin/", "/opt/", "/applications/", "/library/developer/", "c:/program files", "c:\\program files", "c:/windows/", "c:\\windows\\", "c:/msys", "c:\\msys", "c:/mingw", "c:\\mingw"}) if (startsWith(l, usual)) return false;
+    return true;
+}
 
 // tasks.json of VS Code, those in a .code-workspace, and tasks.vs.json of Visual Studio
 Extracted extractTasks(const std::string& text) {
@@ -30,7 +53,9 @@ Extracted extractTasks(const std::string& text) {
     const std::vector<int>* nth = nullptr;
     std::vector<std::pair<int, std::pair<std::string, int>>> waits;
     std::map<int, int> usual;
-    std::map<int, std::pair<std::string, std::string>> inputs;  // what is asked for, and what is offered then
+    out.vars = Vars(Vars::Style::editor);
+    std::map<int, Input> inputs;
+    std::map<std::pair<int, int>, std::pair<std::map<std::string, std::string>, int>> kinds;  // {"type": "npm", "script": "x"} in dependsOn
     auto add = [&](const std::string& kind, const std::string& what, int line) -> Command* {
         Command c;
         c.kind = kind;
@@ -46,18 +71,19 @@ Extracted extractTasks(const std::string& text) {
         const size_t skip = whole.size() > 1 && whole[0] == "tasks" && !whole[1].empty() ? 1 : 0;
         std::vector<std::string> at(whole.begin() + static_cast<long>(skip), whole.end());
         int which = -1;
-        // a command that VS Code runs to ask for a value
         if (at.size() > 2 && at[0] == "inputs") {
-            auto& [id, values] = inputs[(*nth)[skip + 1]];
-            if (at[2] == "id") id = v;
-            else if (at[2] == "default" || (at[2] == "options" && at.back() != "label")) values += (values.empty() ? "" : " | ") + v;
-            if (at.back() == "command" && (at[2] == "args" || v.find("shell") != std::string::npos)) add("input of a task", v, line);
+            Input& in = inputs[(*nth)[skip + 1]];
+            if (at[2] == "id") in.id = v;
+            else if (at[2] == "type") in.type = v;
+            else if (at[2] == "default" || (at[2] == "options" && at.back() != "label")) in.values += (in.values.empty() ? "" : " | ") + v;
+            else if (at[2] == "command" || at[2] == "args") { in.command += (in.command.empty() ? "" : " ") + v; if (!in.line) in.line = line; }
             return;
         }
         if (at.size() > 2 && at[0] == "tasks") { which = (*nth)[skip + 1]; at.erase(at.begin(), at.begin() + 2); }
         else if (at.size() > 1 && at[0] == "tasks") return;
         Task& t = tasks[which];
         if (at.empty()) return;
+        if (!t.first) t.first = line;
         std::string system;
         if (at.size() > 1 && (at[0] == "windows" || at[0] == "osx" || at[0] == "linux")) { system = at[0]; at.erase(at.begin()); }
         const std::string& f = at[0];
@@ -75,11 +101,28 @@ Extracted extractTasks(const std::string& text) {
         else if (f == "script" || f == "task" || f == "target" || f == "targets" || f == "file") more(t.what);
         else if (f == "workingDirectory") { w.folder = tidy(v); w.folderLine = line; }
         // what starts another task, or the one that Ctrl+Shift+B starts
+        else if (f == "dependsOn" && at.size() > 1 && !at.back().empty()) {
+            const size_t last = (*nth).size() - 2;
+            auto& kind = kinds[{which, (*nth)[last] < 0 ? 0 : (*nth)[last]}];
+            kind.first[at.back()] = v;
+            kind.second = line;
+        }
         else if (f == "dependsOn") waits.emplace_back(which, std::pair{v, line});
-        else if (f == "runOptions" && at.back() == "runOn" && v == "folderOpen") t.opens = line;
+        else if (f == "runOptions" && at.back() == "runOn" && v != "default") { t.opens = v; t.opensLine = line; }
+        // npm runs where the package.json lies
+        else if (f == "path" && t.type != "shell" && t.type != "process") { w.folder = tidy(v); w.folderLine = line; }
+        else if (which >= 0 && !onlyShown(f) && f != "command" && f != "args" && f != "options") {
+            std::string name = at.back().empty() && at.size() > 1 ? at[at.size() - 2] : at.back();
+            t.more += (t.more.empty() ? "" : " ") + (name.empty() ? "" : name + "=") + v;
+        }
     }};
     j.onOther = [&](const std::vector<std::string>& at, const std::string& v, int line) {
         if (at.size() > 3 && at[at.size() - 2] == "group" && at.back() == "isDefault" && v == "true") usual[(*nth)[at.size() - 3]] = line;
+        const size_t skip = at.size() > 1 && at[0] == "tasks" && !at[1].empty() ? 1 : 0;
+        if (at.size() > skip + 2 && at[skip] == "tasks" && !onlyShown(at[skip + 2]) && at[skip + 2] != "options") {
+            std::string& more = tasks[(*nth)[skip + 1]].more;
+            more += (more.empty() ? "" : " ") + (at.back().empty() ? at[at.size() - 2] : at.back()) + "=" + v;
+        }
     };
     nth = &j.nth;
     j.comments = true;
@@ -92,6 +135,11 @@ Extracted extractTasks(const std::string& text) {
     const Task all = tasks.count(-1) ? tasks[-1] : Task{};
     if (tasks.size() > 1) tasks.erase(-1);
     for (auto& [n, on] : waits) out.vars.add("target " + on.first, "a part of " + (tasks.count(n) ? tasks[n].label : "a task"), on.second);
+    for (auto& [from, kind] : kinds) for (auto& [n, t] : tasks) if (n >= 0 && kind.first.count("type") && t.type == kind.first.at("type"))
+        if (kind.first.size() < 2 || std::any_of(kind.first.begin(), kind.first.end(), [&, &task = t](auto& k) { return k.first != "type" && k.second == task.what; }))
+            out.vars.add("target " + (t.label.empty() ? t.type + ": " + t.what : t.label), "a part of " + (tasks.count(from.first) ? tasks[from.first].label : "a task"), kind.second);
+    // the answer comes from a command of the editor or of an extension, which can do anything
+    for (auto& [n, in] : inputs) if (in.type == "command" || (in.type.empty() && !in.command.empty())) add("input of a task", in.command, in.line);
     for (auto& [n, line] : usual) if (tasks.count(n)) out.vars.add("target " + tasks[n].label, "the usual one to build", line);
     for (auto& [n, t] : tasks) {
         auto way = [&](const std::string& system) {
@@ -112,11 +160,16 @@ Extracted extractTasks(const std::string& text) {
         const Way first = way("");
         for (auto* system : {"", "windows", "osx", "linux"}) {
             const Way w = way(system);
-            std::string one = w.command.empty() ? t.what.empty() ? "" : t.type + " " + t.what : w.command;
-            // as the program it matters what is offered
-            for (auto& [k, in] : inputs) if (const std::string name = "${input:" + in.first + "}"; !in.second.empty() && !in.first.empty() && one.find(name) != std::string::npos) one += " (" + in.second + ")";
+            std::string one = w.command;
+            const std::string told = t.what + (t.what.empty() || t.more.empty() ? "" : " ") + t.more;
+            if (!startsProgram(t.type)) one = t.type + (one.empty() ? "" : " ") + one + (told.empty() ? "" : " ") + told;
+            else if (one.empty() && !t.what.empty()) one = t.type + " " + t.what;
+            const size_t program = one.size();
             if (one.empty()) continue;
             if (!w.args.empty()) one += " " + w.args;
+            // as the program it matters what is offered, and behind it when a shell would make more of it than a word
+            for (auto& [k, in] : inputs) if (const size_t p = in.id.empty() || in.values.empty() ? std::string::npos : one.find("${input:" + in.id + "}"); p != std::string::npos)
+                if (p < program || in.values.find_first_of(" ;&|`$<>\n") != std::string::npos) one += " (" + in.values + ")";
             if (!w.shell.empty()) one = w.shell + " " + one;
             if (w.folder != first.folder) one += " in " + w.folder;
             if (one == usual) continue;
@@ -124,17 +177,65 @@ Extracted extractTasks(const std::string& text) {
             line += (line.empty() ? "" : "\n") + std::string(!*system ? "" : system == std::string("osx") ? "macOS: " : system == std::string("linux") ? "Linux: " : "Windows: ") + one;
             if (!where) where = w.line;
         }
-        if (!where) where = t.line;
+        if (!where) where = t.line ? t.line : t.first;
         if (Command* c = add("task", line, where)) {
             c->folder = first.folder;
             c->folderLine = first.folderLine;
             c->target = t.label;
             if (!t.label.empty()) c->notes.push_back("\"" + t.label + "\"");
         }
-        if (t.opens) if (Command* c = add("task that starts when the folder is opened", line, t.opens)) c->folder = first.folder;
+        const Task& by = t.opens.empty() ? all : t;
+        if (!by.opens.empty()) if (Command* c = add(by.opens == "folderOpen" ? "task that starts when the folder is opened" : "task that starts by itself, " + by.opens, line, by.opensLine)) c->folder = first.folder;
         auto environment = t.environment;
         environment.insert(environment.end(), all.environment.begin(), all.environment.end());
         for (auto& [variable, v] : environment) if (environmentSetting(variable, v.first)) add("environment of a task, " + variable, v.first, v.second);
     }
+    return out;
+}
+
+// launch.json. The program that is debugged is left out, but not what starts beside it.
+Extracted extractLaunch(const std::string& text) {
+    Extracted out;
+    out.vars = Vars(Vars::Style::editor);
+    std::map<int, std::string> types, commands;
+    std::map<int, int> lines;
+    auto add = [&](const std::string& kind, const std::string& what, int line, const char* note) {
+        Command c;
+        c.kind = kind;
+        c.text = c.decides = tidy(what);
+        c.line = line;
+        c.notes.push_back(note);
+        if (!c.text.empty()) out.commands.push_back(std::move(c));
+    };
+    static const char* const scripts[] = {"-x", "-ex", "-iex", "-ix", "-c", "--command", "--eval", "--init"};
+    const std::vector<int>* nth = nullptr;
+    Json j{text, [&](const std::vector<std::string>& whole, const std::string& v, int line) {
+        // {"launch": {"configurations": [...]}} in a workspace
+        const size_t skip = !whole.empty() && whole[0] == "launch" ? 1 : 0;
+        if (whole.size() < skip + 3 || (whole[skip] != "configurations" && whole[skip] != "compounds")) return;
+        const int which = (*nth)[skip + 1];
+        std::string f;
+        for (size_t k = skip + 2; k < whole.size(); ++k) if (!whole[k].empty()) f = whole[k];
+        // {"linux": {"preLaunchTask": "x"}}
+        const bool system = whole.size() > skip + 3 && (whole[skip + 2] == "linux" || whole[skip + 2] == "osx" || whole[skip + 2] == "windows");
+        const std::string& first = whole[skip + (system ? 3 : 2)];
+        if (first == "preLaunchTask" || first == "postDebugTask") out.vars.add("target " + v, first == "preLaunchTask" ? "in front of the debugger" : "behind the debugger", line);
+        else if (first == "type") types[which] = v;
+        else if (first == "command" && whole.size() == skip + 3) { commands[which] = v; lines[which] = line; }
+        else if (f == "miDebuggerPath" || f == "debugServerPath" || f == "pipeProgram" || f == "debuggerPath" || f == "gdbPath" || f == "gdbpath" || f == "serverpath") {
+            if (ownProgram(v)) add("program of the debugger, " + f, v, line, "it runs when somebody starts the debugger");
+        } else if (f == "miDebuggerArgs" || f == "debugServerArgs") {
+            for (auto& w : words(v)) if (std::any_of(std::begin(scripts), std::end(scripts), [&](const char* o) { return startsWith(w, o); })) { add("arguments of the debugger", v, line, "it runs when somebody starts the debugger"); break; }
+        } else if ((endsWith(f, "Commands") || endsWith(first, "Commands")) && debuggerStarts(v)) add("command for the debugger in " + first, v, line, "it runs when somebody starts the debugger");
+    }};
+    nth = &j.nth;
+    j.comments = true;
+    if (!j.file()) {
+        out = {};
+        out.error = j.error;
+        out.errorLine = j.line;
+        return out;
+    }
+    for (auto& [n, c] : commands) if (types[n] == "node-terminal") add("command in the terminal of the debugger", c, lines[n], "it runs when somebody starts the debugger");
     return out;
 }

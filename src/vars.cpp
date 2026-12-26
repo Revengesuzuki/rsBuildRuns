@@ -47,6 +47,20 @@ std::vector<std::string> Vars::names(std::string_view t) const {
         }
         return out;
     }
+    if (style == Style::editor) {
+        for (size_t p = 0; (p = t.find("${config:", p)) != std::string_view::npos; p += 9)
+            if (const size_t e = t.find('}', p); e != std::string_view::npos) out.emplace_back(t.substr(p + 2, e - p - 2));
+        return out;
+    }
+    if (style == Style::iar) {
+        for (size_t p = 0, e; (p = t.find('$', p)) != std::string_view::npos && (e = t.find('$', p + 1)) != std::string_view::npos; p = e) {
+            const std::string_view n = t.substr(p + 1, e - p - 1);
+            if (n.empty() || !std::all_of(n.begin(), n.end(), nameChar)) continue;
+            out.emplace_back(n);
+            if (++e >= t.size()) break;
+        }
+        return out;
+    }
     // a preset that inherits from this one has another name
     if (style == Style::presets) for (auto* own : {"${presetName}", "${configurePresetName}"}) if (t.find(own) != std::string_view::npos && out.empty()) out.emplace_back("presetName");
     const char open = style == Style::msbuild ? '(' : '{', close = style == Style::msbuild ? ')' : '}';

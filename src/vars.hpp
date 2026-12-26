@@ -33,8 +33,8 @@ std::string itemName(std::string_view text);
 class Vars {
 public:
     // MSBuild writes $(Name) and ignores case, CMake writes ${Name} and does not. A preset reads its environment with $env{Name}.
-    // Xcode has $(Name) and ${Name}, and its scripts $Name.
-    enum class Style { msbuild, cmake, presets, xcode };
+    // Xcode has $(Name) and ${Name}, and its scripts $Name. A task of VS Code asks for a setting with ${config:name}, and IAR writes $Name$.
+    enum class Style { msbuild, cmake, presets, xcode, editor, iar };
     Vars() = default;
     explicit Vars(Style s) : style(s) {}
 

@@ -184,6 +184,29 @@ bool sdkFolder(const std::string& text) {
     return text.find("..") != std::string::npos || (!startsWith(text, "$(DEVELOPER") && !startsWith(text, "/Applications/Xcode"));
 }
 
+bool debuggerStarts(const std::string& command) {
+    std::string l = lower(tidy(command));
+    // how VS Code hands a command to gdb as it is
+    for (auto* before : {"-interpreter-exec console \"", "-exec "}) if (startsWith(l, before)) l = l.substr(std::string(before).size());
+    std::string close;
+    for (char c : l) if (c != ' ') close += c;
+    for (auto* call : {"system(", "popen(", "dlopen(", "dlsym(", "fork(", "execl", "execv", "posix_spawn", "nstask", "os.system", "subprocess", "nscreateobjectfile", "nsapplescript"}) if (close.find(call) != std::string::npos) return true;
+    const std::string first = l.substr(0, l.find(' '));
+    auto has = [&](const char* word) { return l.find(word) != std::string::npos; };
+    if (l.empty() || l[0] == '!' || l[0] == '|') return !l.empty();
+    // both take the beginning of a name for the whole
+    auto shortFor = [&](const char* name, size_t least) { return first.size() >= least && startsWith(name, first); };
+    for (auto [name, least] : {std::pair{"shell", size_t(2)}, {"script", 2}, {"command", 3}, {"plugin", 2}, {"source", 2}, {"python", 2}, {"python-interactive", 2}, {"guile", 2}, {"pipe", 3}, {"make", 3}, {"compile", 5}, {"add-auto-load-safe-path", 5}}) if (shortFor(name, least)) return true;
+    if (shortFor("platform", 2)) return has(" sh") || has(" pr") || has(" put") || has(" get");
+    if (shortFor("process", 3)) return has(" la") || has(" lo");
+    if (shortFor("settings", 3)) return has("run-args") || has("env") || has("arg0") || has("load-script") || has("load-cwd") || has("exec-");
+    if (shortFor("target", 2)) return has("stop-hook") || has("|") || has(" cr") || has("symbols add");
+    if (shortFor("breakpoint", 2) || shortFor("watchpoint", 2)) return has(" com") || has(" -c ") || has(" -p ") || has("script");
+    if (shortFor("type", 2) || shortFor("thread", 2) || shortFor("frame", 2)) return has("script") || has("python") || has("recognizer");
+    if (first == "set") return has("exec-wrapper") || has("auto-load") || has("startup-with-shell") || has("environment") || has("solib-search-path") || has("sysroot");
+    return false;
+}
+
 namespace {
 // Is it one of those once its variables are filled in?
 void place(Extracted& out, const std::string& kind, const std::string& text, int line) {
@@ -550,11 +573,7 @@ Extracted extractScheme(const std::string& file, const std::string& text) {
         }
         if (auto* a = n.attr("script"); a && !tidy(a->value).empty()) push(out, "AppleScript of a breakpoint", a->value, a->line).notes.push_back(note);
         if (auto* a = n.attr("consoleCommand")) {
-            const std::string l = lower(tidy(a->value));
-            bool counts = false;
-            for (auto* how : {"shell", "platform shell", "platform process", "command", "script", "plugin", "process launch", "settings set target.run-args", "settings set target.env"}) counts = counts || startsWith(l, how);
-            for (auto* call : {"system(", "popen(", "dlopen(", "execv", "posix_spawn", "nstask", "os.system", "subprocess"}) counts = counts || l.find(call) != std::string::npos;
-            if (counts) push(out, "debugger command of a breakpoint", a->value, a->line).notes.push_back(note);
+            if (debuggerStarts(a->value)) push(out, "debugger command of a breakpoint", a->value, a->line).notes.push_back(note);
         }
         for (size_t k = first; k < out.commands.size(); ++k) out.commands[k].condition = off;
     };
@@ -566,7 +585,8 @@ Extracted extractScheme(const std::string& file, const std::string& text) {
             auto *shell = n.attr("shellToInvoke"), *title = n.attr("title");
             script(out, now, shell ? shell->value : "", s->value, s->line, "", title && title->value != "Run Script" ? "\"" + title->value + "\"" : "");
         }
-        if (auto* a = n.attr("shouldBeEnabled")) off = lower(a->value) == "no" ? "switched off" : "";
+        if (n.is("BreakpointProxy")) off.clear();
+        if (auto* a = n.attr("shouldBeEnabled"); a && !n.is("Location")) off = lower(a->value) == "no" ? "switched off" : "";
         if (n.is("ActionContent")) breakpoint(n);
         if (auto* a = n.attr("customLLDBInitFile"); a && !tidy(a->value).empty()) {
             Command& c = push(out, now + " customLLDBInitFile", a->value, a->line);
@@ -581,5 +601,26 @@ Extracted extractScheme(const std::string& file, const std::string& text) {
         for (auto& k : n.kids) self(self, k, now, folder);
     };
     walk(walk, x.root, "", "");
+    return out;
+}
+
+// WorkspaceSettings.xcsettings, which can move everything a build makes
+Extracted extractWorkspaceSettings(const std::string& text) {
+    Extracted out;
+    const XmlResult x = parseXml(text);
+    out.error = x.error;
+    out.errorLine = x.errorLine;
+    if (!x.error.empty()) return out;
+    auto walk = [&](auto&& self, const XmlNode& n) -> void {
+        for (size_t i = 0; i < n.kids.size(); ++i) {
+            const std::string name = n.kids[i].is("key") ? tidy(n.kids[i].text) : "";
+            if (i + 1 < n.kids.size() && (startsWith(name, "Custom") || startsWith(name, "DerivedData")) && startedFolder(n.kids[i + 1].text)) {
+                const XmlNode& v = n.kids[i + 1];
+                push(out, "folder for the product " + name, v.text, v.textLine ? v.textLine : v.line).notes.push_back("not part of the build, but something else can run it from there");
+            }
+            self(self, n.kids[i]);
+        }
+    };
+    walk(walk, x.root);
     return out;
 }

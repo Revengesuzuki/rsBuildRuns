@@ -13,6 +13,8 @@
 
 enum class FileType { none, msbuild, solution, cmake, presets, globaljson, tools, unreal, xcode, scheme, swiftpins, swiftsources, swiftpackage, vcpkg, lock, tasks };
 FileType fileType(const std::string& path);
+// A project file of Eclipse, Keil and others, or an old one of Visual Studio, which shares its type with MSBuild but nothing else
+bool olderProject(const std::string& path);
 // The same names as git patterns
 std::vector<std::string> buildFilePatterns();
 
@@ -139,11 +141,13 @@ Extracted extractTools(const std::string& text);
 Extracted extractUnreal(const std::string& text);
 Extracted extractUnrealXml(const std::string& path, const std::string& text);
 Extracted extractTasks(const std::string& text);
+Extracted extractLaunch(const std::string& text);
 Extracted extractOlder(const std::string& path, const std::string& text);
 Extracted extractLock(const std::string& text);
 Extracted extractXcode(const std::string& text);
 Extracted extractXcconfig(const std::string& text);
 Extracted extractScheme(const std::string& path, const std::string& text);
+Extracted extractWorkspaceSettings(const std::string& text);
 Extracted extractSwiftPackage(const std::string& text);
 Extracted extractSwiftPins(const std::string& text);
 Extracted extractSwiftSources(const std::string& text);
@@ -158,6 +162,10 @@ bool unreadName(const std::string& path);
 bool scriptName(const std::string& path);
 // Is this an operation of "cmake -E" that only works on files?
 bool fileOperation(const std::string& word);
+// Is this program one of the project, or in another place where it does not come with the system or a tool?
+bool ownProgram(const std::string& path);
+// Does this command for lldb or gdb start a program, run a script or load code?
+bool debuggerStarts(const std::string& command);
 // Could this word start something, or reach outside the project, when a shell sees it?
 bool shellWord(const std::string& t);
 // The words of a command line that say what runs: the program, the one behind "cmake -E env", the script of an interpreter

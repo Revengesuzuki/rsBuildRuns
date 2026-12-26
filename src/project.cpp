@@ -330,6 +330,11 @@ void Project::connect() {
             for (auto* auto_ : {"directory.build.props", "directory.build.targets", "directory.packages.props", "directory.build.rsp", "msbuild.rsp"})
                 if (const int up = nearest(auto_, true); up >= 0) link(f, up);
         }
+        // a task of VS Code, the settings it asks for and the debugger that starts it
+        if (endsWith(name, "tasks.json") || endsWith(name, ".code-workspace")) for (auto* beside : {"settings.json", "launch.json"})
+            if (const int to = find(folder(files[i].path) + (folder(files[i].path).empty() ? "" : "/") + beside); to >= 0) link(f, to);
+        // the variables of a workspace of IAR
+        if (endsWith(name, ".ewp")) for (size_t k = 0; k < files.size(); ++k) if (endsWith(lower(files[k].path), ".custom_argvars")) link(f, static_cast<int>(k));
         // the file of a triplet runs when its name is the one that vcpkg is given
         auto triplet = [&](const std::string& name, int line) {
             if (name.empty() || name.find_first_of("$/ ") != std::string::npos) return;
@@ -411,6 +416,8 @@ std::vector<Value> Project::lookup(int file, const std::string& key) {
         if (out.empty() && type == FileType::cmake)
             if (auto it = cache.find(key); it != cache.end()) out = it->second;
     }
+    // ${config:my.tool} in a task of VS Code
+    if (fileType(path(file)) == FileType::tasks) if (auto it = given.find(key); it != given.end()) out.insert(out.end(), it->second.begin(), it->second.end());
     // a preset sets the cache, so it does not win over a plain set()
     if (fileType(path(file)) == FileType::cmake && std::all_of(out.begin(), out.end(), [](const Value& v) { return v.scope == Value::Scope::cache; }))
         if (auto it = given.find(key); it != given.end()) out.insert(out.end(), it->second.begin(), it->second.end());
@@ -902,7 +909,7 @@ std::set<std::string> Project::filled(int file, const std::string& text) {
 std::set<std::string> Project::fill(int file, const std::string& text) {
     const Vars& v = read(file).vars;
     const FileType type = fileType(path(file));
-    const bool ms = type == FileType::msbuild;
+    const bool ms = type == FileType::msbuild || type == FileType::unreal;
     std::set<std::string> out, done;
     std::vector<std::string> todo{text};
     for (size_t at; !ms && (at = todo[0].find("$CACHE{")) != std::string::npos;) todo[0].erase(at + 1, 5);
@@ -1209,6 +1216,7 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
             std::string way = t;
             std::replace(way.begin(), way.end(), '\\', '/');
             if ((type == FileType::xcode && startsWith(c.kind, "name of the product")) || c.kind == "copy of a file") return way.find("../") != std::string::npos || runsThere(t);
+            if (startsWith(c.kind, "part of the path")) return t.find("..") != std::string::npos;
             if (type == FileType::cmake && startsWith(c.kind, "tool setting CPACK_")) return packageCommand(c.kind.substr(13), t);
             if (type == FileType::presets) return startsWith(c.kind, "preset setting ") ? packageCommand(c.kind.substr(15), t) : runsThere(t) || (endsWith(t, "/") && gitFolder(t));
             if (type == FileType::msbuild || type == FileType::cmake) return runsThere(t) || (endsWith(t, "/") && gitFolder(t)) || (type == FileType::msbuild && !endsWith(c.kind, " into a folder") && !startsWith(c.kind, "folder for") && !startsWith(c.kind, "name of") && fileType(t) == FileType::msbuild);

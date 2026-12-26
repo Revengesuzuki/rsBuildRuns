@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
+#include <algorithm>
 #include <map>
+#include <set>
 
 #include "command.hpp"
 #include "json.hpp"
@@ -76,15 +78,30 @@ Extracted extractUnreal(const std::string& text) {
 }
 
 // A script for BuildGraph, which AutomationTool runs
-static Extracted graph(const XmlNode& root) {
+static Extracted graph(const std::string& path, const XmlNode& root) {
     Extracted out;
     out.vars = Vars(Vars::Style::msbuild);
+    std::string macro;  // the one that is being read
     auto walk = [&](auto&& self, const XmlNode& n, const std::string& when) -> void {
         const std::string l = lower(n.name);
+        if (l == "macro") macro = n.attr("Name") ? tidy(n.attr("Name")->value) : "";
         std::string now = when;
         if (auto* a = n.attr("If"); a && !tidy(a->value).empty()) now += (now.empty() ? "" : " and ") + tidy(a->value);
         if (auto* name = n.attr("Name")) for (auto* from : {"Value", "DefaultValue"}) if (auto* v = l == "property" || l == "option" || l == "envvar" ? n.attr(from) : nullptr) out.vars.add(name->value, v->value, v->line);
+        // <Property Name="x">several lines</Property>
+        if (auto* name = n.attr("Name"); name && l == "property" && !n.attr("Value") && !tidy(n.text).empty()) out.vars.add(name->value, n.text, n.textLine ? n.textLine : n.line);
+        // what an expression finds and what a function makes of a text. Nothing is worked out, a change in either is enough.
+        if (l == "regex" || l == "stringop") if (auto *in = n.attr("Input"), *to = n.attr(l == "regex" ? "Capture" : "Output"); in && to) {
+            std::string how = in->value;
+            for (auto* part : {"Pattern", "Method", "Arguments"}) if (auto* a = n.attr(part)) how += (how.find(" with ") == std::string::npos ? " with " : " ") + a->value;
+            for (size_t from = 0; from <= to->value.size();) {
+                const size_t e = std::min(to->value.find(';', from), to->value.size());
+                if (const std::string one = tidy(to->value.substr(from, e - from)); !one.empty()) out.vars.add(one, how, in->line);
+                from = e + 1;
+            }
+        }
         // what a macro or a loop gets is one more value of that name
+        if (auto* name = l == "expand" ? n.attr("Name") : nullptr) out.vars.add("target " + tidy(name->value), "Expand", name->line);
         if (l == "expand") for (auto& a : n.attrs) if (!a.value.empty() && lower(a.name) != "name" && lower(a.name) != "if") out.vars.add(a.name, a.value, a.line);
         if (l == "foreach") if (auto *name = n.attr("Name"), *all = n.attr("Values"); name && all) out.vars.add(name->value, all->value, all->line);
         static const std::set<std::string> runs{"spawn", "command", "commandlet", "msbuild", "cscompile", "python", "wget", "helm", "kubectl", "deploy"};
@@ -97,8 +114,16 @@ static Extracted graph(const XmlNode& root) {
                 c.text = c.decides = tidy(a->value);
                 c.need = Command::Need::outside;
                 out.links.push_back({c.text, a->line, now});
+                std::string to = c.text;
+                std::replace(to.begin(), to.end(), '\\', '/');
+                std::string dir = path.substr(0, path.find_last_of('/') + 1);
+                while (startsWith(to, "../") && !dir.empty()) { to = to.substr(3); dir.resize(dir.find_last_of('/', dir.size() - 2) == std::string::npos || dir.size() < 2 ? 0 : dir.find_last_of('/', dir.size() - 2) + 1); }
+                if (to.find('$') == std::string::npos && fileType(to) != FileType::unreal && fileType(dir + to) != FileType::unreal) {
+                    c.need = Command::Need::nothing;
+                    c.notes.push_back("run as a script for BuildGraph, but its name is not one rsBuildRuns reads");
+                }
             }
-        } else if (runs.count(l) || startsWith(l, "docker") || startsWith(l, "git-")) {
+        } else if (runs.count(l) || startsWith(l, "docker") || startsWith(l, "git-") || (l != "macro" && l != "expand" && l != "stringop" && (n.attr("Exe") || n.attr("Arguments") || n.attr("Command")))) {
             for (auto& a : n.attrs) {
                 const std::string k = lower(a.name);
                 if (k == "if" || k == "logoutput" || k == "errorlevel" || k == "tag" || k == "workingdir") continue;
@@ -108,12 +133,15 @@ static Extracted graph(const XmlNode& root) {
             }
             c.decides = c.text;
             if (auto* a = n.attr("WorkingDir")) { c.folder = tidy(a->value); c.folderLine = a->line; }
-        } else if (auto* to = n.attr(l == "writetextfile" || l == "log" ? "File" : l == "copy" || l == "move" ? "To" : "-"); to && (runsThere(to->value) || gitFolder(to->value))) {
+        } else if (auto* to = n.attr(l == "writetextfile" || l == "log" ? "File" : l == "copy" || l == "move" || l == "rename" ? "To" : l == "unzip" ? "ToDir" : "-"); to && (runsThere(to->value) || gitFolder(to->value) || to->value.find("$(") != std::string::npos)) {
             c.text = c.decides = tidy(to->value);
+            if (!runsThere(to->value) && !gitFolder(to->value)) c.need = Command::Need::place;
             c.notes.push_back("not part of the build, but something else can run it from there");
         }
+        c.target = macro;
         if (!c.text.empty()) out.commands.push_back(std::move(c));
         for (auto& k : n.kids) self(self, k, now);
+        if (l == "macro") macro.clear();
     };
     walk(walk, root, "");
     return out;
@@ -133,7 +161,7 @@ Extracted extractUnrealXml(const std::string& path, const std::string& text) {
     }
     const XmlNode* root = nullptr;
     for (auto& k : x.root.kids) if (k.is(settings ? "Configuration" : "root")) root = &k;
-    if (!root) for (auto& k : x.root.kids) if (!settings && k.is("BuildGraph")) return graph(k);
+    if (!root) for (auto& k : x.root.kids) if (!settings && k.is("BuildGraph")) return graph(path, k);
     if (!root) { out.other = true; return out; }
     auto add = [&](const std::string& kind, const std::string& what, int line, const char* note) {
         Command c;

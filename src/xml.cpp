@@ -122,6 +122,10 @@ XmlResult parseXml(const std::string& s) {
                 if (e == std::string::npos) return r.fail("a CDATA block that never ends");
                 addText(std::string_view(s).substr(i + 9, e - i - 9), true);
                 r.go(e + 3);
+            } else if (const size_t e = s.compare(i, 9, "<!DOCTYPE") ? std::string::npos : s.find_first_of("[>", i); e != std::string::npos && s[e] == '>' &&
+                (s.substr(i, e - i).find('"') == std::string::npos || s.substr(i, e - i).find("http://www.apple.com/DTDs/") != std::string::npos) && s.substr(i, e - i).find('\'') == std::string::npos) {
+                // it only says what kind of file this is
+                r.go(e + 1);
             } else if (!s.compare(i, 2, "<!")) {
                 return r.fail("a DOCTYPE, which can define its own text");
             } else if (!s.compare(i, 2, "<?")) {
