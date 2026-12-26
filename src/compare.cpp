@@ -50,7 +50,7 @@ std::vector<std::string> buildFilePatterns() {
 }
 
 bool scriptName(const std::string& path) {
-    for (auto* e : {".py", ".sh", ".bash", ".ps1", ".psm1", ".bat", ".cmd", ".pl", ".rb", ".js", ".mjs", ".cjs", ".ts", ".lua", ".php", ".mk", ".mak", ".ninja", ".vbs", ".exe", ".dll", ".jar", ".tcl", ".awk"})
+    for (auto* e : {".py", ".sh", ".bash", ".ps1", ".psm1", ".bat", ".cmd", ".pl", ".rb", ".js", ".mjs", ".cjs", ".ts", ".lua", ".php", ".mk", ".mak", ".ninja", ".vbs", ".csx", ".fsx", ".zsh", ".ksh", ".csh", ".fish", ".groovy", ".exs", ".el", ".wsf", ".hta", ".scpt", ".psd1", ".command", ".exe", ".dll", ".jar", ".tcl", ".awk"})
         if (endsWith(path, e)) return true;
     return false;
 }
@@ -83,7 +83,18 @@ Extracted extract(const std::string& path, const std::string& raw) {
         case FileType::msbuild:
             // Delphi, Keil and others use such endings as well, and not all of them are XML
             if (endsWith(lower(path), "proj") && std::none_of(std::begin(known), std::end(known), [&](auto& k) { return endsWith(lower(path), k.tail); }) && !isProject(*text)) { out.other = true; return out; }
-            return endsWith(lower(path), ".rsp") ? extractResponseFile(*text) : extractMsbuild(*text);
+            if (endsWith(lower(path), ".rsp")) return extractResponseFile(*text);
+            out = extractMsbuild(*text);
+            // the tools of Unreal look for projects with these names, one of them only below a folder Build
+            for (auto [tail, by] : {std::pair{".ubtplugin.csproj", "UnrealBuildTool"}, {".automation.csproj", "AutomationTool"}}) if (endsWith(lower(path), tail) && out.error.empty() && (tail[1] == 'u' || ("/" + lower(path)).find("/build/") != std::string::npos)) {
+                Command c;
+                c.kind = std::string("plug-in of ") + by;
+                c.text = c.decides = path.substr(path.find_last_of('/') + 1);
+                c.line = 1;
+                c.notes.push_back(std::string("built and loaded by ") + by);
+                out.commands.insert(out.commands.begin(), std::move(c));
+            }
+            return out;
         case FileType::solution: return extractSolution(*text);
         case FileType::cmake: return extractCmake(path, *text);
         case FileType::presets: return extractPresets(path, *text);
@@ -153,7 +164,7 @@ std::vector<ValueChange> valueChanges(const Values& was, const Values& now, bool
 // A variable that is gone counts while something still asks for it. Otherwise the part that used it is gone too.
 void dropUnasked(std::vector<ValueChange>& all, const Command& now) {
     const FileType type = fileType(now.file);
-    const Vars v(type == FileType::msbuild ? Vars::Style::msbuild : type == FileType::xcode ? Vars::Style::xcode : Vars::Style::cmake);
+    const Vars v(type == FileType::msbuild ? Vars::Style::msbuild : type == FileType::xcode || type == FileType::swiftpackage ? Vars::Style::xcode : Vars::Style::cmake);
     std::set<std::string> asked;
     auto ask = [&](const std::string& text) { for (auto& n : v.names(text)) asked.insert(v.key(n)); };
     ask(now.text);
@@ -277,7 +288,7 @@ bool plainSetting(const std::string& v) {
 // A file somebody compiles or converts. Scripts and build files are not in this list.
 bool sourceFile(const std::string& v) {
     if (startsWith(v, "-") || startsWith(v, "@") || shellWord(v)) return false;
-    static const std::set<std::string> ends{"c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "inl", "ipp", "m", "mm", "metal", "vert", "frag", "comp", "geom", "tesc",
+    static const std::set<std::string> ends{"c", "cc", "cpp", "cxx", "cppm", "ccm", "cxxm", "ixx", "mxx", "mpp", "h", "hh", "hpp", "hxx", "inl", "ipp", "m", "mm", "metal", "vert", "frag", "comp", "geom", "tesc",
         "tese", "glsl", "hlsl", "proto", "msg", "srv", "idl", "fbs", "thrift", "capnp", "ui", "qrc", "svg", "png", "ico", "ttf", "md"};
     const std::string l = lower(v);
     return l.find('.') != std::string::npos && ends.count(l.substr(l.rfind('.') + 1)) > 0;
@@ -288,8 +299,8 @@ std::string dataEnding(const std::string& v) {
     const size_t dot = l.rfind('.');
     if (dot == std::string::npos || dot + 1 == l.size() || l.size() - dot > 9 || startsWith(v, "-") || startsWith(v, "@") || shellWord(v) || v.find_first_of("$=:<>\"'") != std::string::npos || scriptName(l) || fileType(l) != FileType::none) return "";
     const std::string end = l.substr(dot + 1);
-    static const std::set<std::string> no{"so", "dylib", "a", "lib", "o", "obj", "bc", "wasm", "class", "node", "pyd", "pyc", "pyz", "com", "scr", "msi", "msix", "app", "pkg", "dmg", "bin", "run", "out", "whl", "egg", "gem", "nupkg", "vsix", "crate",
-        "deb", "rpm", "apk", "aar", "war", "zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "ksh", "zsh", "fish", "csh", "in", "conf", "cfg", "ini", "rsp", "go", "rs", "java", "kts", "gradle", "groovy", "r", "jl", "swift", "csx", "fsx", "nix"};
+    static const std::set<std::string> no{"so", "dylib", "a", "lib", "o", "obj", "bc", "wasm", "class", "node", "pyd", "pyc", "pyz", "com", "scr", "msi", "msix", "app", "pkg", "dmg", "bin", "run", "out", "whl", "egg", "cs", "vb", "fs", "ex", "erl", "hs", "ml", "lisp", "scm", "coffee", "jsx", "tsx", "j2", "erb", "m4", "sed", "gdb", "ld", "def", "spec", "specs", "cgi", "phar", "xsl", "xslt", "reg", "inf", "lnk", "desktop", "scons", "gem", "nupkg", "vsix", "crate",
+        "deb", "rpm", "apk", "aar", "war", "zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "in", "conf", "cfg", "ini", "rsp", "go", "rs", "java", "kts", "gradle", "groovy", "r", "jl", "swift", "csx", "fsx", "nix"};
     const bool letters = std::all_of(end.begin(), end.end(), [](unsigned char x) { return std::isalnum(x) || x == '_'; }) && std::any_of(end.begin(), end.end(), [](unsigned char x) { return std::isalpha(x); });
     return letters && !no.count(end) ? end : "";
 }
@@ -423,6 +434,9 @@ void namedScripts(Project& p, int file, const Command& c, const Scripts& changed
     for (auto& w : words(c.text)) todo.emplace_back(w, false);
     const bool runs = c.cls == Command::Class::run && c.matters.empty();
     if (runs) for (auto& w : words(c.decides)) todo.emplace_back(w, true);
+    // the code of a task, and a single C# file that dotnet compiles and starts
+    if (startsWith(c.kind, "inline task ") && startsWith(c.text, "code from ")) todo.emplace_back(c.text.substr(10), true);
+    if (runs && c.text.find("dotnet") != std::string::npos) for (auto& w : words(unquoted(c.text))) if (endsWith(lower(w), ".cs")) todo.emplace_back(w, true);
     const Values program = runs ? p.behind(file, c.decides, true) : Values{};
     for (auto& [n, vs] : c.values)
         for (auto& v : vs) for (auto& w : words(unquoted(v.text))) todo.emplace_back(w, startsWith(n, "SOURCES/") || startsWith(n, "WRITTEN/") || program.count(n));
@@ -449,6 +463,38 @@ void namedScripts(Project& p, int file, const Command& c, const Scripts& changed
         const bool vague = !scriptName(w) && w.find('/') == std::string::npos;
         for (auto& f : fit) if (vague ? lower(f) == lower(dir) + w || (open && lower(f) == w) : fit.size() == 1 || startsWith(f, dir)) hits.emplace(f, c);
     }
+}
+
+// The folder of a project whose sources end up in the build: "dotnet run --project x", an analyzer or a plug-in that is built first
+std::set<std::string> madeFrom(Project& p, int file, const Command& c) {
+    std::set<std::string> out;
+    std::vector<std::string> paths;
+    if ((c.kind == "Analyzer" || startsWith(c.kind, "plug-in of ")) && endsWith(lower(c.text), "proj")) paths.push_back(c.text);
+    else if (c.cls == Command::Class::run && c.text.find("dotnet") != std::string::npos) {
+        const auto all = words(c.text);
+        for (size_t i = 0; i < all.size(); ++i) {
+            if (startsWith(all[i], "--project=")) paths.push_back(all[i].substr(10));
+            else if (all[i] == "--project" && i + 1 < all.size()) paths.push_back(all[i + 1]);
+        }
+    }
+    const std::string at = c.file.substr(0, c.file.find_last_of('/') == std::string::npos ? 0 : c.file.find_last_of('/') + 1);
+    for (auto& one : paths) for (std::string t : p.filled(file, one)) {
+        std::replace(t.begin(), t.end(), '\\', '/');
+        std::string dir = at;
+        if (const size_t v = t.find_last_of("})"); v != std::string::npos) {
+            const std::string from = lower(t.substr(0, v + 1));
+            if (from == "${cmake_source_dir}" || from == "${project_source_dir}" || from == "$(solutiondir)") dir.clear();
+            t = t.substr(v + 1);
+        }
+        while (startsWith(t, "/") || startsWith(t, "./") || startsWith(t, "../")) {
+            if (startsWith(t, "../") && !dir.empty()) { dir.pop_back(); dir.resize(dir.find_last_of('/') == std::string::npos ? 0 : dir.find_last_of('/') + 1); }
+            t = t.substr(t.find('/') + 1);
+        }
+        if (endsWith(lower(t), "proj")) t = t.substr(0, t.find_last_of('/') == std::string::npos ? 0 : t.find_last_of('/'));
+        while (endsWith(t, "/")) t.pop_back();
+        out.insert(dir + t + (t.empty() ? "" : "/"));
+    }
+    return out;
 }
 }  // namespace
 
@@ -518,7 +564,13 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         // what changed in the libraries of a program that the build makes: a file, or the list of files
         auto below = [&](const Project* past, int o) {
             for (auto& c : p.now) {
-                if (c.cls == Command::Class::files || std::none_of(c.values.begin(), c.values.end(), [](auto& v) { return startsWith(v.first, "SOURCES/"); })) continue;
+                if (c.cls == Command::Class::files) continue;
+                for (auto& dir : madeFrom(now, f, c)) {
+                    std::vector<std::string> changed;
+                    for (auto& o : others) if (startsWith(o, dir)) for (auto* e : {".cs", ".fs", ".vb"}) if (endsWith(lower(o), e)) changed.push_back(o);
+                    if (!changed.empty()) libraries.emplace(changed, c);
+                }
+                if (std::none_of(c.values.begin(), c.values.end(), [](auto& v) { return startsWith(v.first, "SOURCES/"); })) continue;
                 const auto all = now.libraryFiles(f, c);
                 const auto had = past ? was.libraryFiles(o, c) : all;
                 std::vector<std::string> changed;

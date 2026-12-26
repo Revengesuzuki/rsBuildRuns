@@ -185,7 +185,7 @@ std::string asText(const Report& r) {
         o += "\n";
     }
     if (!r.libraries.empty()) {
-        o += "Changed files in the libraries of a program that the build makes and starts, not counted:\n";
+        o += "Changed sources of what the build makes and then runs itself, not counted:\n";
         for (auto& l : r.libraries) o += "  " + inLibraries(l) + "  in " + place(l.command.file, l.command.line) + "  " + oneLine(l.command.text, 120) + "\n";
         o += "\n";
     }
@@ -363,7 +363,7 @@ std::string asGithub(const Report& r, const std::string& token, bool reportOnly)
     for (auto& s : r.scripts)
         o += "::notice file=" + escapeProperty(printable(s.file)) + ",line=1,title=Part of the build::" + escapeData("Named by the command at " + place(s.command.file, s.command.line) + "\n" + oneLine(s.command.text, 300)) + "\n";
     for (auto& l : r.libraries)
-        o += "::notice file=" + escapeProperty(printable(l.files[0])) + ",line=1,title=Part of the build::" + escapeData(inLibraries(l) + " in the libraries of a program that is started at " + place(l.command.file, l.command.line) + "\n" + oneLine(l.command.text, 300)) + "\n";
+        o += "::notice file=" + escapeProperty(printable(l.files[0])) + ",line=1,title=Part of the build::" + escapeData(inLibraries(l) + " goes into what the build makes and then runs itself, at " + place(l.command.file, l.command.line) + "\n" + oneLine(l.command.text, 300)) + "\n";
     for (auto& s : r.switched) if (s.change.line)
         o += "::notice file=" + escapeProperty(printable(s.change.file)) + ",line=" + std::to_string(s.change.line) + ",title=Decides whether a command runs::" + escapeData(what(s) + "\nfor " + place(s.command.file, s.command.line) + "  " + oneLine(s.command.text, 300)) + "\n";
     for (auto& p : r.packages)

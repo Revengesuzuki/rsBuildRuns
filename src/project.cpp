@@ -188,7 +188,25 @@ void Project::connect() {
     };
     for (size_t i = 0; i < files.size(); ++i) {
         const int f = static_cast<int>(i);
+        auto nearest = [&](const std::string& wanted, bool self) {
+            auto it = byName.find(wanted);
+            if (it == byName.end()) return -1;
+            std::string dir = folder(files[i].path);
+            if (!self) { if (dir.empty()) return -1; dir = folder(dir); }
+            for (;;) {
+                for (int c : it->second) if (folder(files[static_cast<size_t>(c)].path) == dir) return c;
+                if (dir.empty()) return -1;
+                dir = folder(dir);
+            }
+        };
         for (auto& l : files[i].read->links) {
+            if (l.above) {
+                if (const int up = nearest(lower(l.target), false); up >= 0) {
+                    link(f, up);
+                    entries[static_cast<size_t>(up)].push_back({f, l.line, l.condition});
+                }
+                continue;
+            }
             if (l.below) {
                 if (const int t = below(f, l.target); t >= 0) entries[static_cast<size_t>(t)].push_back({f, l.line, l.condition});
                 continue;
@@ -205,17 +223,6 @@ void Project::connect() {
             link(of, f);
             entries[i].push_back({of, 1, ""});
         }
-        auto nearest = [&](const std::string& wanted, bool self) {
-            auto it = byName.find(wanted);
-            if (it == byName.end()) return -1;
-            std::string dir = folder(files[i].path);
-            if (!self) { if (dir.empty()) return -1; dir = folder(dir); }
-            for (;;) {
-                for (int c : it->second) if (folder(files[static_cast<size_t>(c)].path) == dir) return c;
-                if (dir.empty()) return -1;
-                dir = folder(dir);
-            }
-        };
         if (type == FileType::cmake && name == "cmakelists.txt") {
             if (const int up = nearest("cmakelists.txt", false); up >= 0) users[i].push_back(up);
         } else if (type == FileType::msbuild && !endsWith(name, ".props") && !endsWith(name, ".targets") && !endsWith(name, ".user")) {
@@ -346,20 +353,22 @@ Values Project::behind(int file, const std::string& text, bool program) {
 // What is behind a command without a variable: the file of an imported program, the sources of one the build makes,
 // and the text of a script that the build writes
 void Project::behindNames(int file, Command& c) {
-    if (fileType(path(file)) != FileType::cmake || c.need == Command::Need::outside || c.cls == Command::Class::download) return;
+    const FileType type = fileType(path(file));
+    if ((type != FileType::cmake && type != FileType::msbuild) || c.need == Command::Need::outside || c.cls == Command::Class::download) return;
     std::vector<std::string> names;
-    for (std::string w : words(c.decides)) {
+    if (type == FileType::cmake) for (std::string w : words(c.decides)) {
         if (startsWith(w, "$<TARGET_FILE:") && endsWith(w, ">")) w = w.substr(14, w.size() - 15);
         std::replace(w.begin(), w.end(), ':', '.');
         if (w.find_first_of("$ ") == std::string::npos) for (auto& n : {"PROPERTY/" + w + "/IMPORTED_LOCATION", "SOURCES/" + w}) names.push_back(n);
     }
     std::vector<std::string> all = words(c.text);
     for (auto& [n, vs] : c.values) for (auto& v : vs) if (v.text.size() < 2000) for (auto& w : words(v.text)) all.push_back(w);
-    for (auto& w : all) if (const std::string l = lower(w.substr(w.find_last_of("/}") + 1)); scriptName(l)) names.push_back("WRITTEN/" + l);
+    for (auto& w : all) if (const std::string l = lower(w.substr(w.find_last_of("/\\})") + 1)); scriptName(l)) names.push_back("WRITTEN/" + l);
     for (auto& n : names) {
-        const auto found = lookup(file, n);
+        const auto found = lookup(file, read(file).vars.key(n));
         if (found.empty()) continue;
-        if (!startsWith(n, "SOURCES/")) for (auto& [m, vs] : behind(file, "${" + n + "}")) c.values.emplace(m, vs);
+        if (type == FileType::msbuild) for (auto& v : found) for (auto& [m, vs] : behind(file, v.text)) c.values.emplace(m, vs);
+        else if (!startsWith(n, "SOURCES/")) for (auto& [m, vs] : behind(file, "${" + n + "}")) c.values.emplace(m, vs);
         c.values.emplace(n, found);
     }
 }
@@ -367,20 +376,36 @@ void Project::behindNames(int file, Command& c) {
 std::set<std::string> Project::libraryFiles(int file, const Command& c) {
     std::set<std::string> out, done;
     std::vector<std::string> todo;
-    for (auto& [n, vs] : c.values) if (startsWith(n, "SOURCES/")) todo.push_back(n.substr(8));
+    // b, p::b, $<BUILD_INTERFACE:b> and $<$<CONFIG:Debug>:b>
+    auto target = [](std::string w) {
+        if (startsWith(w, "$<") && endsWith(w, ">")) {
+            const size_t condition = w.rfind(">:"), colon = condition == std::string::npos ? w.find(':') : condition + 1;
+            if (colon == std::string::npos) return std::string();
+            w = w.substr(colon + 1, w.find('>', colon) - colon - 1);
+        }
+        if (w.find_first_of("$/ ") != std::string::npos) return std::string();
+        std::replace(w.begin(), w.end(), ':', '.');
+        return w;
+    };
+    for (auto& [n, vs] : c.values) if (startsWith(n, "SOURCES/")) {
+        todo.push_back(n.substr(8));
+        for (auto& v : vs) for (auto& w : words(v.text)) if (startsWith(w, "$<TARGET_OBJECTS:")) todo.push_back(target(w));
+        // link_libraries() is for all of them
+        for (auto& [m, all] : behind(file, "${LINKS/.}")) for (auto& v : all) for (auto& w : words(v.text)) todo.push_back(target(w));
+    }
     while (!todo.empty()) {
-        const std::string target = todo.back();
+        const std::string name = todo.back();
         todo.pop_back();
-        if (!done.insert(target).second) continue;
-        for (auto& [n, vs] : behind(file, "${LINKS/" + target + "}")) for (auto& v : vs) for (auto& w : words(v.text))
-            if (w.find_first_of("$/ ") == std::string::npos) todo.push_back(w);
+        if (name.empty() || !done.insert(name).second) continue;
+        for (auto& [n, vs] : behind(file, "${LINKS/" + name + "} ${PROPERTY/" + name + "/LINK_LIBRARIES} ${PROPERTY/" + name + "/INTERFACE_LINK_LIBRARIES}")) for (auto& v : vs) for (auto& w : words(v.text)) todo.push_back(target(w));
         std::vector<Value> sources;
-        for (auto& [n, vs] : behind(file, "${LIBRARY/" + target + "}")) for (auto& v : vs) {
+        for (auto& [n, vs] : behind(file, "${LIBRARY/" + name + "} ${PROPERTY/" + name + "/SOURCES}")) for (auto& v : vs) {
             sources.push_back(v);
             // a list of files is a variable of the folder that has the library
             if (const int in = find(v.file); in >= 0 && in != file) for (auto& [m, more] : behind(in, v.text)) sources.insert(sources.end(), more.begin(), more.end());
         }
         for (auto& v : sources) for (auto w : words(v.text)) {
+            if (startsWith(w, "$<TARGET_OBJECTS:")) todo.push_back(target(w));
             for (auto* here : {"${CMAKE_CURRENT_SOURCE_DIR}/", "${CMAKE_CURRENT_LIST_DIR}/", "./"}) if (startsWith(w, here)) w = w.substr(w.find('/') + 1);
             std::string dir = folder(v.file);
             for (auto* top : {"${CMAKE_SOURCE_DIR}/", "${PROJECT_SOURCE_DIR}/"}) if (startsWith(w, top)) { w = w.substr(w.find('/') + 1); dir.clear(); }

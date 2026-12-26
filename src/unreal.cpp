@@ -19,6 +19,16 @@ Extracted extractUnreal(const std::string& text) {
             if (!c.text.empty()) out.commands.push_back(std::move(c));
             return;
         }
+        // a version, an id, or the folder of an engine
+        if (at.size() == 1 && lower(at[0]) == "engineassociation" && v.find_first_of("/\\") != std::string::npos) {
+            Command c;
+            c.kind = at[0];
+            c.text = c.decides = tidy(v);
+            c.line = line;
+            c.notes.push_back("the engine and its build tool are taken from this folder");
+            out.commands.push_back(std::move(c));
+            return;
+        }
         for (size_t k = 0; k < at.size(); ++k) {
             const std::string n = lower(at[k]);
             if (n != "prebuildsteps" && n != "postbuildsteps") continue;
