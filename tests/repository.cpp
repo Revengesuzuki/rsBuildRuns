@@ -117,6 +117,26 @@ int main(int argc, char** argv) {
     same(run("--output=x one two", root), 2, "unknown option");
     same(run("one two", root.parent_path() / "missing"), 2, "no such folder");
 
+    // files that are no build files, by their name and by their change
+    put("a/CMakeLists.txt", "find_program(GEN gen)\nexecute_process(COMMAND ${GEN})\nexecute_process(COMMAND ${CMAKE_SOURCE_DIR}/tools/make-it)\n");
+    put("a/kit/bin/gen", "x\n");
+    put("tools/make-it", "x\n");
+    put(".gitmodules", "\n");
+    commit("five2");
+    put("tools/make-it", "y\n");
+    put(".gitmodules", "[submodule \"x\"]\n");
+    commit("six");
+    same(run("five2 six", root), 0, "a changed program without an ending");
+    check(says("tools/make-it") && says(".gitmodules says where"), "and it is named");
+    put("a/CMakeLists.txt", "list(APPEND CMAKE_PREFIX_PATH ${CMAKE_CURRENT_SOURCE_DIR}/kit)\nfind_program(GEN gen)\nexecute_process(COMMAND ${GEN})\nexecute_process(COMMAND ${CMAKE_SOURCE_DIR}/tools/make-it)\n");
+    commit("seven");
+    same(run("six seven", root), 1, "a folder with a program in it");
+    check(says("looked up there, and it has a/kit/bin/gen"), "says which");
+    put("a/CMakeLists.txt", "list(APPEND CMAKE_PREFIX_PATH ${ELSEWHERE}/kit)\nfind_program(GEN gen)\nexecute_process(COMMAND ${GEN})\nexecute_process(COMMAND ${CMAKE_SOURCE_DIR}/tools/make-it)\n");
+    commit("eight");
+    same(run("six eight", root), 0, "a folder of that name somewhere else");
+    git("checkout --detach main3");
+
     // a clone without the history it needs must not look clean
     const fs::path shallow = root.parent_path() / "shallow";
     const std::string url = "file://" + std::string(root.generic_string()[0] == '/' ? "" : "/") + root.generic_string();
