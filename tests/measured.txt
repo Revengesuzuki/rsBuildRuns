@@ -288,3 +288,31 @@ fe12da0fcb
 # other names of two of them
 1f56074543
 f4fcc0e722
+# set aside for 0.10.0
+01e82915e8
+02444072f7
+28ea4a20fa
+2b3dc5020f
+34c69f06c2
+360a977a55
+3cba5ed7b7
+4298a5565e
+5eeec57736
+61f2e49ece
+675f516e13
+7769bf37e3
+85f79e25bf
+95bb0f482d
+ab25da4297
+abf3ebc42e
+c6c2307ac0
+cbf37d6511
+ccff8eb774
+d23e86f21e
+d6b5905709
+e73c023a2e
+ea616d5f6a
+ee325d48ac
+fb7ae694ba
+fd0ae9abb1
+fe9a0925f5

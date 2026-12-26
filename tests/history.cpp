@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
     try {
         Git git(argv[1]);
         ReadCache cache;
-        size_t commits = 0, build = 0, with = 0, findings = 0, downloads = 0, variable = 0, elsewhere = 0, calls = 0, unknown = 0, scripts = 0, conditions = 0, settings = 0, fileWork = 0, moved = 0, unread = 0, folders = 0, brought = 0, switched = 0, packages = 0, presets = 0, wide = 0, more = 0, versions = 0, tools = 0;
+        size_t commits = 0, build = 0, with = 0, findings = 0, downloads = 0, variable = 0, elsewhere = 0, calls = 0, unknown = 0, scripts = 0, conditions = 0, settings = 0, fileWork = 0, moved = 0, unread = 0, folders = 0, brought = 0, switched = 0, packages = 0, presets = 0, wide = 0, more = 0, libraries = 0, versions = 0, tools = 0;
         for (std::string sha; std::cin >> sha;) {
             const Report r = check(git, git.tree(sha + "^1"), git.tree(sha), cache);
             const std::string id = sha.substr(0, 12) + "\t";
@@ -30,6 +30,7 @@ int main(int argc, char** argv) {
             with += !r.findings.empty();
             findings += r.findings.size();
             scripts += r.scripts.size();
+            libraries += r.libraries.size();
             conditions += r.conditions.size();
             switched += r.switched.size();
             settings += r.settings.size();
@@ -57,6 +58,7 @@ int main(int argc, char** argv) {
                           << (!f.sameFolder ? "folder" : f.sameText ? "variable" : f.was.empty() ? "new" : "changed") << "\t" << 1 + f.same.size() << "\t" << cell(c.text) << "\n";
             }
             for (auto& s : r.scripts) std::cout << id << "script\t" << s.file << "\t" << place(s.command.file, s.command.line) << "\n";
+            for (auto& l : r.libraries) std::cout << id << "library\t" << l.files[0] << "\t" << l.files.size() << "\t" << place(l.command.file, l.command.line) << "\n";
             for (auto& c : r.conditions) std::cout << id << "condition\t" << place(c.command.file, c.command.line) << "\t" << cell(c.before) << "\t" << cell(c.after) << "\n";
             for (auto& s : r.switched) std::cout << id << "switch\t" << place(s.command.file, s.command.line) << "\t" << 1 + s.also.size() << "\t" << s.change.name << "\t" << place(s.change.file, s.change.line) << "\t" << cell(s.change.before) << "\t" << cell(s.change.after) << "\t" << cell(s.command.condition) << "\t" << cell(s.command.text) << "\n";
             for (auto& p : r.packages) std::cout << id << "package\t" << place(p.file, p.package.line) << "\t" << cell(p.package.name) << "\n";
@@ -65,7 +67,7 @@ int main(int argc, char** argv) {
             for (auto& u : r.unread) std::cout << id << "unread\t" << place(u.file, u.line) << "\t" << u.why << "\n";
         }
         std::cerr << argv[1] << ": commits " << commits << ", with build files " << build << ", with findings " << with << ", findings " << findings << ", downloads " << downloads << ", by variable " << variable
-                  << ", of those from another file " << elsewhere << ", calls " << calls << ", cannot tell " << unknown << ", scripts " << scripts << ", conditions " << conditions
+                  << ", of those from another file " << elsewhere << ", calls " << calls << ", cannot tell " << unknown << ", scripts " << scripts << ", libraries " << libraries << ", conditions " << conditions
                   << ", with a new folder " << brought << ", switched " << switched << ", settings " << settings << ", file work " << fileWork << ", moved " << moved << ", unread " << unread << ", other folder " << folders << ", presets " << presets << ", packages " << packages
                   << ", in more than one file " << wide << ", said once instead of again " << more << ", versions " << versions << ", tools " << tools << "\n";
     } catch (const std::exception& e) {
