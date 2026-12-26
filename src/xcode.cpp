@@ -157,11 +157,30 @@ void path(Extracted& out, const char* kind, std::string t, int line, const std::
     c.decides = "\"" + (startsWith(t, "/") ? t : up + t) + "\"";
 }
 
-// Folders of the user, and the hooks of git
-bool started(const std::string& folder) {
-    const std::string t = tidy(folder);
+}  // namespace
+
+bool startedFolder(const std::string& folder) {
+    std::string t = tidy(folder);
+    // $(HOME:standardizepath), and a//b or a/./b
+    if (startsWith(t, "$(") || startsWith(t, "${")) if (const size_t e = t.find_first_of(":)}"); e != std::string::npos && t[e] == ':')
+        if (const size_t to = t.find(t[1] == '(' ? ')' : '}', e); to != std::string::npos) t.erase(e, to - e);
+    for (auto* same : {"//", "/./"}) for (size_t at; (at = t.find(same)) != std::string::npos;) t.replace(at, std::string(same).size(), "/");
     for (auto* h : {"~", "$(HOME)", "${HOME}", "$(USER_LIBRARY_DIR)", "$(USER_APPS_DIR)", "/Users/", "/Library/Launch", "$(LOCAL_LIBRARY_DIR)/Launch"}) if (startsWith(t, h)) return true;
     return t.find(".git/hooks") != std::string::npos || t.find("../Library/Launch") != std::string::npos;
+}
+
+bool sdkFolder(const std::string& text) {
+    if (text.find('/') == std::string::npos && text.find(".sdk") == std::string::npos) return false;
+    return text.find("..") != std::string::npos || (!startsWith(text, "$(DEVELOPER") && !startsWith(text, "/Applications/Xcode"));
+}
+
+namespace {
+// Is it one of those once its variables are filled in?
+void place(Extracted& out, const std::string& kind, const std::string& text, int line) {
+    if (text.find('$') == std::string::npos) return;
+    Command& c = push(out, kind, text, line);
+    c.need = Command::Need::place;
+    c.decides = c.text;
 }
 
 // The first words of each line, without what a shell puts in front of them
@@ -212,12 +231,18 @@ void setting(Extracted& out, const std::string& written, const std::string& valu
     const std::string name = tidy(written.substr(0, written.find('['))), text = tidy(value);
     out.vars.add(name, text, line, Value::Scope::file, false, target);
     if (text.empty() || text == "\"\"") return;
-    if ((name == "CONFIGURATION_BUILD_DIR" || name == "SYMROOT" || name == "DSTROOT" || name == "TARGET_BUILD_DIR") && started(text)) {
-        push(out, "folder for the product " + name, text, line).notes.push_back("not part of the build, but something else can run it from there");
+    if ((name == "CONFIGURATION_BUILD_DIR" || name == "SYMROOT" || name == "DSTROOT" || name == "TARGET_BUILD_DIR")) {
+        if (startedFolder(text)) push(out, "folder for the product " + name, text, line).notes.push_back("not part of the build, but something else can run it from there");
+        else place(out, "folder for the product " + name, text, line);
+        return;
+    }
+    if (name == "DEPLOYMENT_LOCATION" && text == "YES") {
+        push(out, name, "$(DSTROOT)$(INSTALL_PATH)", line).notes.push_back("it is set to YES, so every build puts the product there");
         return;
     }
     // a name such as macosx is one of Xcode's own. The settings of an SDK count for the whole build.
-    const bool sdk = (name == "SDKROOT" || name == "ADDITIONAL_SDKS") && (text.find('/') != std::string::npos || text.find(".sdk") != std::string::npos) && !startsWith(text, "$(DEVELOPER") && !startsWith(text, "/Applications/Xcode");
+    const bool sdks = name == "SDKROOT" || name == "ADDITIONAL_SDKS", sdk = sdks && sdkFolder(text);
+    if (sdks && !sdk) place(out, "tool setting " + tidy(written), text, line);
     if (sdk || xcodeTool(name) || environmentSetting(name, text)) {
         // the one everybody has
         if (name == "TOOLCHAINS" && (text == "default" || lower(text) == "com.apple.dt.toolchain.xcodedefault")) return;
@@ -331,7 +356,8 @@ struct Pbx {
                 else push(out, "build settings from a file", file, line).notes.push_back("its name is not one rsBuildRuns reads");
             } else if (isa == "PBXCopyFilesBuildPhase") {
                 const std::string to = n.str("dstPath");
-                if (!started(to)) continue;
+                const bool known = startedFolder(to);
+                if (!known && to.find('$') == std::string::npos) continue;
                 std::string files;
                 if (auto* k = n.get("files")) for (auto& x : k->list) if (auto* f = find(x.text)) {
                     const std::string id2 = f->str("fileRef"), path = where(id2);
@@ -339,6 +365,7 @@ struct Pbx {
                     files += (path.empty() && ref ? ref->str("name") : path) + " ";
                 }
                 Command& c = push(out, isa, files + to, n.at("dstPath"));
+                if (!known) { c.need = Command::Need::place; c.decides = tidy(to); }
                 c.condition = user == users.end() ? "in no target" : "";
                 c.notes.push_back(to.find(".git/hooks") != std::string::npos ? "git runs what lies there" : "not part of the build, but something else can run it from there");
             } else if (isa == "PBXBuildFile") {

@@ -216,6 +216,17 @@ void Project::connect() {
                 }
                 continue;
             }
+            if (l.below && fileType(files[i].path) == FileType::unreal) {
+                // every plug-in in this folder
+                std::string dir = folder(files[i].path), t = l.target;
+                std::replace(t.begin(), t.end(), '\\', '/');
+                while (startsWith(t, "./")) t = t.substr(2);
+                while (startsWith(t, "../") && !dir.empty()) { t = t.substr(3); dir = folder(dir); }
+                while (endsWith(t, "/")) t.pop_back();
+                const std::string in = (dir.empty() ? "" : dir + "/") + (t.empty() || t == "." ? "" : t + "/");
+                for (size_t k = 0; k < files.size(); ++k) if (endsWith(lower(files[k].path), ".uplugin") && startsWith(files[k].path, in)) entries[k].push_back({f, l.line, l.condition});
+                continue;
+            }
             if (l.below) {
                 if (const int t = below(f, l.target); t >= 0) entries[static_cast<size_t>(t)].push_back({f, l.line, l.condition});
                 continue;
@@ -516,8 +527,16 @@ std::vector<Value> Project::inside(int file, const Function& fn, const std::stri
 
 // False when the keywords cannot be told from the file
 bool Project::keywords(int file, const Function& fn, Keywords& k) const {
-    if (fn.parses.size() != 1) return false;
+    if (fn.parses.empty()) return false;
     const Function::Parse& p = fn.parses[0];
+    // a second look for options among the words that are left over
+    for (size_t i = 1; i < fn.parses.size(); ++i) {
+        const Function::Parse& more = fn.parses[i];
+        if (!more.again || more.prefix != p.prefix || !more.one.empty() || !more.multi.empty() || more.options.find('$') != std::string::npos) return false;
+        std::string t = more.options;
+        std::replace(t.begin(), t.end(), ';', ' ');
+        for (auto& w : words(t)) k.later.insert(w);
+    }
     k.from = p.from;
     const Vars& v = read(file).vars;
     for (auto [text, out] : {std::pair{&p.options, &k.options}, {&p.one, &k.one}, {&p.multi, &k.multi}}) {
@@ -562,6 +581,9 @@ Reach Project::reach(int file, const Function& fn, const std::string& text, bool
                 if (!k) r.all = argument = true;
                 else if (key == "UNPARSED_ARGUMENTS" || k->options.count(key) || k->one.count(key) || k->multi.count(key)) {
                     r.names.insert(key);
+                    argument = true;
+                } else if (k->later.count(key)) {
+                    r.names.insert("UNPARSED_ARGUMENTS");
                     argument = true;
                 }
             }
@@ -697,10 +719,12 @@ std::set<std::string> Project::filled(int file, const std::string& text) {
     while (!todo.empty() && done.size() < 200) {
         const std::string t = todo.back();
         todo.pop_back();
-        if (t.size() > 2000 || !done.insert(t).second) continue;
+        if (!done.insert(t).second) continue;
+        // that is as far as it goes, but the text itself still counts
+        if (t.size() > 2000) { out.insert(t); continue; }
         bool any = false;
         for (auto& n : v.names(t)) {
-            std::string how = (ms ? "$(" : type == FileType::presets ? "$env{" : "${") + n + (ms ? ")" : "}");
+            std::string how = ms && n[0] == '@' ? n : (ms ? "$(" : type == FileType::presets ? "$env{" : "${") + n + (ms ? ")" : "}");
             size_t at = t.find(how);
             if (type == FileType::xcode) for (auto& other : {"$(" + n + ")", "$" + n}) if (at == std::string::npos) at = t.find(how = other);
             if (at == std::string::npos) continue;
@@ -714,6 +738,7 @@ std::set<std::string> Project::filled(int file, const std::string& text) {
         }
         if (!any) out.insert(t);
     }
+    out.insert(todo.begin(), todo.end());
     return out;
 }
 
@@ -871,13 +896,23 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         }
         return;
     }
+    if (c.need == Command::Need::place) {
+        for (auto& t : filled(file, c.decides)) if (c.kind.find("SDK") != std::string::npos ? sdkFolder(t) : startedFolder(t)) {
+            c.need = Command::Need::nothing;
+            c.notes.push_back("with its variables filled in it is " + t);
+            return;
+        }
+        return;
+    }
     auto open = [&](const std::string& why) {
         c.unknown = true;
         c.notes.insert(c.notes.begin(), why);
     };
     if (c.need == Command::Need::list) return;
     if (c.need == Command::Need::handed) {
-        for (auto& t : filled(file, c.decides)) for (auto& [name, value] : handedProperties(t)) {
+        std::set<std::string> all = filled(file, c.decides);
+        for (auto& [n, vs] : c.values) if (n[0] == '@') for (auto& v : vs) all.merge(filled(file, v.text));
+        for (auto& t : all) for (auto& [name, value] : handedProperties(t)) {
             c.need = Command::Need::nothing;
             c.notes.push_back("with its variables filled in there is " + name + "=" + value);
             return;
@@ -902,6 +937,14 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         // what a .props file says about a project starts in the folder of that project
         const bool here = cm ? lower(lastPart(c.file)) == "cmakelists.txt" : c.kind != "ProjectReference" || endsWith(lower(c.file), "proj");
         for (auto t : filled(file, c.decides)) {
+            if (type == FileType::msbuild && t != c.text) {
+                if ((c.kind == "Import" || c.kind == "MSBuild") && rewrittenName(t)) {
+                    c.need = Command::Need::nothing;
+                    c.notes.push_back("run as build code, but its name is not one rsBuildRuns reads");
+                    return;
+                }
+                std::replace(t.begin(), t.end(), ';', ' ');
+            }
             // "x with a -> b" is x and b, what was replaced is gone
             for (size_t at, to; (at = t.find(" with ")) != std::string::npos && (to = t.find(" -> ", at)) != std::string::npos;) t.replace(at, to + 4 - at, " ");
             // a list can hold several
@@ -979,7 +1022,7 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
     }
     for (auto& c : out) judge(file, c, w);
     out.erase(std::remove_if(out.begin(), out.end(), [](const Command& c) {
-        if (c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options || c.need == Command::Need::handed) return true;
+        if (c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options || c.need == Command::Need::handed || c.need == Command::Need::place) return true;
         if (c.need == Command::Need::value) return c.values.empty();
         if (c.need != Command::Need::list) return false;
         for (auto& [n, vs] : c.values)

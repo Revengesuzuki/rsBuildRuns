@@ -30,6 +30,7 @@ struct Command {
         options,  // is there an option among them that loads something, once the variables are filled in?
         value,    // does anything here set the variable?
         script,   // does the CMake code written to a file start anything once its variables are filled in?
+        place,    // does the folder for a product or an SDK turn out to be one that counts?
         handed    // is there a property among them that starts something, once the variables are filled in?
     };
 
@@ -60,6 +61,7 @@ struct Function {
     struct Parse {
         std::string prefix, options, one, multi;
         size_t from = 0;  // the first argument it looks at
+        bool again = false;  // it only looks at what the one before with this prefix did not know
         int line = 0;
     };
     std::string name;
@@ -76,6 +78,7 @@ struct Call {
     std::string condition;
 };
 // A package a project asks for, or a .NET tool
+extern const char* const withoutBuild;  // behind the version of a package whose build files are left out
 struct Package {
     std::string name, version;
     int line = 0;
@@ -128,6 +131,8 @@ Extracted extractVcpkg(const std::string& path, const std::string& text);
 
 // The address of a repository without .git or a slash at its end
 std::string repository(std::string url);
+// Does a property function change the name of the file in this path?
+bool rewrittenName(const std::string& path);
 // A file name that build code would not be looked for in
 bool unreadName(const std::string& path);
 bool scriptName(const std::string& path);
@@ -143,6 +148,10 @@ bool toolName(const std::string& variable);
 bool buildSetting(const std::string& variable);
 // The same for environment variables. Some only count with certain values, RUSTFLAGS when it names a linker.
 bool environmentSetting(const std::string& variable, const std::string& value);
+// Folders of the user, those the system starts programs from, and the hooks of git, as a project of Xcode writes them
+bool startedFolder(const std::string& folder);
+// Is this value of SDKROOT a folder that did not come with Xcode?
+bool sdkFolder(const std::string& text);
 // Build settings of Xcode that name a compiler or another tool
 bool xcodeTool(const std::string& setting);
 // CMake variables with a program that a find module starts

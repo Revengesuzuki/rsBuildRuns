@@ -85,7 +85,7 @@ struct Lexer {
     // Up to the end, or to the bracket that closes the value in a text
     std::vector<Token> tokens(bool value = false) {
         std::vector<Token> out;
-        if (++depth > 100) { i = s.size(); return out; }
+        if (++depth > 100) { deep = true; i = s.size(); return out; }
         int open = 1;
         while (i < s.size()) {
             if (s[i] == '\n') { ++line; ++i; continue; }
@@ -128,6 +128,7 @@ struct Lexer {
         return out;
     }
     int depth = 0;
+    bool deep = false;  // more than anybody writes, and what follows was not read
 };
 
 struct Manifest {
@@ -144,6 +145,7 @@ struct Manifest {
         std::string label, name;
     };
     std::map<std::string, std::vector<Parameter>> functions;  // those of this file
+    std::set<std::string> members;  // names that belong to a type of this file, for E.name
     std::set<std::string> wrappers;  // functions and other names behind which something is started
     std::vector<std::string> source;
 
@@ -198,7 +200,7 @@ struct Manifest {
         for (size_t i = r.from; i < r.to && left; ++i) {
             if (t[i].kind == Token::mark) continue;
             std::string w = t[i].text;
-            if (t[i].kind == Token::name) { if (!(i && is(i - 1, ".")) && !label(i)) w = filled(w, inside, left); }
+            if (t[i].kind == Token::name) { if (!(i && is(i - 1, ".") && !members.count(w)) && !label(i)) w = filled(w, inside, left); }
             else if (const auto in = this->inside.find(i); in != this->inside.end()) {
                 w.clear();
                 size_t from = 0;
@@ -295,7 +297,7 @@ struct Manifest {
 
     // Is this one of the names that start another program, load a library or write a file?
     bool starts(size_t i) const {
-        static const std::set<std::string> types{"Process", "NSTask", "NSAppleScript", "NSUserUnixTask", "NSUserScriptTask", "NSUserAppleScriptTask"},
+        static const std::set<std::string> types{"Process", "NSTask", "NSAppleScript", "NSUserUnixTask", "NSUserScriptTask", "NSUserAppleScriptTask", "NSWorkspace", "OSAScript", "URLSession"},
             calls{"system", "popen", "posix_spawn", "posix_spawnp", "fork", "vfork", "execv", "execve", "execvp", "execvpe", "fexecve", "execl", "execlp", "execle", "dlopen", "dlsym", "syscall", "wordexp",
                 "WinExec", "CreateProcessW", "CreateProcessA", "ShellExecuteW", "ShellExecuteA", "LoadLibraryW", "LoadLibraryA", "_wsystem", "_popen", "_wpopen"},
             files{"createFile", "copyItem", "moveItem", "linkItem", "replaceItem", "replaceItemAt", "createSymbolicLink", "fopen", "freopen", "symlink", "OutputStream"},
@@ -310,6 +312,8 @@ struct Manifest {
         if (!called) return false;
         // @_silgen_name("system") func x(...)
         if (files.count(n) || n == "NSClassFromString" || n == "_silgen_name" || (plain.count(n) && !member)) return true;
+        // String(contentsOf: URL(string: "https://...")!)
+        if (!member) for (auto& a : arguments(i + 1)) if (a.label == "contentsOf") if (const std::string from = words(a); from.find("://") != std::string::npos && from.find("file://") == std::string::npos) return true;
         if (n == "write") for (auto& a : arguments(i + 1)) if (a.label == "to" || a.label == "toFile") return true;
         return n == "FileHandle" && i + 2 < t.size() && (startsWith(t[i + 2].text, "forWriting") || startsWith(t[i + 2].text, "forUpdating"));
     }
@@ -378,6 +382,13 @@ struct Manifest {
 
     void definitions() {
         for (size_t i = 0; i + 2 < t.size(); ++i) {
+            if (!named(i, "enum") && !named(i, "struct") && !named(i, "class") && !named(i, "extension") && !named(i, "actor")) continue;
+            size_t b = i + 1;
+            while (b < t.size() && !is(b, "{") && !is(b, "}") && !is(b, ";") && !is(b, "=")) ++b;
+            if (is(b, "{")) for (size_t k = b + 1; k < std::min(close[b], t.size()); ++k)
+                if (t[k].kind == Token::name && (named(k - 1, "let") || named(k - 1, "var") || named(k - 1, "case") || named(k - 1, "func") || (is(k - 1, ",") && assigns(k + 1)))) members.insert(t[k].text);
+        }
+        for (size_t i = 0; i + 2 < t.size(); ++i) {
             if (t[i].kind != Token::name) continue;
             const std::string& n = t[i].text;
             if (n == "func") {
@@ -439,6 +450,19 @@ struct Manifest {
                 const Range from = receiver(i - 2);
                 if (from.from < from.to) for (auto& p : closure(i)) given[p.name].push_back(from);
             }
+            // .reduce([]) { ... }
+            if (i > 3 && is(i, "{") && is(i - 1, ")")) {
+                size_t open = i - 2;
+                while (open && close[open] != i - 1) --open;
+                if (open > 2 && t[open - 1].kind == Token::name && is(open - 2, ".")) if (const Range from = receiver(open - 2); from.from < from.to)
+                    for (auto& p : closure(i)) given[p.name].push_back(from);
+            }
+            // .map({ ... }), and .map(f) with a function of this file
+            if (i > 3 && is(i - 1, "(") && t[i - 2].kind == Token::name && is(i - 3, ".")) {
+                const auto by = t[i].kind == Token::name && is(i + 1, ")") ? functions.find(t[i].text) : functions.end();
+                const Range from = is(i, "{") || by != functions.end() ? receiver(i - 3) : Range{};
+                if (from.from < from.to) for (auto& p : is(i, "{") ? closure(i) : by->second) given[p.name].push_back(from);
+            }
             const auto f = functions.find(t[i].text);
             if (t[i].kind != Token::name || !is(i + 1, "(") || f == functions.end() || (i && named(i - 1, "func"))) continue;
             size_t next = 0;
@@ -476,6 +500,7 @@ struct Manifest {
     void read(const std::string& text) {
         Lexer lexer{text};
         t = lexer.tokens();
+        if (lexer.deep) { out.error = "more than 100 nested levels"; out.errorLine = lexer.line; return; }
         // what stands inside a text comes after everything else
         std::vector<size_t> parts{0};
         for (size_t i = 0; i < t.size(); ++i) for (size_t k = 0; k < t[i].inside.size(); ++k) {
@@ -548,7 +573,7 @@ struct Manifest {
         std::vector<int> todo(lines.begin(), lines.end());
         std::map<int, std::vector<size_t>> on;
         for (size_t i = 0; i < t.size(); ++i) on[t[i].line].push_back(i);
-        while (!todo.empty() && lines.size() < 200) {
+        while (!todo.empty() && lines.size() < 5000) {
             const int l = todo.back();
             todo.pop_back();
             for (const size_t i : on[l]) {

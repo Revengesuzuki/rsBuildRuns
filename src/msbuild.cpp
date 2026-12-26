@@ -61,19 +61,6 @@ std::string fileIn(const std::string& path) {
     }
     return found.empty() ? path : found;
 }
-// Does a property function change the name of the file?
-bool rewritten(const std::string& path) {
-    if (path.find("$([") == std::string::npos && path.find("$(") == std::string::npos) return false;
-    const std::string l = lower(path);
-    for (auto* f : {"::concat(", "::changeextension(", ".insert(", ".remove(", ".substring(", "::format(", "::join(", "::substring(", "::unescape(", "::frombase64"}) if (l.find(f) != std::string::npos) return true;
-    // Replace('/', '\\') is only another way to write it
-    for (size_t p = 0; (p = l.find("replace(", p)) != std::string::npos;) {
-        p += 8;
-        for (const size_t e = std::min(l.find(')', p), l.size()); p < e; ++p) if (std::isalnum(static_cast<unsigned char>(l[p])) || l[p] == '.') return true;
-    }
-    return false;
-}
-
 class Project {
 public:
     explicit Project(Extracted& o) : out(o) {}
@@ -82,6 +69,19 @@ public:
         properties(root);
         walk(root, nullptr, false, "");
         items(root);
+        // <PackageReference Include="@(Mine)"/>
+        for (size_t i = 0; i < out.packages.size(); ++i) if (const auto* of = itemName(out.packages[i].name).empty() ? nullptr : out.vars.find(itemName(out.packages[i].name)))
+            for (auto& v : *of) for (size_t from = 0; from <= v.text.size();) {
+                const size_t e = std::min(v.text.find(';', from), v.text.size());
+                Package one = out.packages[i];
+                one.adds = true;
+                one.name = tidy(v.text.substr(from, e - from));
+                one.line = v.line;
+                if (!one.name.empty() && itemName(one.name).empty()) out.packages.push_back(std::move(one));
+                from = e + 1;
+                out.packages[i].adds = false;
+            }
+        out.packages.erase(std::remove_if(out.packages.begin(), out.packages.end(), [&](const Package& p) { const std::string l = itemName(p.name); return !p.adds && !l.empty() && out.vars.find(l); }), out.packages.end());
         sources(root);
         // Visual Studio can switch an event off and keep its text
         for (auto& c : out.commands)
@@ -141,6 +141,7 @@ private:
         Command c;
         c.text = tidy(raw);
         if (c.text.empty()) return nullptr;
+        if (const std::string items = itemName(c.text); !items.empty() && items[0] == c.text[0]) lists.insert(lower(items));
         c.kind = kind;
         c.line = line;
         c.cls = cls;
@@ -172,6 +173,27 @@ private:
     }
     static int lineOf(const XmlNode& n) { return n.textLine ? n.textLine : n.line; }
 
+    // Written as an attribute or as an element of its own
+    static std::string more(const XmlNode& n, const char* name) {
+        if (auto* a = n.attr(name)) return a->value;
+        for (auto& k : n.kids) if (k.is(name)) return k.text;
+        return "";
+    }
+    // KnownILCompilerPack and its relatives: packages with parts of the SDK, some of them programs the build starts
+    void pack(const XmlNode& n) {
+        std::string version;
+        std::vector<std::pair<std::string, int>> names;
+        auto one = [&](const std::string& name, const std::string& value, int line) {
+            const std::string l = lower(name);
+            if (endsWith(l, "packnamepattern") || endsWith(l, "packnamepatterns") || l == "targetingpackname") names.emplace_back(tidy(value), line);
+            else if (endsWith(l, "packversion")) version = tidy(value);
+        };
+        for (auto& a : n.attrs) one(a.name, a.value, a.line);
+        for (auto& k : n.kids) one(k.name, k.text, lineOf(k));
+        for (auto& [name, line] : names) if (!name.empty() && !startsWith(lower(name), "microsoft.") && !startsWith(lower(name), "runtime."))
+            if (Command* c = add("SDK package", name + (version.empty() ? "" : "/" + version), line, Command::Class::download)) c->notes.push_back("the .NET SDK takes parts of itself from this package");
+    }
+
     void package(const XmlNode& n) {
         const bool old = n.is("package");  // packages.config
         auto* name = n.attr(old ? "id" : "Include");
@@ -184,7 +206,23 @@ private:
             if (auto* v = n.attr(which)) { version = tidy(v->value); line = v->line; }
             for (auto& k : n.kids) if (k.is(which)) { version = tidy(k.text); line = lineOf(k); }
         }
+        // a PackageDownload has to say [1.0] for what the others call 1.0
+        if (n.is("PackageDownload")) {
+            std::string plain;
+            for (size_t from = 0; from <= version.size();) {
+                const size_t e = std::min(version.find(';', from), version.size());
+                const std::string one = tidy(version.substr(from, e - from));
+                plain += (plain.empty() || one.empty() ? "" : ";") + (one.size() > 2 && one[0] == '[' && one.back() == ']' && one.find(',') == std::string::npos ? one.substr(1, one.size() - 2) : one);
+                from = e + 1;
+            }
+            version = plain;
+        }
+        // without its build files it brings no commands
+        const std::string left = lower(more(n, "ExcludeAssets")), taken = lower(more(n, "IncludeAssets"));
+        auto build = [](const std::string& assets) { return assets.find("build") != std::string::npos || assets.find("all") != std::string::npos || assets.find('$') != std::string::npos; };
+        if (!version.empty() && ((!left.empty() && build(left)) || (!taken.empty() && !build(taken)))) version += withoutBuild;
         const std::string list = name->value;
+        if (const std::string items = itemName(tidy(list)); !items.empty()) lists.insert(lower(items));
         for (size_t from = 0; from <= list.size();) {
             const size_t e = std::min(list.find(';', from), list.size());
             const std::string one = tidy(list.substr(from, e - from));
@@ -202,7 +240,11 @@ private:
             const size_t eq = one.find('=');
             if (eq != std::string::npos) given(tidy(one.substr(0, eq)), one.substr(eq + 1), line, " for another project");
             // the whole list is in a property
-            else if (one.find("$(") != std::string::npos) if (Command* c = add("properties for another project", one, line)) { c->need = Command::Need::handed; c->decides = c->text; }
+            else if (one.find("$(") != std::string::npos || !itemName(one).empty()) if (Command* c = add("properties for another project", one, line)) {
+                c->need = Command::Need::handed;
+                c->decides = c->text;
+                if (const std::string items = itemName(one); !items.empty()) lists.insert(lower(items));
+            }
         }
     }
     // A property that gets its value outside of a <PropertyGroup>
@@ -227,7 +269,8 @@ private:
             for (auto& k : n.kids) analyzer = analyzer || (k.is("OutputItemType") && lower(tidy(k.text)) == "analyzer");
             if (analyzer) if (Command* c = add("Analyzer", a->value, a->line)) c->notes.push_back("built first and then loaded into the compiler");
         }
-        if (anyOf(n, {"PackageReference", "GlobalPackageReference", "PackageVersion"})) package(n);
+        if (anyOf(n, {"PackageReference", "GlobalPackageReference", "PackageVersion", "PackageDownload"})) package(n);
+        if (startsWith(lower(n.name), "known")) pack(n);
         if (auto* a = n.attr("Command")) addShell(n.name, a->value, a->line);
         const std::string mine = condition;
         for (auto& k : n.kids) {
@@ -239,6 +282,9 @@ private:
     }
 
     void property(const XmlNode& n) {
+        const std::string l = lower(n.text);
+        if (l.find("::registerbuildcheck(") != std::string::npos) { if (Command* c = add("build check", n.text, lineOf(n))) c->notes.push_back("loaded into MSBuild when it is started with -check"); }
+        else if (l.find("[system.diagnostics.process]::start(") != std::string::npos) { if (Command* c = add("property function", n.text, lineOf(n))) c->notes.push_back("MSBuild only does that when MSBUILDENABLEALLPROPERTYFUNCTIONS is set"); }
         given(n.name, n.text, lineOf(n), "");
     }
 
@@ -251,6 +297,8 @@ private:
     void usingTask(const XmlNode& n) {
         auto* name = n.attr("TaskName");
         const std::string task = name ? name->value : "?";
+        for (auto& t : n.kids) if (t.is("Task")) for (auto& k : t.kids) if (auto* a = k.is("Reference") ? k.attr("Include") : nullptr; a && (a->value.find_first_of("/\\") != std::string::npos || endsWith(lower(a->value), ".dll")))
+            add("inline task " + task, "assembly " + a->value, a->line);
         if (auto* c = code(n)) {
             // what compiles that code, which is mostly the one that comes with MSBuild
             if (auto* a = n.attr("AssemblyFile")) if (const std::string by = lower(tidy(a->value)); !startsWith(by, "$(msbuild") && !startsWith(by, "$(roslyncodetaskfactory)")) add("UsingTask", task + " from " + a->value, a->line);
@@ -277,7 +325,7 @@ private:
     // A name we would not have read when it changed
     static bool hidden(const std::string& file) {
         const std::string t = unescaped(tidy(file)), last = t.substr(t.find_last_of("/\\") + 1);
-        if (rewritten(t)) return true;
+        if (rewrittenName(t)) return true;
         if (endsWith(t, ")") || endsWith(lower(t), ".user")) return false;
         // no ending at all, or everything in a folder. That is common in front of the files of Visual Studio, but not of the project.
         if (last.find('.') == std::string::npos && last.find_first_of("$%@") == std::string::npos) return !last.empty() && (t.find("$(") == std::string::npos || startsWith(lower(t), "$(msbuildthisfiledirectory)") || startsWith(lower(t), "$(msbuildprojectdirectory)"));
@@ -296,7 +344,7 @@ private:
             out.links.push_back({(above && where.find("..") != std::string::npos ? "../" : "") + name, p->line, condition, false, above});
             if (startsWith(where, "\\\\") || where.find("://") != std::string::npos) add("Import", where, p->line, Command::Class::download);
             // whether the path leaves the repository is known once all files are read
-            else if (!hidden(rewritten(where) ? where : name)) path("Import", where, p->line);
+            else if (!hidden(rewrittenName(where) ? where : name)) path("Import", where, p->line);
             else if (Command* c = add("Import", where, p->line)) c->notes.push_back("imported as build code, but its name is not one rsBuildRuns reads");
         }
     }
@@ -344,11 +392,22 @@ private:
             add("WriteLinesToFile", a->value + (l ? "\n" + l->value : ""), a->line);
         }
         // the same file under a name that MSBuild picks up
-        if (n.is("Copy")) if (auto *from = n.attr("SourceFiles"), *to = n.attr("DestinationFiles"); from && to && fileType(tidy(to->value)) == FileType::msbuild && hidden(from->value))
-            add("Copy", from->value + " " + to->value, to->line);
+        const bool copies = anyOf(n, {"Copy", "Move"});
+        if (copies) if (auto *from = n.attr("SourceFiles"), *to = n.attr("DestinationFiles"); from && to && fileType(tidy(to->value)) == FileType::msbuild && hidden(from->value))
+            add(n.name, from->value + " " + to->value, to->line);
+        // a project that is changed before it is built
+        if (n.is("XmlPoke")) if (auto* a = n.attr("XmlInputPath"); a && fileType(tidy(a->value)) == FileType::msbuild) {
+            auto *query = n.attr("Query"), *value = n.attr("Value");
+            add(n.name, a->value + (query ? " " + query->value : "") + (value ? " " + value->value : ""), (value ? value : a)->line);
+        }
+        if (n.is("XslTransformation")) if (auto* to = n.attr("OutputPaths"); to && fileType(tidy(to->value)) == FileType::msbuild) {
+            std::string text;
+            for (auto* name : {"XslInputPath", "XslContent", "XslCompiledDllPath", "XmlInputPaths", "XmlContent"}) if (auto* a = n.attr(name)) text += a->value + " ";
+            add(n.name, text + to->value, to->line);
+        }
         for (auto* where : {"DestinationFiles", "DestinationFolder", "File"})
-            if (auto* a = n.attr(where); a && anyOf(n, {"Copy", "WriteLinesToFile"})) {
-                const XmlNode::Attr* what = n.attr(n.is("Copy") ? "SourceFiles" : "Lines");
+            if (auto* a = n.attr(where); a && (copies || n.is("WriteLinesToFile"))) {
+                const XmlNode::Attr* what = n.attr(copies ? "SourceFiles" : "Lines");
                 if (hooks(a->value) || homeFolder(a->value)) {
                     if (Command* c = add(n.name, (what ? what->value + " " : "") + a->value, a->line)) c->notes.push_back(hooks(a->value) ? "git runs what lies there" : "not part of the build, but something else can run it from there");
                 }
@@ -395,6 +454,9 @@ private:
         if (parent && n.is("add") && (parent->is("fallbackPackageFolders") || (parent->is("config") && n.attr("key") && lower(n.attr("key")->value) == "globalpackagesfolder"))) {
             if (auto* a = n.attr("value")) if (Command* c = add("package folder", a->value, a->line, Command::Class::download)) c->notes.push_back("packages that lie there are used as they are");
         }
+        else if (parent && n.is("add") && parent->is("config") && n.attr("key") && startsWith(lower(n.attr("key")->value), "http_proxy") && !endsWith(lower(n.attr("key")->value), ".user") && !endsWith(lower(n.attr("key")->value), ".password")) {
+            if (auto* a = n.attr("value")) if (Command* c = add("proxy for packages", a->value, a->line, Command::Class::download)) c->notes.push_back("every package comes through it");
+        }
         else if (parent && parent->is("PropertyGroup")) property(n);
         else if (parent && anyOf(*parent, {"ItemGroup", "ItemDefinitionGroup"})) item(n);
         else if (n.is("UsingTask")) usingTask(n);
@@ -412,6 +474,42 @@ private:
     std::set<std::string> lists;  // the names of these, in lower case
 };
 }  // namespace
+
+bool rewrittenName(const std::string& path) {
+    if (path.find("$([") == std::string::npos && path.find("$(") == std::string::npos) return false;
+    const std::string l = lower(path);
+    for (auto* f : {"::concat(", "::changeextension(", ".insert(", ".remove(", ".substring(", "::format(", "::join(", "::substring(", "::unescape(", "::frombase64"}) if (l.find(f) != std::string::npos) return true;
+    // What is left of 'a.txt.props' when its ending is cut off, or of 'a.txt/b.props' without its last part.
+    // With the name of a file behind it, or in front of a folder, that says nothing.
+    auto named = [&](std::string t) {
+        t.erase(0, std::min(t.find_first_not_of(')'), t.size()));
+        // ".props" right behind it, but not ".Trim()"
+        if (t.size() > 1 && t[0] == '.' && std::isalpha(static_cast<unsigned char>(t[1]))) if (const size_t e = t.find_first_of("(),'\" `", 1); e == std::string::npos || t[e] != '(') return true;
+        return fileIn("$([)" + t).find("$([") != 0;
+    };
+    for (auto* f : {"::getfilenamewithoutextension(", "::getdirectoryname("}) for (size_t p = 0; (p = l.find(f, p)) != std::string::npos;) {
+        const size_t from = p;
+        p += std::string(f).size();
+        for (int depth = 1; p < l.size() && depth; ++p) depth += l[p] == '(' ? 1 : l[p] == ')' ? -1 : 0;
+        if (!named(l.substr(0, from)) && !named(l.substr(p))) return true;
+    }
+    for (auto* f : {".trim(", ".trimend(", ".trimstart(", ".split(", ".padleft(", ".padright("}) for (size_t p = 0; (p = l.find(f, p)) != std::string::npos;) {
+        p += std::string(f).size();
+        const size_t e = std::min(l.find(')', p), l.size());
+        bool cuts = f[1] == 's' || f[1] == 'p';
+        for (size_t k = p; k < e; ++k) cuts = cuts || std::isalnum(static_cast<unsigned char>(l[k])) || l[k] == '.';
+        if (cuts && !named(l.substr(std::min(e + 1, l.size())))) return true;
+        p = e;
+    }
+    // Replace('/', '\\') is only another way to write it
+    for (size_t p = 0; (p = l.find("replace(", p)) != std::string::npos;) {
+        p += 8;
+        for (const size_t e = std::min(l.find(')', p), l.size()); p < e; ++p) if (std::isalnum(static_cast<unsigned char>(l[p])) || l[p] == '.') return true;
+    }
+    return false;
+}
+
+const char* const withoutBuild = " without its build files";
 
 bool packageSource(const std::string& l) {
     static const std::set<std::string> ok{"restoresources", "restoreadditionalprojectsources", "restorefallbackfolders", "restoreadditionalprojectfallbackfolders", "restorepackagespath", "restoreconfigfile"};
@@ -451,6 +549,9 @@ bool toolProperty(const std::string& l) {
         "nugetrestoretargets", "nugetpropsfile", "directorypackagespropspath", "illinktargetspath", "vstesttargets", "mstesttoolstargets", "reportingservicestargets",
         "microsoftnetbuildextensionstargets", "restoretaskassemblyfile", "msbuildextensionspath", "msbuildextensionspath32", "msbuildextensionspath64", "msbuilduserextensionspath", "llvminstalldir", "csharpdesigntimetargetspath", "alternatecommonprops", "aftermicrosoftnetsdkprops", "aftertargetframeworkinferencetargets", "netcoresdkbundledclitoolsprops", "netcoresdkbundledmsbuildinformationprops",
         "webpublishprofilefile", "microsoftbuildtasksgitassemblyfile", "_microsoftsourcelinkcommonassemblyfile", "visualbasicdesigntimetargetspath", "fsharpdesigntimetargetspath", "languagetargets", "vctargetspath",
+        // the folder in front of every import from a package, and what the SDK loads or starts itself
+        "nugetpackageroot", "nugetconsoleprocessfilename", "nugetpacktaskassemblyfile", "fsharpbuildassemblyfile", "dotnetapicompattaskassembly", "vstesttaskassemblyfile", "microsoftnetbuildextensionstasksassembly",
+        "containercustomtasksassembly", "_publishtaskassemblyfullpath", "_presentationbuildtasksassembly", "_sourcelinkgithubassemblyfile", "_sourcelinkgitlabassemblyfile", "_sourcelinkbitbucketassemblyfile", "_sourcelinkazurereposgitassemblyfile",
         // the MSBuild files of vcpkg start what is there
         "vcpkgroot", "_zvcpkgroot", "_zvcpkgexecutable"};
     return endsWith(l, "toolexe") || endsWith(l, "toolpath") || l == "executablepath" || l == "compilerresponsefile" || imports.count(l) || startsWith(l, "custombefore") ||

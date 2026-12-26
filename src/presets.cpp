@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <map>
 
 #include "command.hpp"
 #include "json.hpp"
@@ -28,6 +29,12 @@ bool nativeSetting(const std::string& option) {
 }
 
 // Options that vcpkg gets for all packages
+// Does this word of rsync name the shell or the program on the other side? The shell can be the next word.
+bool rsyncProgram(const std::string& w) {
+    if (startsWith(w, "--rsh") || startsWith(w, "--rsync-path")) return true;
+    return w.size() > 1 && w[0] == '-' && w[1] != '-' && w.substr(0, w.find(' ')).find('e') != std::string::npos;
+}
+
 bool handsOn(const std::string& variable, const std::string& value) {
     if (variable == "VCPKG_INSTALL_OPTIONS") return vcpkgOptions(value);
     if (!startsWith(variable, "VCPKG_CMAKE_CONFIGURE_OPTIONS")) return false;
@@ -55,13 +62,22 @@ void settings(const std::vector<std::string>& at, const std::string& v, int line
         }
         return;
     }
+    if (field == "rsyncCommandArgs" || at.back() == "rsyncSingleDirectoryCommandArgs") {
+        for (auto& w : words(v)) if (rsyncProgram(w)) { add("setting " + at.back(), v, line); break; }
+        return;
+    }
     if (at.size() != deep) return;
-    if (field == "cmakeToolchain" || field == "cmakeExecutable" || field == "remoteCMakeListsRoot" || (startsWith(field, "remotePre") && endsWith(field, "Command")) || field == "remotePostbuildCommand")
+    if (field == "cmakeToolchain" || field == "cmakeExecutable" || field == "remoteCMakeListsRoot" || field == "cacheGenerationCommand" || field == "wslPath" || (startsWith(field, "remotePre") && endsWith(field, "Command")) || field == "remotePostbuildCommand")
         add("setting " + field, v, line);
     else if (field == "cmakeCommandArgs" || field == "buildCommandArgs") {
-        for (auto& w : words(v)) {
-            const std::string n = startsWith(w, "-D") ? w.substr(2, w.find_first_of(":=") == std::string::npos ? std::string::npos : w.find_first_of(":=") - 2) : "";
-            if (buildSetting(n) || nativeSetting(w) || w == "-C" || w == "--toolchain" || startsWith(w, "--toolchain=")) { add("setting " + field, v, line); break; }
+        const auto all = words(v);
+        for (size_t i = 0; i < all.size(); ++i) {
+            const std::string& w = all[i];
+            // -DX=y and -D X=y
+            const std::string d = startsWith(w, "-D") ? w == "-D" ? i + 1 < all.size() ? all[i + 1] : "" : w.substr(2) : "", n = d.substr(0, d.find_first_of(":="));
+            const std::string to = d.find('=') == std::string::npos ? "" : d.substr(d.find('=') + 1);
+            if (searchFolder(n) || !packageOf(n).empty()) { variable("setting " + field + " ", n, to, line); continue; }
+            if (buildSetting(n) || uncheckedSetting(n, to) || nativeSetting(w) || w == "-C" || w == "--toolchain" || startsWith(w, "--toolchain=")) { add("setting " + field, v, line); break; }
         }
     }
 }
@@ -100,7 +116,15 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
     };
     const std::string name = lower(path.substr(path.find_last_of('/') + 1));
     std::string variable, last;
-    Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
+    // what each preset waits for, by the kind of preset and its place in the list
+    using Place = std::pair<std::string, int>;
+    std::map<Place, std::string> waits;
+    std::vector<Place> of;
+    auto condition = [&](const std::vector<std::string>& at, const std::string& v, const Place& place) {
+        std::string& all = waits[place];
+        all += (all.empty() ? "" : " ") + (at.size() > 3 && !at.back().empty() ? at.back() + " " : "") + v;
+    };
+    auto read = [&](const std::vector<std::string>& at, const std::string& v, int line) {
         if (name == "cmakesettings.json") { settings(at, v, line, variable, path, out, add, cacheVariable); return; }
         if (at.size() == 2 && at[0] == "include") {
             out.links.push_back({v});
@@ -113,7 +137,18 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
         // tests are left out here as well
         if (at.size() < 3 || !endsWith(at[0], "Presets") || at[0] == "testPresets") return;
         const std::string& field = at[2];
-        if (field == "targets" && (at.size() == 3 || at.size() == 4)) out.cache.push_back({"a build preset", line, "target " + v, path, Value::Scope::cache});
+        if (field == "name" && at.size() == 3) out.vars.add("presetName", v, line);
+        else if (field == "vendor" && at.size() > 4) {
+            // what Visual Studio reads
+            const std::string& f = at.back().empty() ? at[at.size() - 2] : at.back();
+            if (f == "cmakeGenerateCommand" || (startsWith(lower(f), "remotep") && (endsWith(f, "Event") || endsWith(f, "Command")))) add("preset " + f, v, line);
+            else if (f == "rsyncCommandArgs" || f == "rsyncSingleDirectoryCommandArgs") {
+                if (rsyncProgram(last) && last[1] != '-' && last.back() == 'e') add("preset " + f, last + " " + v, line);
+                else if (rsyncProgram(v) && (v[1] == '-' || v.back() != 'e')) add("preset " + f, v, line);
+                last = v;
+            }
+        }
+        else if (field == "targets" && (at.size() == 3 || at.size() == 4)) out.cache.push_back({"a build preset", line, "target " + v, path, Value::Scope::cache});
         else if (field == "variables" && at.size() == 4) { if (buildSetting(at[3])) add("preset setting " + at[3], v, line); }
         else if (at.size() == 3 && (field == "toolchainFile" || field == "cmakeExecutable" || field == "configFile")) add("preset " + field, v, line);
         else if (field == "toolset" && (at.size() == 3 || (at.size() == 4 && at[3] == "value"))) { if (ownToolset(v)) add("preset toolset", v, line); }
@@ -133,8 +168,20 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
             else if (v != "-f" && nativeSetting(v)) add("preset nativeToolOptions", v, line);
             last = v;
         }
+    };
+    const std::vector<int>* nth = nullptr;
+    Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
+        const Place place{at.empty() ? "" : at[0], at.size() > 1 ? (*nth)[1] : 0};
+        if (at.size() > 2 && at[2] == "condition" && endsWith(at[0], "Presets")) condition(at, v, place);
+        else read(at, v, line);
+        of.resize(out.commands.size(), place);
     }};
+    nth = &j.nth;
+    j.onOther = [&](const std::vector<std::string>& at, const std::string& v, int) {
+        if (at.size() > 2 && at[2] == "condition" && endsWith(at[0], "Presets")) condition(at, v, {at[0], (*nth)[1]});
+    };
     const bool ok = j.file();
+    for (size_t i = 0; i < out.commands.size(); ++i) if (const auto w = waits.find(of[i]); w != waits.end() && w->second != "true") out.commands[i].condition = w->second == "false" ? "switched off" : "with the condition " + w->second;
     // only these names are fixed, any other .json file has to look like one
     bool presets = name == "cmakesettings.json" || name == "cmakepresets.json" || name == "cmakeuserpresets.json";
     for (auto* word : {"\"configurePresets\"", "\"buildPresets\"", "\"packagePresets\"", "\"workflowPresets\"", "\"cmakeMinimumRequired\""})

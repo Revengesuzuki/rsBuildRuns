@@ -35,6 +35,7 @@ struct Reach {
 // What cmake_parse_arguments looks for
 struct Keywords {
     std::set<std::string> options, one, multi;
+    std::set<std::string> later;  // options that are looked for in what is left over
     size_t from = 0;
     bool operator==(const Keywords&) const = default;
 };
