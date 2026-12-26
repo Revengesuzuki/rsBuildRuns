@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.13.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.14.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -128,6 +128,14 @@ For whoever picks this up next. The README says what the program does, this says
 - More than 100 nested texts in `Package.swift` make it a file that could not be read. Before 0.13.0 the rest was left out without a word.
 - `DSTROOT`, `SYMROOT`, `SDKROOT` and the folder of a copy phase are looked at once more with their variables filled in, that is what `Need::place` is for.
 - `DEPLOYMENT_LOCATION = YES` counts by itself, since `INSTALL_PATH` alone does nothing in a plain build.
+- A call of a function does not count when its arguments only pick the name of a script that the same function writes with `file(GENERATE)` or `file(WRITE)`. The commands in that text are read as commands of the function, so an argument that ends up in one of them counts. When something else writes to the same path, the exception is off, and what a file is made from counts like the script itself.
+- The same goes for the name of a `.cmake` file in the build folder. Whatever puts such a file there is looked at where it happens. That is why `cmake -E copy a.txt b.cmake` is a finding now. A name with a slash or two dots in it still counts.
+- `runsThere()` has the places where something else runs what lies there: the home folder and the hooks of git, without regard to capital letters. With a variable in the path it is asked once more when all files are known, `Need::place`. The variables of CMake itself are left out there, because nearly every `install()` has one.
+- `$ENV{DESTDIR}` and what `find_file` gives back are paths, so `cmake -E copy` with one of them stays file work.
+- `set(CACHE{x} VALUE y)` of CMake 4.2 is turned into the old form before anything looks at it.
+- `<MSBuild Projects="b.proj" Targets="T"/>` and `Targets` of a `ProjectReference` name a target of another project. That is kept in `Link::targets`, and only the commands of that target hear about it.
+- Packages in `packages.lock.json` are compared with the lock files of the version before, and only those that no project names are listed. A new lock file would list everything.
+- Of `BuildConfiguration.xml` the settings with a path in them count, and those whose name ends like one. The file is in few repositories.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -165,11 +173,9 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 
 ## Ideas that are left
 
-- `include_external_msproject` and `VS_PACKAGE_REFERENCES`. Both need Visual Studio to try them.
-- `packages.lock.json`. It says which version of every package is taken, also of those that no project names.
 - `repositoryPath` in `nuget.config`, which only `nuget.exe` reads. It was not here to try.
-- `BuildConfiguration.xml` of Unreal, and the `*_UPL.xml` files that put code into the Gradle project for Android.
-- `CMAKE_FASTBUILD_ENV_OVERRIDES` and `CMAKE_PKG_CONFIG_PC_PATH`, new in CMake 4.
-- A call that adds a library counts when the name of the target picks a script in the build folder. That was one in five findings of the thirteenth group.
+- What `*_UPL.xml` copies into the package for Android, apart from files for Gradle.
+- `include_external_msproject`, `VS_SETTINGS`, `VS_PACKAGE_REFERENCES` and the files of Unreal are read since 0.14.0, but nobody has tried them with Visual Studio or Unreal.
+- `PRODUCT_NAME` and `WRAPPER_NAME` of Xcode with `../` in them. They might put a product outside of its folder.
 - What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
 - A comment on the pull request is not planned, the annotations do the job without a token.
