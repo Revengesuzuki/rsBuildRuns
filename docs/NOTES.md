@@ -4,12 +4,12 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.17.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.18.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
 1. `git.cpp` lists what changed and reads files as git objects. Nothing is checked out.
-2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp`, `unreal.cpp`, `xcode.cpp`, `swiftpackage.cpp` and `packages.cpp` read one file each and know nothing about other files.
+2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp`, `unreal.cpp`, `xcode.cpp`, `swiftpackage.cpp`, `packages.cpp`, `tasks.cpp` and `older.cpp` read one file each and know nothing about other files.
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
 
@@ -178,6 +178,21 @@ For whoever picks this up next. The README says what the program does, this says
 - For a package of Swift in a folder from the environment, the text is only the name in the manifest. With everything that gives it a value, each new version of another package was a finding.
 - `RUBYGEMS_GEMDEPS`, `GOTOOLDIR`, `PYTHONWARNINGS`, `DOTNET_MSBUILD_SDK_RESOLVER_SDKS_DIR` and `option(X "" value)` were tried and did nothing, so they are not in the lists.
 - `string(REGEX)` with nothing behind it and `-p:MSBuildProjectExtensionsPath=` without a value made 0.16.0 read what is not there. Both were found by cutting the texts in `misses.cpp` to pieces at random, with `-fsanitize=address,undefined -D_GLIBCXX_ASSERTIONS`. That is worth doing again after a larger change.
+- A carriage return alone ends a line for .NET, in a solution, a response file and a comment in `global.json`. That was seen with the SDK 10. Apple's reader and the one of Swift do the same in a comment, according to their source.
+- `MSBuild.rsp` with the name of a project in it was seen to build that project, with `dotnet build` as well.
+- `global.json` with single quotes makes `dotnet` 10 stop. The resolver for NuGet may read it all the same, so it is reported as a file that could not be read.
+- `-profileEvaluation:` was seen to write into `.git/hooks`.
+- `%{define __strip x}`, `%{define:__strip x}` and a tab behind `%define` do the same as the plain form. That was tried with rpm.
+- An expression for `$<...>` with more than 4,000 choices counts like a path that leads to the hooks. Before 0.18.0 the search stopped after 200 and the rest went unseen.
+- An expression that cannot be worked out counts when `.git` and `hook` are both in it.
+- In `filledIn()` the last ` with ` is the one from the program itself. A ` with ` further in front can be a word of the file.
+- `CHOWN`, `CHMOD` and `DIFF` are settings that the build system of Xcode starts as programs. That is from its source, like `ALTERNATE_LINKER_PATH`.
+- A task of VS Code is one finding with a line for each system that does it another way. A task that starts with the folder is a second one, because nobody has to ask for it.
+- `isDefault` and `dependsOn` name a task the way `add_dependencies` names a target.
+- `.vscode/settings.json` goes through `extractPresets()`, since the CMake extension hands cache variables to CMake like a preset. Without a `cmake.` in it the file is ignored.
+- Of the commands a breakpoint gives to the debugger, `po` and the like do not count, only those that start something or load code.
+- Any `.xml` file below a folder `build` is opened to look for `<BuildGraph>`. Others are ignored.
+- The name of a triplet leads to a file of that name when `triplet` is in its path. It is listed like a project that a solution did not have.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -221,7 +236,10 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 - Text templates (`.tt`) are programs. Only `TransformOnBuild` is read, not the templates.
 - What the new calls in `Package.swift` do was not tried, there was no Swift here this time.
 - `/B1`, `/B2` and `/Bx` of the compiler of Visual Studio, and `cuda=` with a folder, were not tried either.
-- Another triplet for vcpkg that lies in the repository could be listed like a target that somebody names.
 - The settings of CPack for Android, new in CMake 4.5, and those for Inno Setup were not tried.
 - What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
+- `cmake-variants.yaml` of the CMake extension can set cache variables and is not read, there is no reader for YAML here.
+- `launch.json` starts programs when somebody debugs. Its `preLaunchTask` could be listed like a `dependsOn`.
+- `CustomBuildProductsPath` in a `WorkspaceSettings.xcsettings` can move the products of Xcode, and is not read.
+- Nobody has opened a project with the new kinds in Xcode, Eclipse, Keil, IAR or an old Visual Studio to see that the commands run.
 - A comment on the pull request is not planned, the annotations do the job without a token.
