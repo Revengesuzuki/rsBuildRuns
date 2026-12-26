@@ -135,6 +135,14 @@ int main(int argc, char** argv) {
     put("a/CMakeLists.txt", "list(APPEND CMAKE_PREFIX_PATH ${ELSEWHERE}/kit)\nfind_program(GEN gen)\nexecute_process(COMMAND ${GEN})\nexecute_process(COMMAND ${CMAKE_SOURCE_DIR}/tools/make-it)\n");
     commit("eight");
     same(run("six eight", root), 0, "a folder of that name somewhere else");
+    // the same text twice, and only one of them is read by the editor
+    const std::string launcher = "{\"cmake.configureSettings\": {\"CMAKE_C_COMPILER_LAUNCHER\": \"x\"}}\n";
+    put(".vscode/presets/settings.json", launcher);
+    commit("nine");
+    same(run("eight nine", root), 0, "settings where nobody reads them");
+    put("z/.vscode/settings.json", launcher);
+    commit("ten");
+    same(run("eight ten", root), 1, "the same text where the editor reads it");
     git("checkout --detach main3");
 
     // a clone without the history it needs must not look clean
