@@ -1021,6 +1021,83 @@ static void manifests() {
     for (auto* broken : {"\"\\(", "\"\\(\"\\(\"\\(", "let (a, b", "func f<", "func f(", "for x in", "x.map {", "[].map { a, b", "#/", "`", "{ in }", "let (a) = (", "@_silgen_name(\"", "$", ".{", "let a: B, c: D ="}) swift(broken);
 }
 
+// What the .NET SDK and CMake read without being told, and the ordinary uses next to it
+static void readUnasked() {
+    // usual ways to write a path
+    for (auto* path : {"$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$([System.IO.Path]::GetDirectoryName($(MSBuildThisFileDirectory)))'))", "$([System.IO.Path]::GetDirectoryName($(MSBuildThisFileFullPath)))\\b.props",
+            "$(X.TrimEnd('\\'))\\b.props", "$([System.IO.Path]::GetFileNameWithoutExtension($(MSBuildProjectFile))).props", "$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildThisFileDirectory), 'b.props'))\\b.props", "$(X.Trim())"})
+        same(proj("<Project><Import Project=\"" + std::string(path) + "\"/></Project>"), "", "an import as many write it: " + std::string(path));
+    for (auto* path : {"$([System.IO.Path]::GetFileNameWithoutExtension('b.txt.props'))", "$(X.TrimEnd('.props'))", "$(X.Split('|')[0])", "$(X.PadRight(9))"})
+        same(diff("a.vcxproj", "<Project/>", "<Project><Import Project=\"" + std::string(path) + "\"/></Project>").findings.size(), 1u, "an import whose name is made: " + std::string(path));
+
+    auto items = [](const std::string& s) { return "<Project><ItemGroup>" + s + "</ItemGroup></Project>"; };
+    same(proj(items("<KnownILCompilerPack Update='Microsoft.DotNet.ILCompiler' ILCompilerPackVersion='10.0.1'/><KnownFrameworkReference Update='Microsoft.NETCore.App' TargetingPackName='Microsoft.NETCore.App.Ref' RuntimePackNamePatterns='runtime.**RID**.x'/><KnownFiles Include='a'/>")), "", "packs of Microsoft");
+    same(proj(items("<KnownILCompilerPack Update='a'\n ILCompilerPackNamePattern='b.**RID**' ILCompilerPackVersion='2'/>")), "2 SDK package | b.**RID**/2\n", "a pack of somebody else");
+    const std::string a1 = items("<PackageReference Include='a' Version='1'/>"), left = items("<PackageReference Include='a' Version='1' ExcludeAssets='build;runtime'/>");
+    same(diff("a.csproj", a1, left).versions.size(), 0u, "build files that are left out now");
+    Report r = diff("a.csproj", left, a1);
+    check(r.versions.size() == 1 && r.versions[0].before == "1 without its build files" && r.versions[0].package.version == "1", "build files that are taken again");
+    same(diff("a.csproj", left, items("<PackageReference Include='a' Version='2' ExcludeAssets='build;runtime'/>")).versions.size(), 1u, "another version without build files");
+    same(diff("a.csproj", items("<PackageReference Include='a' Version='1'><IncludeAssets>runtime; build; analyzers</IncludeAssets></PackageReference>"), a1).versions.size(), 0u, "assets that hold the build files");
+    r = diff("a.csproj", items("<P Include='a'/><PackageReference Include='@(P)' Version='1'/>"), items("<P Include='a;b'/><PackageReference Include='@(P)' Version='1'/>"));
+    check(r.packages.size() == 1 && r.packages[0].package.name == "b", "a package in a list");
+    same(diff("a.csproj", items("<PackageReference Include='a' Version='1'/>"), items("<PackageReference Include='a' Version='1'/><PackageDownload Include='a' Version='[1]'/>")).versions.size(), 0u, "the same version in square brackets");
+    same(diff("a.csproj", items("<P Include='a.proj'/>") , items("<P Include='a.proj;b.proj'/>")).findings.size(), 0u, "a list nobody asks for");
+    auto list = [](const std::string& s) { return "<Project><ItemGroup><P Include='" + s + "'/></ItemGroup><Target Name='T'><MSBuild Projects='@(P)'/></Target></Project>"; };
+    same(diff("a.csproj", list("a.proj"), list("a.proj;b\\c.csproj;d\\**\\*.csproj")).findings.size(), 0u, "projects of the repository in a list");
+    same(proj("<Project><Target Name='T'><XmlPoke XmlInputPath='app.config' Query='/a' Value='b'/><Move SourceFiles='a.dll' DestinationFiles='bin/b.dll'/></Target></Project>"), "", "tasks that only change data");
+    same(proj("<Project><UsingTask TaskName='Q' TaskFactory='RoslynCodeTaskFactory' AssemblyFile='$(MSBuildToolsPath)\\x.dll'><Task><Reference Include='System.Xml'/><Code>a</Code></Task></UsingTask></Project>"), "1 inline task Q | a\n", "an assembly of .NET beside the code of a task");
+    same(found(diff("nuget.config", "<configuration/>", "<configuration><config><add key='http_proxy.user' value='a'/>\n<add key='http_proxy' value='http://b'/></config></configuration>")), "2 proxy for packages | http://b\n", "a proxy in nuget.config");
+
+    const std::string known = "<Project Sdk='B.Sdk/1'/>", plain = "<Project Sdk='Microsoft.NET.Sdk'/>";
+    same(two({{"a.csproj", known}, {"b.csproj", plain}}, {{"a.csproj", known}, {"b.csproj", known}}).findings.size(), 0u, "an SDK that another project had");
+    same(two({{"a.csproj", known}, {"b.csproj", plain}}, {{"a.csproj", known}, {"b.csproj", "<Project Sdk='B.Sdk/2'/>"}}).findings.size(), 1u, "another version of an SDK that another project had");
+
+    // everything counts as off that CMake does not take for on
+    for (auto* on : {"ON", "1", "yes", "True", "Y"}) same(cmake("set(CMAKE_TLS_VERIFY " + std::string(on) + ")\n"), "", "certificates are checked: " + std::string(on));
+    for (auto* off : {"OFF", "0", "ignore", "NOTFOUND", "maybe", "2"}) same(diff("CMakeLists.txt", "", "set(CMAKE_TLS_VERIFY " + std::string(off) + ")\n").findings.size(), 1u, "certificates are not checked: " + std::string(off));
+    same(cmake("set(ENV{DOTNET_CLI_HOME} ${CMAKE_BINARY_DIR}/dotnet)\n"), "", "a home for dotnet in the build folder");
+    same(cmake("find_package(Java)\nset(JAVA_HOME $ENV{JAVA_HOME})\nset(Python3_ROOT_DIR /added)\n"), "", "folders nobody asks for, or that were there");
+    same(cmake("find_package(a CONFIGS a-config.cmake b.txt NAMES c.d)\n"), "1 find_package CONFIGS | b.txt\n", "the file of a package");
+    same(cmake("vcpkg_add_to_path(\"${PERL_PATH}\")\n"), "", "a tool of vcpkg in the PATH");
+    same(diff("CMakeLists.txt", "find_package(b)\n", "set(CMAKE_PREFIX_PATH \"" + std::string(2100, 'a') + ";/added\")\nfind_package(b)\n").findings.size(), 1u, "a value too long to fill in");
+
+    // one more program of the project for a command that is made for each
+    const std::string own = "add_executable(a a.c)\nadd_library(b b.c)\nadd_executable(c c.c)\n", each = "foreach(t ${all})\nadd_custom_command(TARGET ${t} POST_BUILD COMMAND strip ${t})\nendforeach()\n";
+    r = diff("CMakeLists.txt", own + "set(all a b)\n" + each, own + "set(all a b c)\n" + each);
+    check(r.findings.empty() && r.settings.size() == 1, "one more target in a list");
+    for (auto* more : {"d", "/bin/c", "c.py", "--c"}) same(diff("CMakeLists.txt", own + "set(all a b)\n" + each, own + "set(all a b " + more + ")\n" + each).findings.size(), 1u, std::string("something else in a list of targets: ") + more);
+    const std::string runs = "foreach(t ${all})\nadd_custom_command(TARGET a POST_BUILD COMMAND ${t})\nendforeach()\n";
+    same(diff("CMakeLists.txt", own + "set(all a b)\n" + runs, own + "set(all a b c)\n" + runs).findings.size(), 1u, "one more target that is started");
+    same(diff("CMakeLists.txt", own + "set(all x)\n" + each, own + "set(all c)\n" + each).findings.size(), 1u, "a list that had no targets");
+
+    // a function that looks at what is left over once more
+    const std::string twice = "function(add)\ncmake_parse_arguments(p \"X\" \"NAME\" \"DIRS;RUN\" ${ARGN})\ncmake_parse_arguments(p \"INTERFACE\" \"\" \"\" ${p_UNPARSED_ARGUMENTS})\nadd_custom_command(TARGET ${p_NAME} POST_BUILD COMMAND a ${p_RUN})\nendfunction()\n";
+    same(diff("CMakeLists.txt", twice + "add(NAME x DIRS INTERFACE a RUN -b)\n", twice + "add(NAME x DIRS INTERFACE a c RUN -b)\n").findings.size(), 0u, "an argument that ends up in no command");
+    same(diff("CMakeLists.txt", twice + "add(NAME x DIRS INTERFACE a RUN -b)\n", twice + "add(NAME x DIRS INTERFACE a RUN -b INTERFACE -c)\n").findings.size(), 1u, "an argument behind a word that is only looked for later");
+
+    // presets
+    auto one = [](const std::string& s) { return "{\"version\": 6, \"configurePresets\": [{\"name\": \"a\", " + s + "}]}"; };
+    auto preset = [&](const std::string& before, const std::string& after) { return diff("CMakePresets.json", one(before), one(after)); };
+    const std::string tool = ", \"toolchainFile\": \"a.cmake\"";
+    r = preset("\"condition\": {\"type\": \"equals\", \"lhs\": \"x\", \"rhs\": \"b\"}" + tool, "\"condition\": {\"type\": \"equals\", \"lhs\": \"x\", \"rhs\": \"c\"}" + tool);
+    check(r.findings.empty() && r.conditions.size() == 1 && r.conditions[0].before == "with the condition type equals lhs x rhs b", "another condition for a preset");
+    same(preset("\"condition\": null" + tool, "\"condition\": null" + tool).conditions.size(), 0u, "no condition");
+    const std::string remote = "\"vendor\": {\"microsoft.com/VisualStudioRemoteSettings/CMake/1.0\": {\"rsyncCommandArgs\": [";
+    same(found(preset("\"binaryDir\": \"b\"", remote + "\"-t\", \"--delete\", \"--exclude=a\"]}}")), "", "ordinary options for rsync");
+    same(found(preset("\"binaryDir\": \"b\"", remote + "\"-ae\", \"b c\"]}}")), "1 preset rsyncCommandArgs | -ae b c\n", "a shell for rsync in the next word");
+    same(found(preset("\"binaryDir\": \"b\"", remote + "\"--rsh=b\"]}}")), "1 preset rsyncCommandArgs | --rsh=b\n", "a shell for rsync");
+    same(diff("CMakePresets.json", one("\"binaryDir\": \"${presetName}\"" + tool), "{\"version\": 6, \"configurePresets\": [{\"name\": \"a\", \"binaryDir\": \"${presetName}\"" + tool + "}, {\"name\": \"b\", \"inherits\": \"a\"}]}").findings.size(), 0u, "one more preset");
+
+    // Xcode and Swift
+    auto set = [](const std::string& s) { return pbx("D = {isa = XCBuildConfiguration; buildSettings = {" + s + "}; name = Debug; };"); };
+    same(set("SDKROOT = \"$(DEVELOPER_DIR)/Platforms/a.sdk\"; SYMROOT = \"$(SRCROOT)/build\"; CONFIGURATION_BUILD_DIR = \"$(BUILD_DIR)/x\"; DEPLOYMENT_LOCATION = NO;"), "", "ordinary folders in a project of Xcode");
+    std::string deep = "\"a\"";
+    for (int i = 0; i < 120; ++i) deep = "\"\\(" + deep + ")\"";
+    check(!diff("Package.swift", "let a = 1\n", "let a = " + deep + "\n_ = system(\"b\")\n").unread.empty(), "a manifest nobody can read");
+    same(found(diff("Package.swift", "let a = 1\n", "struct E { let name = \"b\" }\nlet p = Package(name: \"a\", targets: [.target(name: x.name)])\nlet s = try! String(contentsOf: URL(fileURLWithPath: \"a\"))\n")), "", "a manifest that starts nothing");
+}
+
 int main() {
     quietAgain();
     quiet();
@@ -1062,6 +1139,7 @@ int main() {
     otherLanguages();
     settingsOfXcode();
     manifests();
+    readUnasked();
     output();
     return done();
 }

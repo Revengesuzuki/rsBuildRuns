@@ -304,7 +304,18 @@ std::string dataEnding(const std::string& v) {
     const bool letters = std::all_of(end.begin(), end.end(), [](unsigned char x) { return std::isalnum(x) || x == '_'; }) && std::any_of(end.begin(), end.end(), [](unsigned char x) { return std::isalpha(x); });
     return letters && !no.count(end) ? end : "";
 }
-bool plainChange(const ValueChange& c) {
+// Programs and libraries that the project makes from its own sources
+using Targets = std::set<std::string>;
+Targets ownTargets(const Project& p) {
+    Targets out;
+    for (int f = 0; f < static_cast<int>(p.size()); ++f) if (fileType(p.path(f)) == FileType::cmake)
+        for (auto& [n, vs] : p.read(f).vars.all()) for (auto* what : {"SOURCES/", "LIBRARY/"}) if (startsWith(n, what)) {
+            const std::string t = n.substr(8);
+            if (!t.empty() && t[0] != '-' && std::all_of(t.begin(), t.end(), [](unsigned char x) { return std::isalnum(x) || x == '_' || x == '-'; })) out.insert(t);
+        }
+    return out;
+}
+bool plainChange(const ValueChange& c, const Targets& own) {
     // a list without some of its files, as long as no option went away
     const std::string shorter = "${" + c.name + "} with REMOVE_ITEM ";
     if (c.before.empty() && startsWith(c.after, shorter) && (c.after + " ").find(" -") == std::string::npos && c.after.find('|') == std::string::npos) return true;
@@ -316,9 +327,11 @@ bool plainChange(const ValueChange& c) {
         const std::string end = dataEnding(w);
         return !end.empty() && std::any_of(a.begin(), a.end(), [&](const std::string& o) { return o != w && b.count(o) && dataEnding(o) == end; });
     };
+    // one more target of the project in a list of them
+    const bool targets = std::any_of(a.begin(), a.end(), [&](const std::string& o) { return own.count(o) && b.count(o); });
     auto fine = [&](const std::set<std::string>& x, const std::set<std::string>& y) {
         // set(LIST ${LIST} one_more.cpp) names itself
-        return std::all_of(x.begin(), x.end(), [&](const std::string& w) { return w == "|" || y.count(w) || sourceFile(w) || another(w) || w == "${" + c.name + "}" || w == "$(" + c.name + ")"; });
+        return std::all_of(x.begin(), x.end(), [&](const std::string& w) { return w == "|" || y.count(w) || sourceFile(w) || another(w) || (targets && own.count(w)) || w == "${" + c.name + "}" || w == "$(" + c.name + ")"; });
     };
     return fine(a, b) && fine(b, a);
 }
@@ -343,13 +356,13 @@ bool plainRewrite(const Command& was, const Command& now) {
 
 // A new version number or one more source file handed to a program is not a new command.
 // In a path, an address or the program's name a new number is.
-bool onlySetting(Project& p, int file, const Finding& f) {
+bool onlySetting(Project& p, int file, const Finding& f, const Targets& own) {
     if (f.command.cls != Command::Class::run) return false;
     std::set<std::string> names;
     for (auto& c : f.changes) {
         // whatever a program is made from, it is the same program
         if (startsWith(c.name, "SOURCES/")) continue;
-        if (!plainChange(c)) return false;
+        if (!plainChange(c, own)) return false;
         names.insert(p.read(file).vars.key(c.name));
     }
     auto touches = [&](const std::string& t, bool program = false) {
@@ -519,6 +532,11 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     }
     Project was(before), now(good);
 
+    std::set<std::string> sdks;
+    for (int f = 0; f < static_cast<int>(was.size()); ++f) for (auto& c : was.read(f).commands) if (c.kind == "SDK package" && c.text.find('$') == std::string::npos) sdks.insert(lower(c.text));
+    Targets own = ownTargets(now);
+    own.merge(ownTargets(was));
+
     // Calls are judged by the functions of both versions, or a changed function would make every call of it look new
     Wrappers wraps = now.wrappers();
     for (auto& [n, v] : was.wrappers()) if (!wraps.count(n)) wraps[n] = v;
@@ -663,6 +681,8 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                 g->second.pop_back();
                 continue;
             }
+            // one more project with an SDK that others had, in the same version, is like one more with a package they had
+            if (c.kind == "SDK package" && sdks.count(lower(c.text))) continue;
             Finding f;
             const Command* same = nullptr;
             bool rewrite = false, less = false;
@@ -702,14 +722,14 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                     f.was = before->text;
                     f.changes = valueChanges(*before, c);
                     less = narrower(*before, c);
-                    rewrite = plainRewrite(*before, c) && std::all_of(f.changes.begin(), f.changes.end(), plainChange);
+                    rewrite = plainRewrite(*before, c) && std::all_of(f.changes.begin(), f.changes.end(), [&](const ValueChange& v) { return plainChange(v, own); });
                     if (!rewrite) f.changes.clear();
                 }
             }
             f.command = c;
             // unset() has no value of its own, it lets another one through
             f.fewer = same && std::all_of(f.changes.begin(), f.changes.end(), [](const ValueChange& v) { return v.after == "(unset)"; });
-            const bool setting = f.fewer || less || ((same || rewrite) && onlySetting(now, p.file, f));
+            const bool setting = f.fewer || less || ((same || rewrite) && onlySetting(now, p.file, f, own));
             if (!setting && c.cls != Command::Class::files) fresh.insert(c.file + ":" + std::to_string(c.line));
             (c.cls == Command::Class::files ? rep.fileWork : setting ? rep.settings : rep.findings).push_back(std::move(f));
         }
@@ -762,7 +782,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                 const auto old = had.find(versionKey(now, f, p));
                 if (p.version.empty() || (!tools && old == had.end())) continue;
                 std::set<std::string> added;
-                for (auto& v : now.filled(f, p.version)) if (old == had.end() || !old->second.count(v)) added.insert(v);
+                for (auto& v : now.filled(f, p.version)) if (old == had.end() || !(old->second.count(v) || (endsWith(v, withoutBuild) && old->second.count(v.substr(0, v.size() - std::string(withoutBuild).size()))))) added.insert(v);
                 if (added.empty()) continue;
                 NewVersion v{now.path(f), p, "", {}};
                 v.package.version = joined(added);

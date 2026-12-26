@@ -154,6 +154,12 @@ bool off(const std::string& value) {
     return l == "0" || l == "off" || l == "no" || l == "false" || l == "n";
 }
 
+// For the check of certificates CMake takes everything for off that is none of these
+bool on(const std::string& value) {
+    const std::string l = lower(tidy(value));
+    return l == "1" || l == "on" || l == "yes" || l == "true" || l == "y" || l.find('$') != std::string::npos;
+}
+
 bool endsWithAny(const std::string& t, std::initializer_list<const char*> tails) {
     return std::any_of(tails.begin(), tails.end(), [&](const char* e) { return endsWith(t, e); });
 }
@@ -605,7 +611,7 @@ private:
         bool hash = false, noTls = false, var = false;
         for (size_t i = 2; i < a.size(); ++i) {
             if (i + 1 < a.size() && (a[i].t == "EXPECTED_HASH" || a[i].t == "EXPECTED_MD5")) { hash = true; text += " " + a[i].t + " " + shown(a[i + 1]); }
-            if (i + 1 < a.size() && a[i].t == "TLS_VERIFY" && (off(a[i + 1].t) || a[i + 1].t.find("${") != std::string::npos)) { noTls = off(a[i + 1].t); text += " TLS_VERIFY " + shown(a[i + 1]); }
+            if (i + 1 < a.size() && a[i].t == "TLS_VERIFY" && (!on(a[i + 1].t) || a[i + 1].t.find("${") != std::string::npos)) { noTls = !on(a[i + 1].t); text += " TLS_VERIFY " + shown(a[i + 1]); }
             if (i + 1 < a.size() && a[i].t == "TLS_CAINFO") text += " TLS_CAINFO " + shown(a[i + 1]);
             if (i > 2 && wholeVar(a[i])) var = true;
         }
@@ -680,7 +686,7 @@ private:
                 }
                 if (w == "GIT_TAG") tag = a[i + 1].t;
                 if (w == "URL_HASH" || w == "URL_MD5") hash = true;
-                if (source || w == "GIT_TAG" || w == "URL_HASH" || w == "URL_MD5" || w == "SVN_REVISION" || w == "HG_TAG" || w == "CVS_TAG" || w == "VERSION" || w == "GIT_CONFIG" || w == "PATCHES" || (w == "TLS_VERIFY" && (off(a[i + 1].t) || a[i + 1].t.find("${") != std::string::npos)) || w == "TLS_CAINFO")
+                if (source || w == "GIT_TAG" || w == "URL_HASH" || w == "URL_MD5" || w == "SVN_REVISION" || w == "HG_TAG" || w == "CVS_TAG" || w == "VERSION" || w == "GIT_CONFIG" || w == "PATCHES" || (w == "TLS_VERIFY" && (!on(a[i + 1].t) || a[i + 1].t.find("${") != std::string::npos)) || w == "TLS_CAINFO")
                     text += (text.empty() ? "" : " ") + w + " " + join(a, i + 1, e);
                 if (w == "SOURCE_DIR") { local = true; folder = i + 1; }
                 if (w == "OPTIONS" || w == "CMAKE_ARGS" || endsWith(w, "CACHE_ARGS") || w == "CMAKE_CACHE_DEFAULT_ARGS") handed(a, i + 1, e, kind);
@@ -866,6 +872,7 @@ private:
         else if (n == "vcpkg_execute_required_process" || n == "vcpkg_execute_build_process" || n == "vcpkg_execute_required_process_repeat" || n == "vcpkg_execute_in_download_mode") commands(c, portWords, 0);
         else if (n == "vcpkg_from_github" || n == "vcpkg_from_gitlab" || n == "vcpkg_from_bitbucket" || n == "vcpkg_from_sourceforge" || n == "vcpkg_from_git" || n == "vcpkg_download_distfile") portSource(c);
         else if (n == "vcpkg_cmake_configure" || n == "vcpkg_configure_cmake") handed(a, 0, a.size(), n);
+        else if (n == "vcpkg_add_to_path") { if (!a.empty()) path(n, a.back().t, a.back().line, true); }
         else if (n == "vcpkg_acquire_msys") {
             for (size_t i = 0; i < a.size(); ++i) if (a[i].t.find("://") != std::string::npos) add(n, shown(a[i]) + (i + 1 < a.size() ? " " + shown(a[i + 1]) : ""), a[i].line, Command::Class::download);
         }
@@ -890,6 +897,9 @@ private:
         }
         else if (n == "find_package" && !a.empty()) {
             out.sought.insert(lower(a[0].t));
+            // the files it looks for can have any name
+            for (size_t i = 1; i < a.size(); ++i) if (a[i].t == "CONFIGS") for (++i; i < a.size() && a[i].t.find('.') != std::string::npos; ++i)
+                if (a[i].t.find('$') == std::string::npos && unreadName(a[i].t)) if (Command* k = add("find_package CONFIGS", a[i].t, a[i].line)) k->notes.push_back("run as CMake code, but its name is not one rsBuildRuns reads");
             static const Words words{"PATHS", "HINTS", "PATH_SUFFIXES", "REQUIRED", "COMPONENTS", "OPTIONAL_COMPONENTS", "CONFIG", "MODULE", "NO_MODULE", "QUIET", "EXACT", "GLOBAL", "NAMES",
                 "CONFIGS", "REGISTRY_VIEW", "NO_POLICY_SCOPE", "BYPASS_PROVIDER", "UNWIND_INCLUDE", "ONLY_CMAKE_FIND_ROOT_PATH"};
             for (size_t i = 1; i < a.size(); ++i) {
@@ -958,9 +968,10 @@ private:
             const bool numbered = a[0].t == "PARSE_ARGV" && a.size() > 2;
             const size_t p = numbered ? 2 : 0;
             auto at = [&](size_t i) { return i < a.size() ? a[i].t : std::string(); };
-            Function::Parse parse{at(p), at(p + 1), at(p + 2), at(p + 3), 0, c.line};
+            Function::Parse parse{at(p), at(p + 1), at(p + 2), at(p + 3), 0, false, c.line};
             if (numbered) parse.from = a[1].t.find_first_not_of("0123456789") == std::string::npos && a[1].t.size() < 3 ? std::stoul(a[1].t) : 0;
             else if (std::any_of(a.begin(), a.end(), [](const Arg& x) { return x.t == "${ARGN}"; })) parse.from = f.params.size();
+            parse.again = !numbered && a.size() == 5 && a[4].t == "${" + parse.prefix + "_UNPARSED_ARGUMENTS}";
             f.parses.push_back(std::move(parse));
         } else if (!common.count(n)) {
             use("function " + n, "a call", c.line);
@@ -1013,6 +1024,11 @@ private:
         const std::string kind = c.name == "file" ? "file(" + a[0].t + ")" : c.name;
         if (o.to.find(".git/hooks") != std::string::npos || endsWith(o.to, ".git/config") || startsWith(o.to, "$ENV{HOME}") || startsWith(o.to, "$ENV{USERPROFILE}") || startsWith(o.to, "$ENV{APPDATA}") || startsWith(o.to, "~")) {
             if (Command* f = add(kind, o.from + " " + o.to, c.line)) f->notes.push_back("not part of the build, but something else can run it from there");
+            return;
+        }
+        // every step of the build calls what is asked for in there
+        if (o.to.find("instrumentation/") != std::string::npos && o.to.find("/query") != std::string::npos) {
+            if (Command* f = add(kind, o.from + " " + o.to, c.line)) f->notes.push_back("CMake starts the callbacks in a file that lies there");
             return;
         }
         if (!o.text) {
@@ -1167,11 +1183,11 @@ std::vector<std::string> deciding(const std::vector<std::string>& line) {
 }
 
 bool toolName(const std::string& n) {
-    if (startsWith(n, "RULE_LAUNCH_") || n == "CMAKE_CROSSCOMPILING_EMULATOR" || n == "CROSSCOMPILING_EMULATOR") return true;
+    if (startsWith(n, "RULE_LAUNCH_") || n == "CMAKE_CROSSCOMPILING_EMULATOR" || n == "CROSSCOMPILING_EMULATOR" || n == "CMAKE_TEST_LAUNCHER" || n == "TEST_LAUNCHER") return true;
     for (auto* e : {"_COMPILER_LAUNCHER", "_LINKER_LAUNCHER", "_CLANG_TIDY", "_CPPCHECK", "_CPPLINT", "_INCLUDE_WHAT_YOU_USE", "_ICSTAT", "_PVS_STUDIO"})
         if (endsWith(n, e)) return true;
     const std::string own = startsWith(n, "CMAKE_") ? n.substr(6) : n;
-    if (own == "AUTOMOC_EXECUTABLE" || own == "AUTOUIC_EXECUTABLE" || own == "AUTORCC_EXECUTABLE" || own == "XCODE_XCCONFIG") return true;
+    if (own == "AUTOMOC_EXECUTABLE" || own == "AUTOUIC_EXECUTABLE" || own == "AUTORCC_EXECUTABLE" || own == "XCODE_XCCONFIG" || own == "XCODE_SCHEME_LLDB_INIT_FILE") return true;
     if (startsWith(own, "VS_GLOBAL_") && toolProperty(lower(own.substr(10)))) return true;
     if (startsWith(own, "XCODE_ATTRIBUTE_")) {
         // the name may end in [variant=Debug]
@@ -1180,7 +1196,7 @@ bool toolName(const std::string& n) {
     if (!startsWith(n, "CMAKE_")) return false;
     // the command lines CMake fills in for every source file or library
     for (auto* e : {"_COMPILE_OBJECT", "_LINK_EXECUTABLE", "_CREATE_SHARED_LIBRARY", "_CREATE_SHARED_MODULE", "_CREATE_STATIC_LIBRARY", "_ARCHIVE_CREATE", "_ARCHIVE_APPEND", "_ARCHIVE_FINISH",
-            "_ARCHIVE_CREATE_IPO", "_ARCHIVE_APPEND_IPO", "_ARCHIVE_FINISH_IPO", "_DEPENDS_EXTRA_COMMANDS", "_SCANDEP_SOURCE", "_COMPILER_AR", "_COMPILER_RANLIB", "_COMPILER_CLANG_SCAN_DEPS"})
+            "_ARCHIVE_CREATE_IPO", "_ARCHIVE_APPEND_IPO", "_ARCHIVE_FINISH_IPO", "_DEPENDS_EXTRA_COMMANDS", "_SCANDEP_SOURCE", "_COMPILER_AR", "_COMPILER_RANLIB", "_COMPILER_CLANG_SCAN_DEPS", "_COMPILER_EXTERNAL_TOOLCHAIN"})
         if (endsWith(n, e)) return true;
     return n.size() > 15 && endsWith(n, "_COMPILER");
 }
@@ -1208,8 +1224,11 @@ static bool makeOptions(const std::string& v) {
 bool uncheckedSetting(const std::string& n, const std::string& v) {
     // git asks only whether it is there
     if (n == "GIT_SSL_NO_VERIFY") return true;
+    if (n == "CMAKE_TLS_VERIFY") return !on(v);
+    // the keys that packages are signed with
+    if (n == "COREPACK_INTEGRITY_KEYS") return true;
     const std::string l = lower(n);
-    return (n == "CMAKE_TLS_VERIFY" || n == "NODE_TLS_REJECT_UNAUTHORIZED" || n == "PYTHONHTTPSVERIFY" || l == "npm_config_strict_ssl" || n == "YARN_ENABLE_STRICT_SSL" || n == "GOSUMDB" || n == "DOTNET_NUGET_SIGNATURE_VERIFICATION") && off(v);
+    return ( n == "NODE_TLS_REJECT_UNAUTHORIZED" || n == "PYTHONHTTPSVERIFY" || l == "npm_config_strict_ssl" || n == "YARN_ENABLE_STRICT_SSL" || n == "GOSUMDB" || n == "DOTNET_NUGET_SIGNATURE_VERIFICATION") && off(v);
 }
 
 bool environmentSetting(const std::string& n, const std::string& v) {
@@ -1219,7 +1238,9 @@ bool environmentSetting(const std::string& n, const std::string& v) {
         "BASH_ENV", "PYTHONPATH", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "RUBYOPT", "RUBYLIB", "NODE_OPTIONS", "NODE_PATH", "JAVA_TOOL_OPTIONS", "DOTNET_STARTUP_HOOKS",
         "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR", "GIT_ASKPASS", "SSH_ASKPASS",
         "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "HOME", "XDG_CONFIG_HOME", "PYTHONUSERBASE", "MAKEFILES", "PKG_CONFIG", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER",
-        "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "NUGET_PLUGIN_PATHS", "NUGET_NETCORE_PLUGIN_PATHS", "DEVELOPER_DIR",
+        "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "NUGET_PLUGIN_PATHS", "NUGET_NETCORE_PLUGIN_PATHS", "DEVELOPER_DIR", "NUGET_NETFX_PLUGIN_PATHS", "NUGET_CREDENTIALPROVIDERS_PATH",
+        // callbacks of CMake 4.3 and later, a settings file that Emscripten runs as Python, and the programs it starts
+        "CMAKE_CONFIG_DIR", "EM_CONFIG", "EM_COMPILER_WRAPPER", "EM_LLVM_ROOT", "EM_BINARYEN_ROOT", "EM_NODE_JS", "EMSDK_PYTHON", "COREPACK_HOME", "COREPACK_ENV_FILE",
         "CCACHE_CONFIGPATH", "CCC_OVERRIDE_OPTIONS", "GCONV_PATH", "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "WGETRC", "CURL_HOME", "BROWSER", "PERL5DB", "PS4",
         "GOENV", "GOROOT", "CARGO_HOME", "RUSTUP_HOME", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "RUSTDOC", "CARGO_BUILD_RUSTDOC",
         // where find_package(Python3) and find_package(Java) look first, and then start what they find
@@ -1241,13 +1262,13 @@ bool environmentSetting(const std::string& n, const std::string& v) {
     if (startsWith(n, "CARGO_TARGET_") && (endsWith(n, "_LINKER") || endsWith(n, "_RUNNER"))) return true;
     // a name such as nightly picks one that rustup knows
     if (n == "RUSTUP_TOOLCHAIN") return v.find_first_of("/\\") != std::string::npos;
-    // ccache.conf lies in there and can name a program. One in the build folder is new and empty.
-    if (n == "CCACHE_DIR") return v.find("BINARY_DIR") == std::string::npos && v.find("binaryDir") == std::string::npos;
+    // ccache.conf lies in there and can name a program, and NuGet.Config in the other one. A folder in the build folder is new and empty.
+    if (n == "CCACHE_DIR" || n == "DOTNET_CLI_HOME") return v.find("BINARY_DIR") == std::string::npos && v.find("binaryDir") == std::string::npos;
     const std::string l = lower(n);
     // npm takes them in both cases
     for (auto* o : {"script_shell", "cafile", "userconfig", "globalconfig", "registry", "node_options", "git", "prefix"}) if (l == std::string("npm_config_") + o) return true;
     // MSBuild and dotnet take every environment variable for a property
-    if (l == "path" || l == "http_proxy" || l == "https_proxy" || l == "all_proxy" || packageSource(l) || startsWith(n, "DOTNET_ROOT") || startsWith(n, "LUA_INIT") || startsWith(n, "CORECLR_PROFILER_PATH") || startsWith(n, "COR_PROFILER_PATH")) return true;
+    if (l == "path" || l == "comspec" || l == "msbuildsdkspath" || l == "msbuildenableallpropertyfunctions" || l == "appdata" || l == "userprofile" || l == "http_proxy" || l == "https_proxy" || l == "all_proxy" || packageSource(l) || startsWith(n, "DOTNET_ROOT") || startsWith(n, "LUA_INIT") || startsWith(n, "CORECLR_PROFILER_PATH") || startsWith(n, "COR_PROFILER_PATH")) return true;
     if (startingProperty(l)) return true;
     return ok.count(n) || startsWith(n, "BASH_FUNC_") || startsWith(n, "GIT_CONFIG_KEY_") || startsWith(n, "GIT_CONFIG_VALUE_") || buildSetting(n);
 }
@@ -1268,8 +1289,9 @@ bool searchFolder(const std::string& n) {
 }
 
 std::string packageOf(const std::string& n) {
-    if ((!endsWith(n, "_DIR") && !endsWith(n, "_ROOT")) || endsWith(n, "_SOURCE_DIR") || endsWith(n, "_BINARY_DIR") || startsWith(n, "CMAKE_")) return "";
-    return n.substr(0, n.rfind('_'));
+    if ((!endsWith(n, "_DIR") && !endsWith(n, "_ROOT")) || endsWith(n, "_SOURCE_DIR") || endsWith(n, "_BINARY_DIR") || startsWith(n, "CMAKE_")) return n == "JAVA_HOME" ? "Java" : "";
+    // Python3_ROOT_DIR
+    return n.substr(0, endsWith(n, "_ROOT_DIR") ? n.size() - 9 : n.rfind('_'));
 }
 
 bool ownToolset(const std::string& toolset) { return lower(toolset).find("vctargetspath=") != std::string::npos; }

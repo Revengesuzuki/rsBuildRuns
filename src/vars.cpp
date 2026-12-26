@@ -47,6 +47,8 @@ std::vector<std::string> Vars::names(std::string_view t) const {
         }
         return out;
     }
+    // a preset that inherits from this one has another name
+    if (style == Style::presets) for (auto* own : {"${presetName}", "${configurePresetName}"}) if (t.find(own) != std::string_view::npos && out.empty()) out.emplace_back("presetName");
     const char open = style == Style::msbuild ? '(' : '{', close = style == Style::msbuild ? ')' : '}';
     for (size_t p = 0; (p = t.find('$', p)) != std::string_view::npos; ++p) {
         // $CACHE{Name} is the same variable, $ENV{Name} is one of its own

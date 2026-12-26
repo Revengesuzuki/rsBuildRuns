@@ -26,6 +26,7 @@ Extracted extractUnreal(const std::string& text) {
             c.text = c.decides = tidy(v);
             c.line = line;
             c.need = Command::Need::outside;
+            out.links.push_back({c.text, line, "", true});
             if (!c.text.empty()) out.commands.push_back(std::move(c));
             return;
         }
@@ -46,7 +47,8 @@ Extracted extractUnreal(const std::string& text) {
         }
         for (size_t k = 0; k < at.size(); ++k) {
             const std::string n = lower(at[k]);
-            if (n != "prebuildsteps" && n != "postbuildsteps") continue;
+            // PreBuildSteps, PostBuildSteps and what an engine may call its others
+            if (n != "prebuildsteps" && n != "postbuildsteps" && (k || !endsWith(n, "steps"))) continue;
             Command c;
             c.kind = at[k] + (k + 1 < at.size() && !at[k + 1].empty() ? " " + at[k + 1] : "");
             c.text = tidy(v);
