@@ -22,6 +22,7 @@ struct Value {
     std::string target = {};  // the only target it is for, in a project of Xcode
     bool more = false;  // put behind what was there, as list(APPEND) does
     bool glued = false;  // with nothing in between, as string(APPEND) does
+    bool worked = false;  // " with REPLACE" and the like in the text stand for what a command did, the file does not say it that way
 };
 using Values = std::map<std::string, std::vector<Value>>;
 
@@ -40,6 +41,8 @@ public:
     void add(std::string_view name, std::string value, int line, Value::Scope scope = Value::Scope::file, bool more = false, const std::string& target = {});
     // The last value of this one belongs right behind the one before it
     void glue(std::string_view name) { if (auto it = values.find(key(name)); it != values.end()) it->second.back().glued = true; }
+    // The last value of this one is what a command made of something, with the way behind " with "
+    void work(std::string_view name) { if (auto it = values.find(key(name)); it != values.end()) it->second.back().worked = true; }
     const std::vector<Value>* find(std::string_view name) const;
     const Values& all() const { return values; }
     std::string key(std::string_view name) const;

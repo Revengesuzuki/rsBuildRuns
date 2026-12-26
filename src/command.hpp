@@ -173,6 +173,12 @@ bool startedFolder(const std::string& folder);
 bool runsThere(const std::string& path);
 // $([System.IO.Path]::Combine('a', 'b')) is a/b, and $([System.Environment]::GetEnvironmentVariable('X')) is $(X)
 std::string plainPath(std::string path);
+// What .Replace('a', 'b').Trim() and the like make of a value. False when one of them is not known here.
+bool propertyFunctions(std::string& value, const std::string& calls);
+// Does this option hand ilc, the compiler for native code in .NET, a library to load or a file with more options?
+bool compilerForNative(const std::string& option);
+// Does this option of MSBuild write a log or a result to where something else runs it?
+bool logsThere(const std::string& option);
 // Files that MSBuild and make look for by themselves
 bool pickedUp(const std::string& path);
 // The folder .git itself, which counts when something is put into it
@@ -181,6 +187,14 @@ bool gitFolder(const std::string& path);
 bool interpreter(const std::string& name);
 // Is this value of SDKROOT a folder that did not come with Xcode?
 bool sdkFolder(const std::string& text);
+bool javaPlugin(const std::string& options);
+bool makeOptions(const std::string& options);
+// Folders whose content is used in place of a download
+bool sourceFolder(const std::string& variable);
+// Options for pkg-config that bring in other .pc files
+bool pkgConfigOptions(const std::string& options);
+// An SDK for C# projects that is not from Microsoft
+bool ownSdk(const std::string& name);
 // Build settings of Xcode that name a compiler or another tool
 bool xcodeTool(const std::string& setting);
 // CMake variables with a program that a find module starts

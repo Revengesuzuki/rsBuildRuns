@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.16.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.17.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -160,6 +160,24 @@ For whoever picks this up next. The README says what the program does, this says
 - `CPACK_RPM_*_SCRIPT_FILE` and `CPACK_RPM_CHANGELOG_FILE` count, because rpmbuild fills in `%(...)` in them. That was tried. `CPACK_PACKAGE_DESCRIPTION_FILE` does the same but nearly every project sets it to its README, so it is left out and the README says so.
 - `cmake --build` was seen to run in the second folder of `CPACK_INSTALL_CMAKE_PROJECTS`.
 - `CppLinker`, `ObjCopyName`, `IlcToolsPath` and the others for native AOT were found by giving each one a program of our own and publishing. `CustomLinkerArg` and `IlcPath` did nothing.
+- `string(STRIP "${X} evil" X)` counts for `X`, because something new stands beside the old value. `list(SORT X)` does not.
+- `Value::worked` marks a value that a command made of something. Only there does " with FILTER" and the like in the text mean what the command did. Before 0.17.0 `set(X a with FILTER "&&" evil)` hid the rest behind it.
+- `landings()` in `project.cpp` has the places where a call of a function puts files, with the arguments filled in from left to right, by position, by keyword and by `ARGN`. `passOn()` does the same for a function that calls such a function, four levels deep.
+- `withoutExpressions()` takes the condition in `$<...>` to hold and knows `IF`, `JOIN`, `LIST:JOIN`, `PATH` and a few more. It is only asked about places, not about commands. `$<TARGET_PROPERTY:a,X>` is filled in like a variable.
+- `workedOut()` in `project.cpp` does `SUBSTRING`, `REVERSE`, `GET` and others for a value without variables in it. `propertyFunctions()` and `worksOut()` in `msbuild.cpp` do the same for MSBuild. The text before that stays in the result of `filled()`, so that an import under such a name still counts.
+- `CPACK_RPM_SPEC_MORE_DEFINE` counts when it defines a macro that starts with `__`, or `_buildshell`. Of 41 lines that were tried, most of these ran a program of our own. `%{nil}`, `/bin/true` and numbers as the value do not count, nor do the names with `exclude` in them.
+- `load_cache()` in its short form counts wherever it leads: it was seen to bring `CMAKE_CXX_COMPILER_LAUNCHER` from the other cache.
+- `Z_VCPKG_ROOT_DIR` was seen to start another `vcpkg`, and `PKG_CONFIG_ARGN` with `--with-path` to bring a plug-in for the compiler. `--define-variable` does not count, a project of the comparison sets it for its own folders all the time.
+- `VCPKG_MANIFEST_DIR`, `CPM_SOURCE_CACHE` and `HUNTER_ROOT` are treated like `FETCHCONTENT_BASE_DIR`. `$ENV{CPM_SOURCE_CACHE}` for the variable of that name does not count.
+- The environment of a preset is one more value for `$ENV{X}` in the CMake files, and folders in a preset are asked once more when it is known, `Need::place`.
+- The hash of a port is part of its text since 0.17.0, 16 digits of it. The version of a port often stands in its `vcpkg.json`, so the hash was the only thing in the portfile that changed.
+- `vcpkg_replace_string` counts for files with build code, for the same reason as a patch.
+- nuget.org is only left out under its exact address. Before 0.17.0 any address with `://api.nuget.org/v3/` somewhere in it was.
+- An entry in `disabledPackageSources` switches a source off whatever its value is. `dotnet nuget list source` was asked.
+- `-flp:logfile=`, `-pp:`, `-getResultOutputFile:` and `-orc:` were seen to write into `.git/hooks`. `-bl:` insists on its own ending.
+- For a package of Swift in a folder from the environment, the text is only the name in the manifest. With everything that gives it a value, each new version of another package was a finding.
+- `RUBYGEMS_GEMDEPS`, `GOTOOLDIR`, `PYTHONWARNINGS`, `DOTNET_MSBUILD_SDK_RESOLVER_SDKS_DIR` and `option(X "" value)` were tried and did nothing, so they are not in the lists.
+- `string(REGEX)` with nothing behind it and `-p:MSBuildProjectExtensionsPath=` without a value made 0.16.0 read what is not there. Both were found by cutting the texts in `misses.cpp` to pieces at random, with `-fsanitize=address,undefined -D_GLIBCXX_ASSERTIONS`. That is worth doing again after a larger change.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -201,7 +219,9 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 - `include_external_msproject`, `VS_SETTINGS`, `VS_PACKAGE_REFERENCES` and the files of Unreal are read since 0.14.0, but nobody has tried them with Visual Studio or Unreal.
 - `PRODUCT_NAME` and `WRAPPER_NAME` of Xcode count with `../` in them since 0.15.0. Nobody has seen yet where such a product lands.
 - Text templates (`.tt`) are programs. Only `TransformOnBuild` is read, not the templates.
-- `$<TARGET_PROPERTY:a,X>` in the name of a file is not filled in, nor is `$(X.Replace(...))` of MSBuild in a folder.
+- What the new calls in `Package.swift` do was not tried, there was no Swift here this time.
+- `/B1`, `/B2` and `/Bx` of the compiler of Visual Studio, and `cuda=` with a folder, were not tried either.
+- Another triplet for vcpkg that lies in the repository could be listed like a target that somebody names.
 - The settings of CPack for Android, new in CMake 4.5, and those for Inno Setup were not tried.
 - What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
 - A comment on the pull request is not planned, the annotations do the job without a token.

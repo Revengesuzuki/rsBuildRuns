@@ -132,9 +132,13 @@ private:
     // functions that put something into a folder they may be given: the function, its file and that folder
     struct Put {
         const Function* function;
+        int file;
         std::string to;
     };
     std::map<std::string, std::vector<Put>> putsFiles;
+    void passOn();
+    // where a call of such a function puts something, with its arguments filled in
+    std::set<std::string> landings(int file, const Call& c);
     std::set<std::string> fill(int file, const std::string& text);
     std::unordered_map<std::string, std::set<std::string>> known;  // what filled() gave back before
     int deep = 0;                  // filled() inside of itself

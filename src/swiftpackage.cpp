@@ -271,9 +271,19 @@ struct Manifest {
             Package p{repository(value("url")), "", line("url")};
             if (p.name.empty()) { p.name = value("id"); p.line = line("id"); }
             if (const std::string folder = value("path"); !folder.empty()) {
-                Command& c = push("Swift package in a folder", folder, line("path"));
-                c.need = Command::Need::outside;
-                c.decides = "\"" + folder + "\"";
+                // ~ is the home folder here, and what stands in the environment nobody knows
+                bool elsewhere = false;
+                for (auto* w : {"environment", "NSHomeDirectory", "homeDirectoryForCurrentUser"}) elsewhere = elsewhere || folder.find(w) != std::string::npos;
+                // the name as it is written, because what gives it a value can hold much more than the folder
+                std::string written;
+                for (auto& a : all) if (a.label == "path") for (size_t i = a.from; i < a.to; ++i) if (t[i].kind != Token::mark) written += (written.empty() ? "" : " ") + t[i].text;
+                Command& c = push("Swift package in a folder", elsewhere ? written : folder, line("path"));
+                if (elsewhere) c.notes.push_back("which folder that is depends on the computer");
+                else if (startsWith(folder, "~")) c.notes.push_back("it is not in this repository");
+                else {
+                    c.need = Command::Need::outside;
+                    c.decides = "\"" + folder + "\"";
+                }
             }
             // the rest says which version
             for (auto& a : all) if (a.label != "url" && a.label != "id" && a.label != "path" && a.label != "name" && a.label != "traits")
@@ -290,30 +300,68 @@ struct Manifest {
         } else if (f == "plugin" && !value("name").empty() && !has("targets") && (has("package") || !declares(value("name")))) {
             push("Swift package plug-in", value("name") + (value("package").empty() ? "" : " " + value("package")), t[at].line, "the build runs it");
         } else if (f == "unsafeFlags" && !all.empty()) {
-            for (auto& o : swiftOptions(words(all[0]))) push("compiler option", o, t[at].line);
+            const std::string text = words(all[0]);
+            const auto found = swiftOptions(text);
+            for (auto& o : found) push("compiler option", o, t[at].line);
+            // put together by a call, or taken from somewhere else
+            std::set<std::string> seen;
+            if (found.empty() && madeUp({all[0].from, all[0].to}, seen)) {
+                Command& c = push("compiler option", text, t[at].line, "the options are worked out while the manifest runs");
+                c.unknown = true;
+            }
         }
         for (auto& a : all) if (a.label == "plugins") plugins(a.from, a.to);
     }
 
+    // Is there a call in it whose result cannot be read in the text?
+    bool madeUp(Range r, std::set<std::string>& seen) const {
+        static const std::set<std::string> calls{"joined", "reversed", "replacingOccurrences", "environment", "contentsOfFile", "contentsOf", "base64Encoded", "format", "decoding", "getenv"};
+        for (size_t i = r.from; i < std::min(r.to, t.size()); ++i) {
+            if (t[i].kind != Token::name) continue;
+            if (calls.count(t[i].text)) return true;
+            if (const auto it = given.find(t[i].text); it != given.end() && seen.size() < 50 && seen.insert(t[i].text).second) for (auto& more : it->second) if (madeUp(more, seen)) return true;
+        }
+        return false;
+    }
+
+    // Does the manifest give this name something with that word in it?
+    bool filledWith(const std::string& name, const char* word) const {
+        const auto it = given.find(name);
+        return it != given.end() && std::any_of(it->second.begin(), it->second.end(), [&](const Range& r) { for (size_t k = r.from; k < r.to; ++k) if (named(k, word)) return true; return false; });
+    }
+
     // Is this one of the names that start another program, load a library or write a file?
     bool starts(size_t i) const {
-        static const std::set<std::string> types{"Process", "NSTask", "NSAppleScript", "NSUserUnixTask", "NSUserScriptTask", "NSUserAppleScriptTask", "NSWorkspace", "OSAScript", "URLSession"},
+        static const std::set<std::string> types{"Process", "NSTask", "NSAppleScript", "NSUserUnixTask", "NSUserScriptTask", "NSUserAppleScriptTask", "NSWorkspace", "OSAScript", "URLSession", "NSURLSession", "URLConnection", "NSURLConnection", "NSXPCConnection", "SMAppService", "NWConnection"},
             calls{"system", "popen", "posix_spawn", "posix_spawnp", "fork", "vfork", "execv", "execve", "execvp", "execvpe", "fexecve", "execl", "execlp", "execle", "dlopen", "dlsym", "syscall", "wordexp",
-                "WinExec", "CreateProcessW", "CreateProcessA", "ShellExecuteW", "ShellExecuteA", "LoadLibraryW", "LoadLibraryA", "_wsystem", "_popen", "_wpopen"},
-            files{"createFile", "copyItem", "moveItem", "linkItem", "replaceItem", "replaceItemAt", "createSymbolicLink", "fopen", "freopen", "symlink", "OutputStream"},
+                "WinExec", "CreateProcessW", "CreateProcessA", "CreateProcessAsUserW", "CreateProcessWithLogonW", "CreateProcessWithTokenW", "ShellExecuteW", "ShellExecuteA", "ShellExecuteExW", "ShellExecuteExA", "LoadLibraryW", "LoadLibraryA", "LoadLibraryExW", "LoadLibraryExA", "_wsystem", "_popen", "_wpopen", "getStreamsToHost", "CFStreamCreatePairWithSocketToHost", "CFReadStreamCreateForHTTPRequest", "CFSocketCreate",
+                "_spawnl", "_spawnlp", "_spawnv", "_spawnvp", "_wspawnl", "_wspawnlp", "_wspawnv", "_wspawnvp", "_execl", "_execlp", "_execv", "_execvp", "_wexecv", "_wexecvp",
+                "NSCreateObjectFileImageFromFile", "CFBundleLoadExecutable", "CFBundleLoadExecutableAndReturnError", "CFBundleGetFunctionPointerForName", "LSOpenCFURLRef", "LSOpenFromURLSpec", "SMJobBless", "SMLoginItemSetEnabled", "getaddrinfo", "socket",
+                // a class or a function by its name, and memory that is run as code
+                "objc_getClass", "objc_lookUpClass", "objc_getRequiredClass", "objc_msgSend", "NSSelectorFromString", "sel_registerName", "_typeByName", "_getTypeByName", "mmap", "mprotect", "VirtualAlloc", "VirtualProtect"},
+            files{"createFile", "copyItem", "moveItem", "linkItem", "replaceItem", "replaceItemAt", "createSymbolicLink", "fopen", "freopen", "symlink", "OutputStream", "archiveRootObject", "removeItem", "trashItem", "unlink", "unlinkat", "rmdir"},
             plain{"open", "creat", "rename"}, libraries{"Glibc", "Musl", "Android", "Darwin", "Foundation", "FoundationEssentials", "ucrt", "CRT", "WinSDK"};
         if (t[i].kind != Token::name || label(i)) return false;
         const std::string& n = t[i].text;
         const bool called = is(i + 1, "("), dot = i && is(i - 1, "."), module = dot && i > 1 && libraries.count(t[i - 2].text), member = dot && !module;
         if (i) for (auto* w : {"func", "let", "var", "case", "class", "struct", "enum", "typealias"}) if (named(i - 1, w) || (module && i > 2 && named(i - 3, w))) return false;
-        if (types.count(n)) return true;
+        if (types.count(n) || (n == "OutputStream" && !called)) return true;
+        // Bundle(path: "x")!.load(), and FileDescriptor.open("x", .writeOnly)
+        if (dot && called && (n == "load" || n == "loadAndReturnError") && i > 2) {
+            const Range of = receiver(i - 1);
+            for (size_t k = of.from; k < of.to; ++k) if (t[k].kind == Token::name && (t[k].text == "Bundle" || t[k].text == "NSBundle" || filledWith(t[k].text, "Bundle"))) return true;
+        }
+        if (n == "principalClass" && dot) return true;
+        if (n == "open" && dot && i > 1 && named(i - 2, "FileDescriptor") && called) for (size_t k = i + 1; k < close[i + 1]; ++k) if (named(k, "writeOnly") || named(k, "readWrite")) return true;
+        // import Subprocess, for its run()
+        if (n == "Subprocess" && i && named(i - 1, "import")) return true;
         // a function can be handed on without a call: let run = system
         if (calls.count(n)) return called || (!member && !is(i + 1, ":") && !given.count(n) && (!i || t[i - 1].kind == Token::mark || named(i - 1, "return") || named(i - 1, "in") || named(i - 1, "else")));
         if (!called) return false;
         // @_silgen_name("system") func x(...)
-        if (files.count(n) || n == "NSClassFromString" || n == "_silgen_name" || (plain.count(n) && !member)) return true;
+        if (files.count(n) || n == "NSClassFromString" || n == "_silgen_name" || n == "_extern" || n == "extern" || (plain.count(n) && !member)) return true;
         // String(contentsOf: URL(string: "https://...")!)
-        if (!member) for (auto& a : arguments(i + 1)) if (a.label == "contentsOf") if (const std::string from = words(a); from.find("://") != std::string::npos && from.find("file://") == std::string::npos) return true;
+        if (!member || n == "init") for (auto& a : arguments(i + 1)) if (a.label == "contentsOf") if (const std::string from = words(a); (from.find("://") != std::string::npos && from.find("file://") == std::string::npos) || from.find("URLComponents") != std::string::npos) return true;
         if (n == "write") for (auto& a : arguments(i + 1)) if (a.label == "to" || a.label == "toFile") return true;
         return n == "FileHandle" && i + 2 < t.size() && (startsWith(t[i + 2].text, "forWriting") || startsWith(t[i + 2].text, "forUpdating"));
     }
@@ -365,6 +413,7 @@ struct Manifest {
         size_t from = dot;
         while (from) {
             size_t k = from - 1;
+            if (is(k, "!") || is(k, "?")) { from = k; continue; }
             if (is(k, ")") || is(k, "]") || is(k, "}")) {
                 size_t open = k;
                 while (open && !(close[open] == k && open != k)) --open;
@@ -397,7 +446,7 @@ struct Manifest {
                 functions[t[i + 1].text] = parameters(open);
                 // one of a library has no code of its own
                 bool elsewhere = false;
-                for (size_t k = i; k-- && k + 12 > i && !is(k, "{") && !is(k, "}") && !is(k, ";");) elsewhere = elsewhere || (is(k, "@") && named(k + 1, "_silgen_name"));
+                for (size_t k = i; k-- && k + 12 > i && !is(k, "{") && !is(k, "}") && !is(k, ";");) elsewhere = elsewhere || (is(k, "@") && (named(k + 1, "_silgen_name") || named(k + 1, "_extern") || named(k + 1, "extern")));
                 if (elsewhere) { wrappers.insert(t[i + 1].text); continue; }
                 size_t b = close[open];
                 while (b < t.size() && !is(b, "{") && !(named(b, "func") && b > i) && !is(b, "}")) ++b;

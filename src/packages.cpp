@@ -178,7 +178,7 @@ Extracted extractVcpkg(const std::string& path, const std::string& text) {
     for (auto& [n, v] : ports) if (auto it = packages.find("overrides//" + std::to_string(n)); it != packages.end()) it->second.version += "#" + v;
     for (auto& [k, p] : packages) if (!p.name.empty()) out.packages.push_back(std::move(p));
     for (auto& [n, r] : registries) {
-        if (r.kind == "artifact" && startsWith(r.where, "https://github.com/microsoft/")) continue;
+        if (r.kind == "artifact" && startsWith(r.where, "https://github.com/microsoft/vcpkg-ce-catalog/") && r.where.find("..") == std::string::npos && r.where.find("/pull/") == std::string::npos) continue;
         // anybody can have a branch there, refs/pull/1/head is one
         if (r.where.empty() || (microsofts(r.where) && (r.reference.empty() || r.reference == "master" || r.reference == "HEAD"))) {
             if (r.baseline.empty()) continue;
