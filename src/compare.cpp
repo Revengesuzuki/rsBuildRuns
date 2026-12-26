@@ -19,14 +19,16 @@ static const struct {
 } known[] = {{".vcxproj", FileType::msbuild}, {".csproj", FileType::msbuild}, {".vbproj", FileType::msbuild}, {".fsproj", FileType::msbuild}, {".proj", FileType::msbuild},
     {".props", FileType::msbuild}, {".targets", FileType::msbuild}, {".vcxitems", FileType::msbuild},
     {".projitems", FileType::msbuild}, {"proj.user", FileType::msbuild}, {".pubxml", FileType::msbuild}, {".sln", FileType::solution}, {".slnx", FileType::solution}, {"cmakesettings.json", FileType::presets}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
-    {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {"dotnet-tools.json", FileType::tools}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal}};
+    {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {"dotnet-tools.json", FileType::tools}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal},
+    {".pbxproj", FileType::xcode}, {".xcconfig", FileType::xcode}, {".xcscheme", FileType::scheme}, {".xcworkspacedata", FileType::scheme}, {"package.resolved", FileType::swiftpins},
+    {"vcpkg.json", FileType::vcpkg}, {"vcpkg-configuration.json", FileType::vcpkg}};
 
 FileType fileType(const std::string& path) {
     const std::string p = lower(path);
     for (auto& k : known)
         if (endsWith(p, k.tail)) return k.type;
-    // "dotnet build" takes any ending with proj. The one of Xcode is something else.
-    if (endsWith(p, "proj") && !endsWith(p, ".pbxproj") && p.rfind('.') != std::string::npos && p.find('/', p.rfind('.')) == std::string::npos) return FileType::msbuild;
+    // "dotnet build" takes any ending with proj
+    if (endsWith(p, "proj") && p.rfind('.') != std::string::npos && p.find('/', p.rfind('.')) == std::string::npos) return FileType::msbuild;
     // CMakePresets.json can include files of any name, most say what they are
     if (endsWith(p, ".json") && p.find("preset") != std::string::npos) return FileType::presets;
     if (p.substr(p.find_last_of('/') + 1) == "global.json") return FileType::globaljson;
@@ -83,6 +85,10 @@ Extracted extract(const std::string& path, const std::string& raw) {
         case FileType::globaljson: return extractGlobalJson(*text);
         case FileType::tools: return extractTools(*text);
         case FileType::unreal: return extractUnreal(*text);
+        case FileType::xcode: return endsWith(lower(path), ".xcconfig") ? extractXcconfig(*text) : extractXcode(*text);
+        case FileType::scheme: return extractScheme(path, *text);
+        case FileType::swiftpins: return extractSwiftPins(*text);
+        case FileType::vcpkg: return extractVcpkg(path, *text);
         case FileType::none: break;
     }
     return out;
@@ -139,7 +145,8 @@ std::vector<ValueChange> valueChanges(const Values& was, const Values& now, bool
 }
 // A variable that is gone counts while something still asks for it. Otherwise the part that used it is gone too.
 void dropUnasked(std::vector<ValueChange>& all, const Command& now) {
-    const Vars v(fileType(now.file) == FileType::msbuild ? Vars::Style::msbuild : Vars::Style::cmake);
+    const FileType type = fileType(now.file);
+    const Vars v(type == FileType::msbuild ? Vars::Style::msbuild : type == FileType::xcode ? Vars::Style::xcode : Vars::Style::cmake);
     std::set<std::string> asked;
     auto ask = [&](const std::string& text) { for (auto& n : v.names(text)) asked.insert(v.key(n)); };
     ask(now.text);
@@ -155,7 +162,7 @@ std::vector<ValueChange> valueChanges(const Command& was, const Command& now) {
     }
     // the text names another variable then, that change is listed by itself
     auto out = valueChanges(was.values, now.values, true);
-    out.insert(out.begin(), {fileType(now.file) == FileType::msbuild ? "WorkingDirectory" : "WORKING_DIRECTORY", now.file, now.folderLine, was.folder, now.folder});
+    out.insert(out.begin(), {fileType(now.file) == FileType::msbuild ? "WorkingDirectory" : fileType(now.file) == FileType::xcode ? "buildWorkingDirectory" : "WORKING_DIRECTORY", now.file, now.folderLine, was.folder, now.folder});
     return out;
 }
 
@@ -401,6 +408,8 @@ void namedScripts(Project& p, int file, const Command& c, const Scripts& changed
         if (made) w = w.substr(w.find_last_of("=,@") + 1);
         const bool path = w.find_first_of("/.") != std::string::npos, open = w.find('}') != std::string::npos || w.find(')') != std::string::npos;
         if (const size_t v = w.find_last_of("})"); v != std::string::npos) w = w.substr(v + 1);
+        // "$SRCROOT/tools/gen.sh"
+        if (startsWith(w, "$") && w.find('/') != std::string::npos) w = w.substr(w.find('/'));
         while (startsWith(w, "/") || startsWith(w, "./") || startsWith(w, "../")) w = w.substr(w.find('/') + 1);
         w = lower(w);
         if (w.empty() || (!scriptName(w) && !(made && path))) continue;
@@ -622,30 +631,32 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     // a package counts as new when no build file named it before
     std::set<std::string> packages;
     for (int f = 0; f < static_cast<int>(was.size()); ++f)
-        for (auto& p : was.read(f).packages) if (p.adds) packages.insert(lower(p.name));
+        for (auto& p : was.read(f).packages) if (p.adds) packages.insert(p.key());
     for (int f : touched) {
         if (f < 0) continue;
         for (auto& p : now.read(f).packages)
-            if (p.adds && packages.insert(lower(p.name)).second) rep.packages.push_back({now.path(f), p});
+            if (p.adds && packages.insert(p.key()).second) rep.packages.push_back({now.path(f), p});
     }
 
     // central package management keeps the version in another file
     for (auto& p : rep.packages) if (p.package.version.empty()) {
         std::set<std::string> all;
         for (int f = 0; f < static_cast<int>(now.size()); ++f)
-            for (auto& x : now.read(f).packages) if (!x.adds && lower(x.name) == lower(p.package.name)) all.merge(now.filled(f, x.version));
+            for (auto& x : now.read(f).packages) if (!x.adds && x.key() == p.package.key()) all.merge(now.filled(f, x.version));
         for (auto& v : all) p.package.version += (p.package.version.empty() ? "" : " | ") + v;
     }
 
     // the same for its versions, wherever they are written
+    // Package.resolved has the version that was taken, a project the ones that would do
+    auto versionKey = [](const Project& p, int f, const Package& x) { return x.key() + (fileType(p.path(f)) == FileType::swiftpins ? "\x1fpin" : ""); };
     using Versions = std::map<std::string, std::set<std::string>>;
-    auto versions = [](Project& p, int f, bool tools) {
+    auto versions = [&](Project& p, int f, bool tools) {
         Versions out;
         for (auto& x : tools ? p.read(f).tools : p.read(f).packages) if (!x.version.empty())
-            for (auto& v : p.filled(f, x.version)) out[lower(x.name)].insert(v);
+            for (auto& v : p.filled(f, x.version)) out[versionKey(p, f, x)].insert(v);
         return out;
     };
-    if (std::any_of(changes.begin(), changes.end(), [](const FileChange& c) { return fileType(c.after) == FileType::msbuild || fileType(c.after) == FileType::tools; }))
+    if (std::any_of(changes.begin(), changes.end(), [](const FileChange& c) { return !c.after.empty(); }))
         for (const bool tools : {false, true}) {
             Versions had;
             for (int f = 0; f < static_cast<int>(was.size()); ++f)
@@ -653,7 +664,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
             std::map<std::string, size_t> said;
             auto& list = tools ? rep.tools : rep.versions;
             for (int f = 0; f < static_cast<int>(now.size()); ++f) for (auto& p : tools ? now.read(f).tools : now.read(f).packages) {
-                const auto old = had.find(lower(p.name));
+                const auto old = had.find(versionKey(now, f, p));
                 if (p.version.empty() || (!tools && old == had.end())) continue;
                 std::set<std::string> added;
                 for (auto& v : now.filled(f, p.version)) if (old == had.end() || !old->second.count(v)) added.insert(v);
@@ -665,7 +676,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                     const auto r = renamed.find(v.file);
                     const int o = was.find(r == renamed.end() ? v.file : r->second);
                     const auto mine = o < 0 ? Versions{} : versions(was, o, tools);
-                    const auto here = mine.find(lower(p.name));
+                    const auto here = mine.find(versionKey(now, f, p));
                     std::set<std::string> dropped = here == mine.end() ? old->second : here->second;
                     for (auto& x : now.filled(f, p.version)) dropped.erase(x);
                     v.before = joined(dropped.empty() ? old->second : dropped);
