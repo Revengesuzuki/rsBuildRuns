@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <set>
 
@@ -37,13 +38,27 @@ std::string programs(const std::string& cmd) {
 bool event(const std::string& l) {
     return l == "prebuildevent" || l == "prelinkevent" || l == "postbuildevent" || (startsWith(l, "nmake") && endsWith(l, "commandline"));
 }
-bool packageSource(const std::string& l) {
-    static const std::set<std::string> ok{"restoresources", "restoreadditionalprojectsources", "restorefallbackfolders", "restoreadditionalprojectfallbackfolders", "restorepackagespath", "restoreconfigfile"};
-    return ok.count(l) > 0;
-}
 bool hooks(std::string path) {
     std::replace(path.begin(), path.end(), '\\', '/');
     return path.find(".git/hooks") != std::string::npos;
+}
+bool homeFolder(const std::string& path) {
+    const std::string l = lower(tidy(path));
+    for (auto* h : {"$(home)", "$(userprofile)", "$(appdata)", "~/", "$([system.environment]::getfolderpath("}) if (startsWith(l, h)) return true;
+    return false;
+}
+// 'x.targets' in $([MSBuild]::GetPathOfFileAbove('x.targets', '..')), or the path as it is
+std::string fileIn(const std::string& path) {
+    if (path.find("$([") == std::string::npos) return path;
+    std::string found;
+    for (size_t i = 0; i < path.size();) {
+        const size_t e = std::min(path.find_first_of("(),'\" `", i), path.size());
+        const std::string w = path.substr(i, e - i);
+        const size_t dot = w.rfind('.');
+        if (dot != std::string::npos && dot + 1 < w.size() && std::isalpha(static_cast<unsigned char>(w[dot + 1])) && w.find("::") == std::string::npos && w[0] != '[' && w[0] != ']' && w[0] != '.' && !(e < path.size() && path[e] == '(')) found = w;
+        i = e + 1;
+    }
+    return found.empty() ? path : found;
 }
 
 class Project {
@@ -162,7 +177,29 @@ private:
         }
     }
 
+    // Properties that another project is built with, "a=b;c=d"
+    void handed(const std::string& list, int line) {
+        for (size_t from = 0; from <= list.size();) {
+            const size_t e = std::min(list.find(';', from), list.size());
+            const std::string one = tidy(list.substr(from, e - from));
+            from = e + 1;
+            const size_t eq = one.find('=');
+            if (eq != std::string::npos) given(tidy(one.substr(0, eq)), one.substr(eq + 1), line, " for another project");
+        }
+    }
+    // A property that gets its value outside of a <PropertyGroup>
+    void given(const std::string& name, const std::string& value, int line, const std::string& how) {
+        const std::string l = lower(name);
+        if (event(l)) addShell(name + how, value, line);
+        else if (packageSource(l)) add("package source" + how, value, line, Command::Class::download);
+        else if (toolProperty(l)) tool("tool setting " + name + how, value, line);
+    }
+
     void item(const XmlNode& n) {
+        for (auto* more : {"Properties", "AdditionalProperties", "SetConfiguration", "SetPlatform", "SetTargetFramework"}) {
+            if (auto* a = n.attr(more)) handed(a->value, a->line);
+            for (auto& k : n.kids) if (k.is(more)) handed(k.text, lineOf(k));
+        }
         if (n.is("Analyzer")) { if (auto* a = n.attr("Include")) if (Command* c = add("Analyzer", a->value, a->line)) c->notes.push_back("loaded into the compiler"); }
         if (n.is("ProjectReference")) if (auto* a = n.attr("Include")) {
             path("ProjectReference", a->value, a->line);
@@ -201,6 +238,8 @@ private:
         auto* name = n.attr("TaskName");
         const std::string task = name ? name->value : "?";
         if (auto* c = code(n)) {
+            // what compiles that code, which is mostly the one that comes with MSBuild
+            if (auto* a = n.attr("AssemblyFile")) if (const std::string by = lower(tidy(a->value)); !startsWith(by, "$(msbuild") && !startsWith(by, "$(roslyncodetaskfactory)")) add("UsingTask", task + " from " + a->value, a->line);
             if (auto* s = c->attr("Source")) {
                 if (Command* r = add("inline task " + task, "code from " + s->value, s->line)) r->notes.push_back("that file is compiled and run, and was not read");
             } else add("inline task " + task, c->text, lineOf(*c));
@@ -233,17 +272,17 @@ private:
         if (auto* s = n.attr("Sdk")) { sdk(s->value, s->line, n.attr("Version")); return; }
         auto* p = n.attr("Project");
         if (!p) return;
-        out.links.push_back({p->value, p->line, condition});
-        if (const std::string where = tidy(p->value); startsWith(where, "\\\\") || where.find("://") != std::string::npos) {
-            add("Import", p->value, p->line, Command::Class::download);
-            return;
-        }
-        if (!hidden(p->value)) {
+        for (size_t from = 0; from <= p->value.size();) {
+            const size_t e = std::min(p->value.find(';', from), p->value.size());
+            const std::string where = tidy(p->value.substr(from, e - from)), name = fileIn(where);
+            from = e + 1;
+            if (where.empty()) continue;
+            out.links.push_back({name, p->line, condition, false, lower(where).find("::getpathoffileabove(") != std::string::npos});
+            if (startsWith(where, "\\\\") || where.find("://") != std::string::npos) add("Import", where, p->line, Command::Class::download);
             // whether the path leaves the repository is known once all files are read
-            path("Import", p->value, p->line);
-            return;
+            else if (!hidden(name)) path("Import", where, p->line);
+            else if (Command* c = add("Import", where, p->line)) c->notes.push_back("imported as build code, but its name is not one rsBuildRuns reads");
         }
-        if (Command* c = add("Import", p->value, p->line)) c->notes.push_back("imported as build code, but its name is not one rsBuildRuns reads");
     }
 
     void inTarget(const XmlNode& n) {
@@ -275,6 +314,7 @@ private:
         if (n.is("MSBuild")) if (auto* a = n.attr("Projects")) {
             if (hidden(a->value)) add("MSBuild", a->value, a->line);
             else path("MSBuild", a->value, a->line);
+            if (auto* with = n.attr("Properties")) handed(with->value, with->line);
             if (auto* t = n.attr("Targets"); t && startsWith(lower(a->value), "$(msbuildproject")) use(t->value, "an MSBuild task", t->line);
         }
         if (n.is("OnError")) if (auto* a = n.attr("ExecuteTargets")) use(a->value, "OnError", a->line);
@@ -286,17 +326,31 @@ private:
         if (n.is("Copy")) if (auto *from = n.attr("SourceFiles"), *to = n.attr("DestinationFiles"); from && to && fileType(tidy(to->value)) == FileType::msbuild && hidden(from->value))
             add("Copy", from->value + " " + to->value, to->line);
         for (auto* where : {"DestinationFiles", "DestinationFolder", "File"})
-            if (auto* a = n.attr(where); a && anyOf(n, {"Copy", "WriteLinesToFile"}) && hooks(a->value)) {
+            if (auto* a = n.attr(where); a && anyOf(n, {"Copy", "WriteLinesToFile"})) {
                 const XmlNode::Attr* what = n.attr(n.is("Copy") ? "SourceFiles" : "Lines");
-                if (Command* c = add(n.name, (what ? what->value + " " : "") + a->value, a->line)) c->notes.push_back("git runs what lies there");
+                if (hooks(a->value) || homeFolder(a->value)) {
+                    if (Command* c = add(n.name, (what ? what->value + " " : "") + a->value, a->line)) c->notes.push_back(hooks(a->value) ? "git runs what lies there" : "not part of the build, but something else can run it from there");
+                }
+                // a command that names this script depends on what is in it
+                const std::string name = lower(tidy(a->value.substr(a->value.find_last_of("/\\)") + 1)));
+                if (what && scriptName(name) && std::string(where) != "DestinationFolder") out.vars.add("WRITTEN/" + name, what->value, what->line);
             }
         // a text that a task puts into a property
         for (auto [task, value] : {std::pair{"CreateProperty", "Value"}, {"CreateItem", "Include"}, {"ReadLinesFromFile", "File"}, {"XmlPeek", "XmlInputPath"}})
             if (auto* a = n.is(task) ? n.attr(value) : nullptr)
                 for (auto& k : n.kids) if (k.is("Output")) {
-                                        if (auto* name = k.attr("PropertyName")) out.vars.add(name->value, a->value, a->line);
+                    if (auto* name = k.attr("PropertyName")) out.vars.add(name->value, a->value, a->line);
                     if (auto* name = k.attr("ItemName")) out.vars.add("@(" + name->value + ")", a->value, a->line);
                 }
+        // the same for what means something to the targets of the SDK
+        for (auto& k : n.kids) if (k.is("Output")) {
+            const XmlNode::Attr* from = nullptr;
+            for (auto* value : {"Value", "Include", "File", "Command", "XmlInputPath", "Lines"}) if (!from) from = n.attr(value);
+            const std::string value = from ? from->value : "what " + n.name + " gives back";
+            const int line = from ? from->line : k.line;
+            if (auto* name = k.attr("PropertyName")) given(name->value, value, line, " from a task");
+            if (auto* name = k.attr("ItemName"); name && lower(name->value) == "analyzer") if (Command* c = add("Analyzer", value, line)) c->notes.push_back("loaded into the compiler");
+        }
         if (anyOf(n, {"Csc", "Vbc", "Fsc"})) for (auto* name : {"Analyzers", "ResponseFiles"})
             if (auto* a = n.attr(name); a && !startsWith(tidy(a->value), "@(")) tool(n.name + " " + name, a->value, a->line);
         for (auto* name : {"ToolExe", "ToolPath"})
@@ -338,11 +392,17 @@ private:
 };
 }  // namespace
 
+bool packageSource(const std::string& l) {
+    static const std::set<std::string> ok{"restoresources", "restoreadditionalprojectsources", "restorefallbackfolders", "restoreadditionalprojectfallbackfolders", "restorepackagespath", "restoreconfigfile"};
+    return ok.count(l) > 0;
+}
+
 bool toolProperty(const std::string& l) {
     // imported by the .NET SDK or by the targets of Visual Studio
     static const std::set<std::string> imports{"aftermicrosoftnetsdktargets", "beforemicrosoftnetsdktargets", "beforetargetframeworkinferencetargets", "codeanalysistargets",
         "nugetrestoretargets", "nugetpropsfile", "directorypackagespropspath", "illinktargetspath", "vstesttargets", "mstesttoolstargets", "reportingservicestargets",
-        "microsoftnetbuildextensionstargets", "restoretaskassemblyfile", "msbuildextensionspath", "msbuildextensionspath32", "msbuildextensionspath64", "msbuilduserextensionspath", "llvminstalldir", "csharpdesigntimetargetspath", "visualbasicdesigntimetargetspath", "fsharpdesigntimetargetspath", "languagetargets", "vctargetspath"};
+        "microsoftnetbuildextensionstargets", "restoretaskassemblyfile", "msbuildextensionspath", "msbuildextensionspath32", "msbuildextensionspath64", "msbuilduserextensionspath", "llvminstalldir", "csharpdesigntimetargetspath", "alternatecommonprops", "aftermicrosoftnetsdkprops", "aftertargetframeworkinferencetargets", "netcoresdkbundledclitoolsprops", "netcoresdkbundledmsbuildinformationprops",
+        "webpublishprofilefile", "microsoftbuildtasksgitassemblyfile", "_microsoftsourcelinkcommonassemblyfile", "visualbasicdesigntimetargetspath", "fsharpdesigntimetargetspath", "languagetargets", "vctargetspath"};
     return endsWith(l, "toolexe") || endsWith(l, "toolpath") || l == "executablepath" || l == "compilerresponsefile" || imports.count(l) || startsWith(l, "custombefore") ||
         startsWith(l, "customafter") || startsWith(l, "forceimport") || startsWith(l, "directorybuild");
 }

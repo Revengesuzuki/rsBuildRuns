@@ -375,6 +375,8 @@ private:
             // for a program that the build makes and then runs
             out.vars.add("SOURCES/" + nameOf(what), join(a, 1, n), c.line + shift, Scope::cache, c.name == "target_sources");
         if ((c.name == "add_library" || c.name == "target_sources") && n > 1 && a[1].t != "IMPORTED" && a[1].t != "ALIAS") out.vars.add("LIBRARY/" + nameOf(what), join(a, 1, n), c.line + shift, Scope::cache, c.name == "target_sources");
+        if (c.name == "add_library" && n > 2 && a[1].t == "ALIAS") out.vars.add("LINKS/" + nameOf(what), a[2].t, c.line + shift, Scope::cache, true);
+        if (c.name == "link_libraries") out.vars.add("LINKS/.", join(a, 0, n), c.line + shift, Scope::cache, true);
         if (c.name == "target_link_libraries" && n > 1) out.vars.add("LINKS/" + nameOf(what), join(a, 1, n), c.line + shift, Scope::cache, true);
         return false;
     }
@@ -763,8 +765,8 @@ private:
         if (startsWith(n, "VCPKG_CMAKE_CONFIGURE_OPTIONS")) handed(a, from, a.size(), n);
         if (n == "VCPKG_INSTALL_OPTIONS" && v.find("--overlay-") != std::string::npos) setting(n, a, from);
         if (searchFolder(bare)) search("search folder " + n, bare, v, v, a[from].line, "", !startsWith(bare, "PKG_"));
-        else if ((endsWith(bare, "_DIR") || endsWith(bare, "_ROOT")) && !endsWith(bare, "_SOURCE_DIR") && !endsWith(bare, "_BINARY_DIR") && !startsWith(bare, "CMAKE_"))
-            search("search folder " + n, bare, v, v, a[from].line, bare.substr(0, bare.rfind('_')));
+        else if (n == "FETCHCONTENT_BASE_DIR") path("folder of fetched projects", v, a[from].line, false);
+        else if (const std::string package = packageOf(bare); !package.empty()) search("search folder " + n, bare, v, v, a[from].line, package);
         else if (n == "CMAKE_GENERATOR_TOOLSET" && ownToolset(v)) setting(n, a, from);
         else if (n == "CMAKE_VS_GLOBALS") { for (size_t i = from; i < e; ++i) if (toolProperty(lower(a[i].t.substr(0, a[i].t.find('='))))) setting(n, a, i); }
         else if (n == "CMAKE_REQUIRED_LIBRARIES") shell(n, spaced(raw), v, a[from].line);
@@ -792,7 +794,7 @@ private:
         const bool check = startsWith(c.name, "check_") && (endsWith(c.name, "_compiler_flag") || endsWith(c.name, "_linker_flag"));
         if (!with.count(c.name) && !check) return;
         bool flags = c.name != "set" && c.name != "list" && c.name != "string" && !startsWith(c.name, "set_");
-        for (size_t i = 0; i < (startsWith(c.name, "set_") ? c.a.size() : 2) && i < c.a.size(); ++i) flags = flags || c.a[i].t.find("FLAGS") != std::string::npos || c.a[i].t.find("OPTIONS") != std::string::npos;
+        for (size_t i = 0; i < (startsWith(c.name, "set_") ? c.a.size() : 2) && i < c.a.size(); ++i) flags = flags || c.a[i].t.find("FLAGS") != std::string::npos || c.a[i].t.find("OPTIONS") != std::string::npos || c.a[i].t.find("_USING_LINKER_") != std::string::npos;
         // an option and what belongs to it can be two arguments
         std::string all, open;
         for (auto& x : c.a) {
@@ -842,6 +844,14 @@ private:
         else if (n == "externalproject_add_step") commands(c, stepWords, 0);
         else if (n == "vcpkg_execute_required_process" || n == "vcpkg_execute_build_process" || n == "vcpkg_execute_required_process_repeat" || n == "vcpkg_execute_in_download_mode") commands(c, portWords, 0);
         else if (n == "vcpkg_from_github" || n == "vcpkg_from_gitlab" || n == "vcpkg_from_bitbucket" || n == "vcpkg_from_sourceforge" || n == "vcpkg_from_git" || n == "vcpkg_download_distfile") portSource(c);
+        else if (n == "cmake_instrumentation") {
+            static const Words words{"API_VERSION", "DATA_VERSION", "HOOKS", "OPTIONS", "QUERIES", "CALLBACK", "CUSTOM_CONTENT"};
+            for (size_t i = 0; i < a.size(); ++i) if (a[i].t == "CALLBACK") {
+                size_t e = i + 1;
+                while (e < a.size() && !words.count(a[e].t)) ++e;
+                command(n, a, i + 1, e, a[i].line);
+            }
+        }
         else if (n == "exec_program") command(n, a, 0, a.size(), c.line);
         else if (n == "try_run" || n == "check_source_runs" || (startsWith(n, "check_") && endsWith(n, "_source_runs"))) add(n, join(a, 0, a.size()), c.line);
         else if (n == "try_compile") {
@@ -1088,7 +1098,10 @@ private:
 static bool interpreter(const std::string& p) {
     for (auto* w : {"python", "bash", "perl", "ruby", "node", "powershell", "pwsh"})
         if (p.find(w) != std::string::npos) return true;
-    return p == "sh" || p == "zsh" || p == "dash";
+    // php8.3 and lua5.4
+    const std::string plain = p.substr(0, p.find_last_not_of("0123456789.") + 1);
+    for (auto* w : {"sh", "zsh", "dash", "php", "lua", "tclsh", "rscript", "osascript", "groovy", "elixir"}) if (plain == w) return true;
+    return false;
 }
 
 bool fileOperation(const std::string& word) {
@@ -1171,14 +1184,17 @@ bool environmentSetting(const std::string& n, const std::string& v) {
         // what a compiler, a shell, an interpreter or git loads or starts on its own
         "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_LIBRARY_PATH", "GCC_EXEC_PREFIX", "COMPILER_PATH", "CCACHE_COMPILER", "CCACHE_PREFIX", "RUSTC", "RUSTC_WRAPPER",
         "BASH_ENV", "PYTHONPATH", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "RUBYOPT", "RUBYLIB", "NODE_OPTIONS", "NODE_PATH", "JAVA_TOOL_OPTIONS", "DOTNET_STARTUP_HOOKS",
-        "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR", "GIT_ASKPASS", "SSH_ASKPASS",
+        "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_DIR", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR", "GIT_ASKPASS", "SSH_ASKPASS",
         "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "HOME", "XDG_CONFIG_HOME", "PYTHONUSERBASE", "MAKEFILES", "PKG_CONFIG", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER",
         "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "NUGET_PLUGIN_PATHS", "NUGET_NETCORE_PLUGIN_PATHS", "DEVELOPER_DIR",
         "CCACHE_CONFIGPATH", "CCC_OVERRIDE_OPTIONS", "GCONV_PATH", "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "WGETRC", "CURL_HOME", "BROWSER", "PERL5DB", "PS4",
         "GOENV", "GOROOT", "CARGO_HOME", "RUSTUP_HOME", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "RUSTDOC", "CARGO_BUILD_RUSTDOC",
         // where find_package(Python3) and find_package(Java) look first, and then start what they find
         "VIRTUAL_ENV", "CONDA_PREFIX", "JAVA_HOME",
-        // where packages come from
+        // read by every zsh, Lua, PHP, Java, Ruby or .NET program
+        "ZDOTDIR", "PHPRC", "PHP_INI_SCAN_DIR", "CLASSPATH", "GEM_PATH", "GEM_HOME",
+        // where packages and finished object files come from
+        "UV_INDEX_URL", "UV_DEFAULT_INDEX", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_CONFIG_FILE", "COREPACK_NPM_REGISTRY", "YARN_REGISTRY", "NUGET_PACKAGES", "CCACHE_REMOTE_STORAGE", "CCACHE_SECONDARY_STORAGE",
         "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS", "PIP_CONFIG_FILE", "GOPROXY", "RUSTUP_DIST_SERVER",
         // a program that vcpkg fetches with, and where it takes finished packages from
         "X_VCPKG_ASSET_SOURCES", "VCPKG_BINARY_SOURCES"};
@@ -1192,8 +1208,9 @@ bool environmentSetting(const std::string& n, const std::string& v) {
     if (n == "CCACHE_DIR") return v.find("BINARY_DIR") == std::string::npos && v.find("binaryDir") == std::string::npos;
     const std::string l = lower(n);
     // npm takes them in both cases
-    for (auto* o : {"script_shell", "userconfig", "globalconfig", "registry", "node_options", "git"}) if (l == std::string("npm_config_") + o) return true;
+    for (auto* o : {"script_shell", "userconfig", "globalconfig", "registry", "node_options", "git", "prefix"}) if (l == std::string("npm_config_") + o) return true;
     // MSBuild and dotnet take every environment variable for a property
+    if (l == "path" || l == "http_proxy" || l == "https_proxy" || l == "all_proxy" || packageSource(l) || startsWith(n, "DOTNET_ROOT") || startsWith(n, "LUA_INIT") || startsWith(n, "CORECLR_PROFILER_PATH") || startsWith(n, "COR_PROFILER_PATH")) return true;
     if (toolProperty(l) || l == "prebuildevent" || l == "postbuildevent") return true;
     return ok.count(n) || startsWith(n, "BASH_FUNC_") || startsWith(n, "GIT_CONFIG_KEY_") || startsWith(n, "GIT_CONFIG_VALUE_") || buildSetting(n);
 }
@@ -1213,11 +1230,16 @@ bool searchFolder(const std::string& n) {
     return ok.count(n) > 0;
 }
 
+std::string packageOf(const std::string& n) {
+    if ((!endsWith(n, "_DIR") && !endsWith(n, "_ROOT")) || endsWith(n, "_SOURCE_DIR") || endsWith(n, "_BINARY_DIR") || startsWith(n, "CMAKE_")) return "";
+    return n.substr(0, n.rfind('_'));
+}
+
 bool ownToolset(const std::string& toolset) { return lower(toolset).find("vctargetspath=") != std::string::npos; }
 
 bool rawFlags(const std::string& n) {
     // the one for Java is a list of its own
-    return (startsWith(n, "CMAKE_") && !startsWith(n, "CMAKE_JAVA_") && (n.find("_FLAG") != std::string::npos || n.find("_COMPILE_OPTIONS_") != std::string::npos || endsWith(n, "_COMPILER_ARG1") || endsWith(n, "_STANDARD_LIBRARIES"))) || n == "COMPILE_FLAGS" || startsWith(n, "LINK_FLAGS") || startsWith(n, "STATIC_LIBRARY_FLAGS");
+    return (startsWith(n, "CMAKE_") && !startsWith(n, "CMAKE_JAVA_") && (n.find("_FLAG") != std::string::npos || n.find("_COMPILE_OPTIONS_") != std::string::npos || n.find("_USING_LINKER_") != std::string::npos || endsWith(n, "_COMPILER_ARG1") || endsWith(n, "_STANDARD_LIBRARIES"))) || n == "COMPILE_FLAGS" || startsWith(n, "LINK_FLAGS") || startsWith(n, "STATIC_LIBRARY_FLAGS");
 }
 
 bool shellInFlags(const std::string& t) {

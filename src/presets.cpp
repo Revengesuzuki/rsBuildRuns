@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
+#include <algorithm>
 #include <functional>
 
 #include "command.hpp"
@@ -12,13 +13,30 @@ namespace {
 // Options for make, Ninja or MSBuild that name another compiler
 bool nativeSetting(const std::string& option) {
     const std::string l = lower(option);
-    if (l == "-f" || startsWith(l, "--eval") || startsWith(l, "--file=") || startsWith(l, "--makefile=")) return true;
-    for (auto* n : {"cc=", "cxx=", "shell=", "cmake_command=", "makefiles=", "-logger:", "/logger:"}) if (startsWith(l, n)) return true;
+    // $(shell x) runs wherever make reads it
+    if (l == "-f" || l.find("$(") != std::string::npos) return true;
+    for (auto* n : {"--eval", "--file=", "--makefile=", "--directory=", "--include-dir=", "cc=", "cxx=", "shell=", "make=", "cmake_command=", "makefiles=", "-logger:", "/logger:", "-l:", "/l:", "-dl:", "/dl:", "@"}) if (startsWith(l, n)) return true;
+    // -Cfolder, but not a -C that waits for the next one
+    if (option.size() > 2 && (startsWith(option, "-C") || startsWith(option, "-I"))) return true;
+    for (auto* n : {"-p:", "/p:", "-property:", "/property:"}) if (startsWith(l, n)) {
+        const std::string name = l.substr(l.find(':') + 1, l.find('=') == std::string::npos ? std::string::npos : l.find('=') - l.find(':') - 1);
+        if (toolProperty(name) || name == "prebuildevent" || name == "postbuildevent") return true;
+    }
     return l.find("toolexe=") != std::string::npos || l.find("toolpath=") != std::string::npos;
 }
 
+// Options that vcpkg gets for all packages
+bool handsOn(const std::string& variable, const std::string& value) {
+    if (variable == "VCPKG_INSTALL_OPTIONS") return value.find("--overlay-") != std::string::npos;
+    if (!startsWith(variable, "VCPKG_CMAKE_CONFIGURE_OPTIONS")) return false;
+    std::string list = value;
+    std::replace(list.begin(), list.end(), ';', ' ');
+    for (auto& w : words(list)) if (startsWith(w, "-D") && buildSetting(w.substr(2, w.find_first_of(":=") == std::string::npos ? std::string::npos : w.find_first_of(":=") - 2))) return true;
+    return false;
+}
+
 // CMakeSettings.json, which Visual Studio reads when a folder has no presets
-void settings(const std::vector<std::string>& at, const std::string& v, int line, std::string& name, const std::string& path, Extracted& out, const std::function<Command*(const std::string&, const std::string&, int)>& add) {
+void settings(const std::vector<std::string>& at, const std::string& v, int line, std::string& name, const std::string& path, Extracted& out, const std::function<Command*(const std::string&, const std::string&, int)>& add, const std::function<void(const std::string&, const std::string&, const std::string&, int)>& variable) {
     if (at.empty()) return;
     const std::string field = at.size() > 2 && at[0] == "configurations" ? at[2] : at[0];
     const size_t deep = at[0] == "configurations" ? 3 : 1;
@@ -31,8 +49,7 @@ void settings(const std::vector<std::string>& at, const std::string& v, int line
         if (at.back() == "name") name = v;
         else if (at.back() == "value") {
             out.cache.push_back({tidy(v), line, name, path, Value::Scope::cache});
-            if (buildSetting(name) || endsWith(name, "_EXECUTABLE")) add("setting " + name, v, line);
-            else for (auto& o : loadingOptions(v, rawFlags(name))) add("compiler option", o, line);
+            variable("setting ", name, v, line);
         }
         return;
     }
@@ -61,19 +78,28 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
         return &out.commands.back();
     };
     // folders where packages are looked up count when they are outside
-    auto search = [&](const std::string& kind, const std::string& variable, const std::string& value, int line) {
+    auto search = [&](const std::string& kind, const std::string& variable, const std::string& value, int line, const std::string& package = "") {
         std::string rest = value;
         for (auto& own : {"$env{" + variable + "}", "$penv{" + variable + "}"}) for (size_t p; (p = rest.find(own)) != std::string::npos;) rest.erase(p, own.size());
         if (tidy(rest).empty()) return;
         if (Command* c = add(kind, value, line)) {
             c->need = Command::Need::outside;
             c->decides = c->matters = tidy(rest);
+            c->package = lower(package);
         }
+    };
+    auto cacheVariable = [&](const std::string& kind, const std::string& n, const std::string& v, int line) {
+        if (buildSetting(n) || endsWith(n, "_EXECUTABLE") || handsOn(n, v)) add(kind + n, v, line);
+        else if (searchFolder(n)) search(kind + n, n, v, line);
+        else if (n == "FETCHCONTENT_BASE_DIR") { if (Command* c = add("folder of fetched projects", v, line)) { c->need = Command::Need::outside; c->built = false; } }
+        else if (const std::string package = packageOf(n); !package.empty()) search(kind + n, n, v, line, package);
+        else if (rawFlags(n) && shellInFlags(v)) add("shell command in " + n, v, line);
+        else for (auto& o : loadingOptions(v, rawFlags(n))) add("compiler option", o, line);
     };
     const std::string name = lower(path.substr(path.find_last_of('/') + 1));
     std::string variable, last;
     Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
-        if (name == "cmakesettings.json") { settings(at, v, line, variable, path, out, add); return; }
+        if (name == "cmakesettings.json") { settings(at, v, line, variable, path, out, add, cacheVariable); return; }
         if (at.size() == 2 && at[0] == "include") {
             out.links.push_back({v});
             if (Command* c = add("include", v, line)) {
@@ -91,19 +117,17 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
         else if (field == "toolset" && (at.size() == 3 || (at.size() == 4 && at[3] == "value"))) { if (ownToolset(v)) add("preset toolset", v, line); }
         else if (field == "cacheVariables" && (at.size() == 4 || (at.size() == 5 && at[4] == "value"))) {
             out.cache.push_back({tidy(v), line, at[3], path, Value::Scope::cache});
-            if (buildSetting(at[3]) || endsWith(at[3], "_EXECUTABLE")) add("preset setting " + at[3], v, line);
-            else if (searchFolder(at[3])) search("preset setting " + at[3], at[3], v, line);
-            else if (rawFlags(at[3]) && shellInFlags(v)) add("shell command in " + at[3], v, line);
-            else for (auto& o : loadingOptions(v, rawFlags(at[3]))) add("compiler option", o, line);
+            cacheVariable("preset setting ", at[3], v, line);
         } else if (field == "environment" && at.size() == 4) {
             out.vars.add(at[3], v, line);
             if (environmentSetting(at[3], v)) add("preset environment " + at[3], v, line);
             else if (searchFolder(at[3])) search("preset environment " + at[3], at[3], v, line);
+            else if (const std::string package = packageOf(at[3]); !package.empty()) search("preset environment " + at[3], at[3], v, line, package);
             else if (endsWith(at[3], "FLAGS") && shellInFlags(v)) add("shell command in " + at[3], v, line);
             else for (auto& o : loadingOptions(v, endsWith(at[3], "FLAGS"))) add("compiler option", o, line);
         } else if (field == "nativeToolOptions" && at.size() == 4) {
             // the file of make -f is the next one
-            if (last == "-f") add("preset nativeToolOptions", "-f " + v, line);
+            if (last == "-f" || last == "-C" || last == "-I" || last == "-E" || last == "--directory" || last == "--file") add("preset nativeToolOptions", last + " " + v, line);
             else if (v != "-f" && nativeSetting(v)) add("preset nativeToolOptions", v, line);
             last = v;
         }

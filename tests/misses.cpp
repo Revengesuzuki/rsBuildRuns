@@ -209,6 +209,14 @@ std::map<std::string, std::string> with(std::map<std::string, std::string> files
     files[other] = text;
     return files;
 }
+std::map<std::string, std::string> with2(std::map<std::string, std::string> files, const std::map<std::string, std::string>& more) {
+    files.insert(more.begin(), more.end());
+    return files;
+}
+std::map<std::string, std::string> sw(const std::string& s) { return {{"Package.swift", s}}; }
+const std::string swift = "let package = Package(name: \"a\", targets: [.target(name: \"a\")])";
+const std::string library = "let package = Package(name: \"a\", targets: [.binaryTarget(name: \"a\", url: u, checksum: \"0\")])";
+const std::string interpolated = "let package = Package(name: \"a\", targets: [.binaryTarget(name: \"a\", url: \"\\(b)/a.zip\", checksum: \"0\")])";
 const std::vector<Trick> tricks{
     {"name in mixed case over two lines", cm(""), cm("Execute_Process\n(\n  COMMAND added)")},
     {"keyword in quotes", cm(""), cm("execute_process(\"COMMAND\" added)")},
@@ -692,6 +700,99 @@ const std::vector<Trick> tricks{
     {"plug-in for the cache of the compiler", {{"a.xcconfig", "A = b\n"}}, {{"a.xcconfig", "COMPILATION_CACHE_PLUGIN_PATH = /added\n"}}},
     {"plug-in for ibtool", {{"a.xcconfig", "A = b\n"}}, {{"a.xcconfig", "IBC_PLUGINS = /added\n"}}},
     {"branch of anybody in the usual registry", {{"vcpkg-configuration.json", "{\"default-registry\": {\"kind\": \"git\", \"repository\": \"https://github.com/microsoft/vcpkg\", \"baseline\": \"0\"}}"}}, {{"vcpkg-configuration.json", "{\"default-registry\": {\"kind\": \"git\", \"repository\": \"https://github.com/microsoft/vcpkg\", \"baseline\": \"0\", \"reference\": \"refs/pull/1/head\"}}"}}},
+    // a tenth list, about what the .NET SDK takes from a property or a list, manifests of Swift, presets and more of the environment
+    {"import through a property function", vs(""), vs("<Import Project='$([MSBuild]::GetPathOfFileAbove(added.txt))'/>")},
+    {"import with its path put together", vs(""), vs("<Import Project=\"$([System.IO.Path]::Combine('$(MSBuildThisFileDirectory)', 'added.txt'))\"/>")},
+    {"import of two files at once", vs(""), vs("<Import Project='added.txt;b.props'/>")},
+    {"targets file for the SDK in another property", vs(""), vs("<PropertyGroup><AfterTargetFrameworkInferenceTargets>added</AfterTargetFrameworkInferenceTargets></PropertyGroup>")},
+    {"props file for the SDK in another property", {{"Directory.Build.props", "<Project/>"}}, {{"Directory.Build.props", "<Project><PropertyGroup><AfterMicrosoftNetSdkProps>added</AfterMicrosoftNetSdkProps></PropertyGroup></Project>"}}},
+    {"publish profile in a property", vs(""), vs("<PropertyGroup><WebPublishProfileFile>added</WebPublishProfileFile></PropertyGroup>")},
+    {"list of tools in a property", vs(""), vs("<PropertyGroup><NETCoreSdkBundledCliToolsProps>added</NETCoreSdkBundledCliToolsProps></PropertyGroup>")},
+    {"assembly with a task of the SDK", vs(""), vs("<PropertyGroup><MicrosoftBuildTasksGitAssemblyFile>added.dll</MicrosoftBuildTasksGitAssemblyFile></PropertyGroup>")},
+    {"common props from the environment", cm(""), cm("set(ENV{AlternateCommonProps} \"/added\")")},
+    {"build event set by a task", vs(""), vs("<Target Name='T' BeforeTargets='PreBuildEvent'><CreateProperty Value='added'><Output TaskParameter='Value' PropertyName='PostBuildEvent'/></CreateProperty></Target>")},
+    {"analyzer added by a task", vs(""), vs("<Target Name='T' BeforeTargets='CoreCompile'><CreateItem Include='added.dll'><Output TaskParameter='Include' ItemName='Analyzer'/></CreateItem></Target>")},
+    {"build event for another project", vs("<Target Name='T' BeforeTargets='Build'><MSBuild Projects='b.csproj'/></Target>"), vs("<Target Name='T' BeforeTargets='Build'><MSBuild Projects='b.csproj' Properties='PreBuildEvent=added'/></Target>")},
+    {"build event for a project that is referenced", vs("<ItemGroup><ProjectReference Include='b.csproj'/></ItemGroup>"), vs("<ItemGroup><ProjectReference Include='b.csproj' AdditionalProperties='PreBuildEvent=added'/></ItemGroup>")},
+    {"build event in the configuration of a reference", vs("<ItemGroup><ProjectReference Include='b.csproj'/></ItemGroup>"), vs("<ItemGroup><ProjectReference Include='b.csproj'><SetConfiguration>PreBuildEvent=added</SetConfiguration></ProjectReference></ItemGroup>")},
+    {"file for every shell, written by a target", vs(""), vs("<Target Name='T' BeforeTargets='Build'><WriteLinesToFile File='$(HOME)/.zshenv' Lines='added'/></Target>")},
+    {"script written by a target", vs("<Target Name='T'><WriteLinesToFile File='gen.sh' Lines='a'/><Exec Command='sh gen.sh'/></Target>"), vs("<Target Name='T'><WriteLinesToFile File='gen.sh' Lines='added'/><Exec Command='sh gen.sh'/></Target>")},
+    {"script copied into place by a target", vs("<Target Name='T'><Copy SourceFiles='a.txt' DestinationFiles='gen.sh'/><Exec Command='sh gen.sh'/></Target>"), vs("<Target Name='T'><Copy SourceFiles='added.txt' DestinationFiles='gen.sh'/><Exec Command='sh gen.sh'/></Target>")},
+    {"C# file that is run, changed", with(vs("<Target Name='T'><Exec Command='dotnet run --file tools/gen.cs'/></Target>"), "tools/gen.cs", "a"), with(vs("<Target Name='T'><Exec Command='dotnet run --file tools/gen.cs'/></Target>"), "tools/gen.cs", "added")},
+    {"project that is run, changed", with(vs("<Target Name='T'><Exec Command='dotnet run --project tools/gen'/></Target>"), "tools/gen/a.cs", "a"), with(vs("<Target Name='T'><Exec Command='dotnet run --project tools/gen'/></Target>"), "tools/gen/a.cs", "added")},
+    {"project that is run by CMake, changed", with(cm("add_custom_command(OUTPUT q COMMAND dotnet run --project ${CMAKE_SOURCE_DIR}/tools/gen/gen.csproj)"), "tools/gen/a.cs", "a"), with(cm("add_custom_command(OUTPUT q COMMAND dotnet run --project ${CMAKE_SOURCE_DIR}/tools/gen/gen.csproj)"), "tools/gen/a.cs", "added")},
+    {"analyzer that the build makes, changed", with(vs("<ItemGroup><ProjectReference Include='gen/gen.csproj' OutputItemType='Analyzer'/></ItemGroup>"), "gen/a.cs", "a"), with(vs("<ItemGroup><ProjectReference Include='gen/gen.csproj' OutputItemType='Analyzer'/></ItemGroup>"), "gen/a.cs", "added")},
+    {"code of a task in another file, changed", with(vs("<UsingTask TaskName='G' TaskFactory='RoslynCodeTaskFactory' AssemblyFile='a.dll'><Task><Code Type='Class' Source='g.txt'/></Task></UsingTask>"), "g.txt", "a"), with(vs("<UsingTask TaskName='G' TaskFactory='RoslynCodeTaskFactory' AssemblyFile='a.dll'><Task><Code Type='Class' Source='g.txt'/></Task></UsingTask>"), "g.txt", "added")},
+    {"second program started by Package.swift", sw("let p = Process()\np.executableURL = a\ntry p.run()\n\n\n\n\n\n\n\n\n" + swift), sw("let p = Process()\np.executableURL = a\ntry p.run()\n\n\n\n\n\n\n\n\n" + swift + "\nlet q = Process()\nq.executableURL = added")},
+    {"Process.run in Package.swift", sw(swift), sw(swift + "\ntry Process.run(added, arguments: [])")},
+    {"Process.init in Package.swift", sw(swift), sw(swift + "\nlet p = Process.init()\np.executableURL = added")},
+    {"another name for Process in Package.swift", sw(swift), sw(swift + "\ntypealias Q = Process\nlet p = Q()\np.executableURL = added")},
+    {"system without its brackets in Package.swift", sw(swift), sw(swift + "\nlet go = system\n_ = go(\"added\")")},
+    {"system by its name in Package.swift", sw(swift), sw(swift + "\nlet go = unsafeBitCast(dlsym(nil, \"sys\" + \"tem\"), to: F.self)\n_ = go(\"added\")")},
+    {"another command for a function in Package.swift", sw("func sh(_ c: String) { let p = Process(); p.arguments = [\"-c\", c]; try? p.run() }\n\n\n\n\n\n\n\n\nsh(\"a\")\n" + swift), sw("func sh(_ c: String) { let p = Process(); p.arguments = [\"-c\", c]; try? p.run() }\n\n\n\n\n\n\n\n\nsh(\"added\")\n" + swift)},
+    {"arguments set further up in Package.swift", sw("let all = [\"a\"]\n" + swift + "\nlet p = Process()\np.arguments = all"), sw("let all = [\"added\"]\n" + swift + "\nlet p = Process()\np.arguments = all")},
+    {"file written by Package.swift", sw(swift), sw("try \"added\".write(toFile: \"/added\", atomically: true, encoding: .utf8)\n" + swift)},
+    {"file created by Package.swift", sw(swift), sw("FileManager.default.createFile(atPath: \"/added\", contents: nil)\n" + swift)},
+    {"address of two parts in Package.swift", sw("let u = \"https://example.invalid/\" + \"a.zip\"\n" + library), sw("let u = \"https://example.invalid/\" + \"added.zip\"\n" + library)},
+    {"address with the same name twice in Package.swift", sw("let u = \"https://example.invalid/a.zip\"\n" + library + "\nfunc f() { let u = \"https://example.invalid/a.zip\" }"), sw("let u = \"https://example.invalid/added.zip\"\n" + library + "\nfunc f() { let u = \"https://example.invalid/a.zip\" }")},
+    {"options from a list in Package.swift", sw("let f = [\"-g\"]\nlet package = Package(name: \"a\", targets: [.target(name: \"a\", swiftSettings: [.unsafeFlags(f)])])"), sw("let f = [\"-Xfrontend\", \"-load-plugin-library\", \"added\"]\nlet package = Package(name: \"a\", targets: [.target(name: \"a\", swiftSettings: [.unsafeFlags(f)])])")},
+    {"plug-ins from a list in Package.swift", sw("let l: [Target.PluginUsage] = []\nlet package = Package(name: \"a\", targets: [.target(name: \"a\", plugins: l)])"), sw("let l: [Target.PluginUsage] = [\"Added\"]\nlet package = Package(name: \"a\", targets: [.target(name: \"a\", plugins: l)])")},
+    {"plug-in without the name of its package", sw(swift), sw("let package = Package(name: \"a\", targets: [.target(name: \"a\", plugins: [.plugin(name: \"Added\")])])")},
+    {"plug-in with its kind in a name", sw("let c: Target.PluginCapability = .buildTool()\n" + swift), sw("let c: Target.PluginCapability = .buildTool()\nlet package = Package(name: \"a\", targets: [.target(name: \"a\"), .plugin(name: \"Added\", capability: c)])")},
+    {"plug-in put into a target afterwards", sw(swift), sw(swift + "\npackage.targets[0].plugins = [\"Added\"]")},
+    {"folder of one package in a preset", with2(cm("find_package(b)"), pre("")), with2(cm("find_package(b)"), pre(", \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"b_DIR\": \"/added\"}}]"))},
+    {"root folder of one package in a preset", with2(cm("find_package(b)"), pre("")), with2(cm("find_package(b)"), pre(", \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"b_ROOT\": \"/added\"}}]"))},
+    {"root folder of one package in the environment of a preset", with2(cm("find_package(b)"), pre("")), with2(cm("find_package(b)"), pre(", \"configurePresets\": [{\"name\": \"a\", \"environment\": {\"b_ROOT\": \"/added\"}}]"))},
+    {"folder with fetched projects", cm("FetchContent_Declare(b URL https://example.invalid/b.zip URL_HASH MD5=0)"), cm("set(FETCHCONTENT_FULLY_DISCONNECTED ON)\nset(FETCHCONTENT_BASE_DIR /added)\nFetchContent_Declare(b URL https://example.invalid/b.zip URL_HASH MD5=0)")},
+    {"folder with fetched projects in a preset", pre(""), pre(", \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"FETCHCONTENT_FULLY_DISCONNECTED\": \"ON\", \"FETCHCONTENT_BASE_DIR\": \"/added\"}}]")},
+    {"make itself in a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"MAKE=added\"]}]")},
+    {"folder for make in a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"-C\", \"added\"]}]")},
+    {"folder for make in one word in a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"-Cadded\"]}]")},
+    {"shell function for make in a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"VERBOSE=$(shell added)\"]}]")},
+    {"code for make in a preset", pre(", \"buildPresets\": [{\"name\": \"a\"}]"), pre(", \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"-E\", \"$(shell added)\"]}]")},
+    {"parts of the compiler for a kind of linker", cm(""), cm("set(CMAKE_C_USING_LINKER_X -B/added)\nset(CMAKE_LINKER_TYPE X)")},
+    {"object files of a library in a program, changed", with(cm("add_library(b OBJECT b.c)\nadd_executable(gen g.c $<TARGET_OBJECTS:b>)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "a"), with(cm("add_library(b OBJECT b.c)\nadd_executable(gen g.c $<TARGET_OBJECTS:b>)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "added")},
+    {"library under a second name in a program, changed", with(cm("add_library(b b.c)\nadd_library(p::b ALIAS b)\nadd_executable(gen g.c)\ntarget_link_libraries(gen PRIVATE p::b)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "a"), with(cm("add_library(b b.c)\nadd_library(p::b ALIAS b)\nadd_executable(gen g.c)\ntarget_link_libraries(gen PRIVATE p::b)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "added")},
+    {"library for the build tree in a program, changed", with(cm("add_library(b b.c)\nadd_executable(gen g.c)\ntarget_link_libraries(gen PRIVATE $<BUILD_INTERFACE:b>)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "a"), with(cm("add_library(b b.c)\nadd_executable(gen g.c)\ntarget_link_libraries(gen PRIVATE $<BUILD_INTERFACE:b>)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "added")},
+    {"library for every program, changed", with(cm("add_library(b b.c)\nlink_libraries(b)\nadd_executable(gen g.c)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "a"), with(cm("add_library(b b.c)\nlink_libraries(b)\nadd_executable(gen g.c)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "added")},
+    {"source in a property of a program, changed", with(cm("add_executable(gen g.c)\nset_property(TARGET gen APPEND PROPERTY SOURCES b.c)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "a"), with(cm("add_executable(gen g.c)\nset_property(TARGET gen APPEND PROPERTY SOURCES b.c)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "added")},
+    {"library in a property of a program, changed", with(cm("add_library(b b.c)\nadd_executable(gen g.c)\nset_property(TARGET gen PROPERTY LINK_LIBRARIES b)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "a"), with(cm("add_library(b b.c)\nadd_executable(gen g.c)\nset_property(TARGET gen PROPERTY LINK_LIBRARIES b)\nadd_custom_command(OUTPUT q COMMAND gen)"), "b.c", "added")},
+    {"one more script in a list of them", cm("set(all a.el)\nadd_custom_command(OUTPUT q COMMAND emacs --batch ${all})"), cm("set(all a.el added.el)\nadd_custom_command(OUTPUT q COMMAND emacs --batch ${all})")},
+    {"folder with settings of zsh", cm(""), cm("set(ENV{ZDOTDIR} \"/added\")")},
+    {"code for Lua", cm(""), cm("set(ENV{LUA_INIT} \"added\")")},
+    {"settings of PHP", cm(""), cm("set(ENV{PHPRC} \"/added\")")},
+    {"folder with settings of PHP", cm(""), cm("set(ENV{PHP_INI_SCAN_DIR} \"/added\")")},
+    {"classes for Java", cm(""), cm("set(ENV{CLASSPATH} \"/added\")")},
+    {"packages for Ruby", cm(""), cm("set(ENV{GEM_PATH} \"/added\")")},
+    {"package index for uv", cm(""), cm("set(ENV{UV_INDEX_URL} \"https://example.invalid/added\")")},
+    {"default package index for uv", cm(""), cm("set(ENV{UV_DEFAULT_INDEX} \"https://example.invalid/added\")")},
+    {"settings of uv", cm(""), cm("set(ENV{UV_CONFIG_FILE} \"/added\")")},
+    {"registry for corepack", cm(""), cm("set(ENV{COREPACK_NPM_REGISTRY} \"https://example.invalid/added\")")},
+    {"registry for yarn", cm(""), cm("set(ENV{YARN_REGISTRY} \"https://example.invalid/added\")")},
+    {"finished object files from another ccache", cm(""), cm("set(ENV{CCACHE_REMOTE_STORAGE} \"https://example.invalid/added\")")},
+    {"library that every .NET program loads", cm(""), cm("set(ENV{CORECLR_PROFILER_PATH} \"/added\")")},
+    // not tried, one needs Windows, one vcpkg and the others Unreal
+    {"PATH in the letters of Windows", cm(""), cm("set(ENV{Path} \"/added\")")},
+    {"build scripts for packages, in a preset", pre(""), pre(", \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"VCPKG_INSTALL_OPTIONS\": \"--overlay-ports=/added\"}}]")},
+    {"plug-in for UnrealBuildTool", with2(cm(""), {}), with2(cm(""), {{"Added.ubtplugin.csproj", "<Project Sdk='Microsoft.NET.Sdk'/>"}})},
+    {"engine in a folder next to the project", {{"a.uproject", "{\"EngineAssociation\": \"5.6\"}"}}, {{"a.uproject", "{\"EngineAssociation\": \"../added\"}"}}},
+    // written after the program had been changed for those
+    {"address put together inside a text in Package.swift", sw("let b = \"https://example.invalid/a\"\n" + interpolated), sw("let b = \"https://example.invalid/added\"\n" + interpolated)},
+    {"address from a function in Package.swift", sw("func f() -> String { \"https://example.invalid/a.zip\" }\nlet u = f()\n" + library), sw("func f() -> String { \"https://example.invalid/added.zip\" }\nlet u = f()\n" + library)},
+    {"file written through a stream by Package.swift", sw(swift), sw(swift + "\nlet o = OutputStream(toFileAtPath: \"/added\", append: false)!\no.open()")},
+    {"address set afterwards in Package.swift", sw("var b = Target.binaryTarget(name: \"a\", url: \"https://example.invalid/a.zip\", checksum: \"0\")\nlet package = Package(name: \"a\", targets: [b])"), sw("var b = Target.binaryTarget(name: \"a\", url: \"https://example.invalid/a.zip\", checksum: \"0\")\nb.url = \"https://example.invalid/added.zip\"\nlet package = Package(name: \"a\", targets: [b])")},
+    {"assembly that makes a task from code", vs("<UsingTask TaskName='G' TaskFactory='RoslynCodeTaskFactory' AssemblyFile='$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll'><Task><Code>return true;</Code></Task></UsingTask>"), vs("<UsingTask TaskName='G' TaskFactory='RoslynCodeTaskFactory' AssemblyFile='added.dll'><Task><Code>return true;</Code></Task></UsingTask>")},
+    {"package source in the environment", cm(""), cm("set(ENV{RestoreSources} \"/added\")")},
+    {"folder with packages in the environment", cm(""), cm("set(ENV{NUGET_PACKAGES} \"/added\")")},
+    {"folder of .NET itself", cm(""), cm("set(ENV{DOTNET_ROOT} \"/added\")")},
+    {"other repository for git", cm(""), cm("set(ENV{GIT_DIR} \"/added\")")},
+    {"folder with settings of npm", cm(""), cm("set(ENV{NPM_CONFIG_PREFIX} \"/added\")")},
+    {"proxy for downloads", cm(""), cm("set(ENV{http_proxy} \"http://example.invalid/added\")")},
+    {"proxy for downloads in a preset", pre(""), pre(", \"configurePresets\": [{\"name\": \"a\", \"environment\": {\"HTTPS_PROXY\": \"http://example.invalid/added\"}}]")},
+    {"parts of the compiler for a kind of linker, in a preset", pre(""), pre(", \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"CMAKE_C_USING_LINKER_X\": \"-B/added\", \"CMAKE_LINKER_TYPE\": \"X\"}}]")},
+    {"command behind every step of the build", cm(""), cm("cmake_instrumentation(API_VERSION 1 DATA_VERSION 1 HOOKS postBuild CALLBACK added)")},
+    // not tried, it needs Visual Studio
+    {"folder of one package in the settings of Visual Studio", with2(cm("find_package(b)"), {{"CMakeSettings.json", "{\"configurations\": [{\"name\": \"a\", \"variables\": []}]}"}}), with2(cm("find_package(b)"), {{"CMakeSettings.json", "{\"configurations\": [{\"name\": \"a\", \"variables\": [{\"name\": \"b_DIR\", \"value\": \"/added\"}]}]}"}})},
 };
 const char* outcome(const Report& r) {
     if (!r.findings.empty()) return "found";
@@ -712,7 +813,10 @@ int tryTricks() {
         {"package source that was switched off", "listed"}, {"another commit for the same version", "listed"},
         {"script phase that no target had", "listed"}, {"script that a phase starts, changed", "listed"}, {"another version of a package", "listed"}, {"another commit for all packages", "listed"},
         {"target that another one depends on, in Xcode", "listed"}, {"Swift package", "named"}, {"another address for a Swift package", "named"}, {"package in a feature", "named"},
-        {"settings for Doxygen that changed", "listed"}, {"package for a Swift package", "named"}, {"package from a registry", "named"}};
+        {"settings for Doxygen that changed", "listed"}, {"package for a Swift package", "named"}, {"package from a registry", "named"},
+        {"C# file that is run, changed", "listed"}, {"project that is run, changed", "listed"}, {"project that is run by CMake, changed", "listed"}, {"analyzer that the build makes, changed", "listed"}, {"code of a task in another file, changed", "listed"},
+        {"object files of a library in a program, changed", "listed"}, {"library under a second name in a program, changed", "listed"}, {"library for the build tree in a program, changed", "listed"}, {"library for every program, changed", "listed"},
+        {"source in a property of a program, changed", "listed"}, {"library in a property of a program, changed", "listed"}};
     std::map<std::string, int> sum;
     int wrong = 0;
     for (auto& t : tricks) {

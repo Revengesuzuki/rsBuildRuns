@@ -87,6 +87,7 @@ struct Link {
     int line = 0;
     std::string condition = {};
     bool below = false;     // add_subdirectory, whose variables stay there
+    bool above = false;     // the next file of that name in a folder further up
 };
 
 // One file on its own, before anything is looked up in other files
@@ -145,8 +146,12 @@ bool xcodeTool(const std::string& setting);
 bool moduleProgram(const std::string& variable);
 // CMake variables with folders in which packages, modules and what belongs to them are looked up
 bool searchFolder(const std::string& variable);
+// The package that find_package looks for in this variable first, b for b_DIR and b_ROOT, or nothing
+std::string packageOf(const std::string& variable);
 // MSBuild properties that swap a tool or bring in more build code, in lower case
 bool toolProperty(const std::string& property);
+// Those that say where packages come from
+bool packageSource(const std::string& property);
 // A generator toolset for Visual Studio that brings its own MSBuild files
 bool ownToolset(const std::string& toolset);
 // The options in a text that load a plugin into the compiler or pick another linker.

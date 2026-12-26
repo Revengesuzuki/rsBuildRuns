@@ -926,6 +926,33 @@ static void quietAgain() {
     same(two({{"CMakeLists.txt", lib}}, {{"CMakeLists.txt", lib}}, {"l2.c", "x/l.c"}).libraries.size(), 0u, "files of nothing that runs");
 }
 
+// What the tenth list of misses.cpp is about, from the other side: the plain use of the same things says nothing
+static void plainUses() {
+    same(proj("<Project><Import Project=\"$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))\"/><Import Project=\"$([System.IO.Path]::Combine('$(MSBuildThisFileDirectory)', 'a.targets'))\"/><Import Project=\"a.props;b.targets;\"/></Project>"), "", "imports of files that are read");
+    same(proj("<Project><ItemGroup><ProjectReference Include=\"b.csproj\" Properties=\"Configuration=Release\"><AdditionalProperties>TargetFramework=net10.0;A=b</AdditionalProperties></ProjectReference></ItemGroup></Project>"), "", "ordinary properties for another project");
+    same(proj("<Project><Target Name=\"T\"><CreateProperty Value=\"a\"><Output TaskParameter=\"Value\" PropertyName=\"Name\"/></CreateProperty><CreateItem Include=\"a.txt\"><Output TaskParameter=\"Include\" ItemName=\"Files\"/></CreateItem><Copy SourceFiles=\"a.sh\" DestinationFiles=\"$(OutDir)/a.sh\"/></Target></Project>"), "", "values and files that mean nothing to MSBuild");
+    same(proj("<Project><UsingTask TaskName=\"G\" TaskFactory=\"RoslynCodeTaskFactory\" AssemblyFile=\"$(MSBuildToolsPath)\\Microsoft.Build.Tasks.Core.dll\"><Task><Code>return true;</Code></Task></UsingTask></Project>"), "1 inline task G | return true;\n", "code with the factory of MSBuild is one finding");
+    const std::string props = "<Project><PropertyGroup><Tool>", end = "</Tool></PropertyGroup></Project>";
+    const Files up{{"a/b/c.csproj", "<Project><Target Name=\"T\"><Exec Command=\"$(Tool) x\"/></Target></Project>"}, {"a/Directory.Build.props", "<Project><Import Project=\"$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))\"/></Project>"}, {"a/b/x/Directory.Build.props", "<Project/>"}};
+    Files was = up, now = up;
+    was["Directory.Build.props"] = props + "a" + end;
+    now["Directory.Build.props"] = props + "b" + end;
+    const Report r = two(was, now);
+    check(r.findings.size() == 1 && r.findings[0].changes.size() == 1 && r.findings[0].changes[0].file == "Directory.Build.props", "a property two folders up, through GetPathOfFileAbove");
+
+    auto preset = [](const std::string& variables) { return found(two({{"CMakeLists.txt", "find_package(b)"}, {"CMakePresets.json", "{\"version\": 6}"}}, {{"CMakeLists.txt", "find_package(b)"}, {"CMakePresets.json", "{\"version\": 6, \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {" + variables + "}}], \"buildPresets\": [{\"name\": \"a\", \"nativeToolOptions\": [\"-j8\", \"-k\", \"VERBOSE=1\", \"/m\", \"-p:Configuration=Release\"]}]}"}})); };
+    same(preset("\"c_DIR\": \"/x\", \"b_DIR\": \"${sourceDir}/b\", \"FETCHCONTENT_BASE_DIR\": \"${sourceDir}/deps\", \"VCPKG_INSTALL_OPTIONS\": \"--debug\""), "", "folders in the repository and one that nothing asks for");
+    same(cmake("set(FETCHCONTENT_BASE_DIR ${CMAKE_BINARY_DIR}/deps)\nset(ENV{http_proxy} \"\")\nadd_library(p::b ALIAS b)\nlink_libraries(m)\n"), "", "the build folder and an empty proxy");
+    same(found(two({{"a.uproject", "{}"}}, {{"a.uproject", "{\"EngineAssociation\": \"{8F0C4F1A-0000-0000-0000-000000000000}\"}"}})), "", "the id of an engine");
+    same(two({{"src/A.Automation/A.Automation.csproj", "<Project/>"}}, {{"src/A.Automation/A.Automation.csproj", "<Project/>"}, {"src/B.Automation/B.Automation.csproj", "<Project/>"}}).findings.size(), 0u, "a project that has nothing to do with Unreal");
+
+    auto swift = [](const std::string& t) { return found(diff("Package.swift", "let package = Package(name: \"a\")", t)); };
+    same(swift("let system = 1\nlet x: [String] = [\"system\", \"a\"]\nfunc f(process: Int, system: Int) {}\nf(process: 1, system: 2)\nlet package = Package(name: \"a\", products: [.plugin(name: \"P\", targets: [\"P\"])], targets: [.systemLibrary(name: \"s\"), .target(name: \"a\", resources: [.copy(\"x\"), .process(\"y\")])])"), "", "names that only look like it");
+    same(swift("let settings: [SwiftSetting] = [\n    .enableUpcomingFeature(\"A\"),\n    .unsafeFlags([\"-O\"]),\n]\nfor t in package.targets { t.swiftSettings = settings }\npackage.targets.forEach { $0.dependencies += [\"b\"] }"), "", "settings for all targets");
+    same(swift("let a = b\nlet b = a\nlet u = \"\\(u)\\(a)\"\nlet p = [.binaryTarget(name: \"b\", url: u, checksum: a)]"), "4 binaryTarget | b \\(u)\\(a) a\n", "names that name each other");
+    same(swift("let p = Process()\np.arguments = [\"a\"]\n\n\n\n\n\n\n\n\np.launchPath = \"/x\"\nlet q = 1"), "1 code in Package.swift | let p = Process()\np.arguments = [\"a\"]\np.launchPath = \"/x\"\n", "one program is one finding");
+}
+
 int main() {
     quietAgain();
     quiet();
@@ -952,6 +979,7 @@ int main() {
     commandLines();
     responseFiles();
     copiedProjects();
+    plainUses();
     sdks();
     msbuild();
     cmakeFiles();
