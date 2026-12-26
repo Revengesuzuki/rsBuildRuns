@@ -11,8 +11,8 @@
 
 std::string Vars::key(std::string_view name) const { return style == Style::msbuild ? lower(name) : std::string(name); }
 
-void Vars::add(std::string_view name, std::string value, int line, Value::Scope scope, bool more) {
-    values[key(name)].push_back({tidy(value), line, std::string(name), {}, scope, more});
+void Vars::add(std::string_view name, std::string value, int line, Value::Scope scope, bool more, const std::string& target) {
+    values[key(name)].push_back({tidy(value), line, std::string(name), {}, scope, target, more});
 }
 
 const std::vector<Value>* Vars::find(std::string_view name) const {
@@ -35,6 +35,18 @@ std::string itemName(std::string_view t) {
 
 std::vector<std::string> Vars::names(std::string_view t) const {
     std::vector<std::string> out;
+    if (style == Style::xcode) {
+        for (size_t p = 0; (p = t.find('$', p)) != std::string_view::npos;) {
+            const size_t b = ++p < t.size() && (t[p] == '(' || t[p] == '{') ? p + 1 : p;
+            size_t e = b;
+            while (e < t.size() && (std::isalnum(static_cast<unsigned char>(t[e])) || t[e] == '_')) ++e;
+            // $(NAME:lower), but not the $(command x) of a shell
+            if (e == b || std::isdigit(static_cast<unsigned char>(t[b])) || (b > p && (e >= t.size() || std::string_view("):}[%#/").find(t[e]) == std::string_view::npos))) continue;
+            const std::string_view n = t.substr(b, e - b);
+            if (n != "inherited" && std::find(out.begin(), out.end(), n) == out.end()) out.emplace_back(n);
+        }
+        return out;
+    }
     const char open = style == Style::msbuild ? '(' : '{', close = style == Style::msbuild ? ')' : '}';
     for (size_t p = 0; (p = t.find('$', p)) != std::string_view::npos; ++p) {
         // $CACHE{Name} is the same variable, $ENV{Name} is one of its own
