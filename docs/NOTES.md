@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.14.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.15.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -136,6 +136,19 @@ For whoever picks this up next. The README says what the program does, this says
 - `<MSBuild Projects="b.proj" Targets="T"/>` and `Targets` of a `ProjectReference` name a target of another project. That is kept in `Link::targets`, and only the commands of that target hear about it.
 - Packages in `packages.lock.json` are compared with the lock files of the version before, and only those that no project names are listed. A new lock file would list everything.
 - Of `BuildConfiguration.xml` the settings with a path in them count, and those whose name ends like one. The file is in few repositories.
+- `cmake_language(CALL x ...)`, `vcpkg_host_path_list` and the macros of CMakeForceCompiler are turned into the plain form before anything looks at them. The same goes for `<Microsoft.Build.Tasks.Exec>`, since MSBuild takes the last part of a name for the task.
+- `INPUT_FILE` of `execute_process` is the script when the program is an interpreter and nothing else names one. `OUTPUT_FILE` is only mentioned when something runs what is written there.
+- `gitFolder()` is for something that is put into `.git` itself, where a folder `hooks` or a file `config` would land. `Need::place` marks such a path with a `/` at its end.
+- Of `/etc` only what a login or the start of the system runs counts. An `install()` into `/etc/systemd` does, although it is what a daemon is for.
+- A setting of CPack counts when rpmbuild, NSIS or WiX run or load something while the package is made. `%(...)` is run by rpmbuild in whatever text it stands, `!system` by NSIS. What the package does when it is installed is not part of the build.
+- `CPACK_INSTALL_CMAKE_PROJECTS` with the build folder in front is what everybody writes. Another folder counts, `cmake --build` and `cmake_install.cmake` run there. That one was read in the source of CPack and not seen to run.
+- `CMAKE_SYSROOT` and `CMAKE_OSX_SYSROOT` are treated like a folder for packages: outside counts, `macosx` is no folder.
+- `Link`, `TargetPath` and `RelativePath` of an item count with `../` in them when the file is copied beside the product. Without a copy they are only a name in Visual Studio.
+- The targets that MSBuild starts by itself, `Build`, `AfterBuild` and the like, are kept as named by `MSBuild itself`, so that a command in a target that gets such a name is listed.
+- `MSBuild.rsp` counts beside a project. `dotnet build` was seen to read it from there.
+- An environment variable was only added when the program it is for was seen to follow it, or when its documents say so. `GIT_PAGER` and `PYTHONSTARTUP` need a terminal and are left out.
+- `SOURCE_SUBDIR` belongs to a download, because it picks the CMakeLists.txt that runs.
+- A `~` only means the home folder at the start of a word.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -173,9 +186,12 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 
 ## Ideas that are left
 
-- `repositoryPath` in `nuget.config`, which only `nuget.exe` reads. It was not here to try.
+- `repositoryPath` in `nuget.config` is read since 0.15.0, but `nuget.exe` was not here to try it.
 - What `*_UPL.xml` copies into the package for Android, apart from files for Gradle.
 - `include_external_msproject`, `VS_SETTINGS`, `VS_PACKAGE_REFERENCES` and the files of Unreal are read since 0.14.0, but nobody has tried them with Visual Studio or Unreal.
-- `PRODUCT_NAME` and `WRAPPER_NAME` of Xcode with `../` in them. They might put a product outside of its folder.
+- `PRODUCT_NAME` and `WRAPPER_NAME` of Xcode count with `../` in them since 0.15.0. Nobody has seen yet where such a product lands.
+- Text templates (`.tt`) are programs. Only `TransformOnBuild` is read, not the templates.
+- What `COPY_FILE` of `try_compile` and the output of tasks such as `Csc` write into the home folder.
+- Settings that a program reads when the build starts it, such as `STARTUP_HOOKS` in a `RuntimeHostConfigurationOption`.
 - What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
 - A comment on the pull request is not planned, the annotations do the job without a token.
