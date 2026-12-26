@@ -1,0 +1,461 @@
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms: see NOTICE
+
+#include <algorithm>
+#include <cctype>
+#include <map>
+#include <set>
+#include <string_view>
+#include <utility>
+
+#include "command.hpp"
+#include "text.hpp"
+#include "xml.hpp"
+
+namespace {
+// A property list in the old style: { name = value; list = ( a, b, ); }
+struct Node {
+    std::string text;
+    int line = 0;
+    std::vector<std::pair<std::string, Node>> dict = {};
+    std::vector<Node> list = {};
+
+    const Node* get(std::string_view name) const {
+        for (auto& [n, v] : dict) if (n == name) return &v;
+        return nullptr;
+    }
+    std::string str(std::string_view name) const {
+        const Node* n = get(name);
+        return n ? n->text : "";
+    }
+    int at(std::string_view name) const {
+        const Node* n = get(name);
+        return n ? n->line : line;
+    }
+};
+
+struct Plist {
+    const std::string& s;
+    size_t i = 0;
+    int line = 1;
+    int depth = 0;
+    std::string error = {};
+
+    bool fail(const char* e) { if (error.empty()) error = e; return false; }
+    void ws() {
+        while (i < s.size()) {
+            if (std::isspace(static_cast<unsigned char>(s[i]))) { line += s[i++] == '\n'; continue; }
+            if (s[i] != '/' || i + 1 >= s.size() || (s[i + 1] != '/' && s[i + 1] != '*')) return;
+            const bool block = s[i + 1] == '*';
+            const size_t e = s.find(block ? "*/" : "\n", i + 2);
+            // one that never ends is left standing and fails
+            if (block && e == std::string::npos) return;
+            for (const size_t to = e == std::string::npos ? s.size() : block ? e + 2 : e; i < to;) line += s[i++] == '\n';
+        }
+    }
+    bool is(char c) { ws(); return i < s.size() && s[i] == c; }
+    bool string(std::string& o) {
+        if (s[i] == '"' || s[i] == '\'') {
+            const char q = s[i++];
+            while (i < s.size() && s[i] != q) {
+                line += s[i] == '\n';
+                if (s[i] != '\\') { o += s[i++]; continue; }
+                if (++i >= s.size()) break;
+                const char c = s[i++];
+                if (c == 'n') o += '\n';
+                else if (c == 't') o += '\t';
+                else if (c == 'r') o += '\r';
+                else if (c == 'a' || c == 'b' || c == 'f' || c == 'v') o += ' ';
+                else if (c == 'U' || c == 'u') {
+                    unsigned long u = 0;
+                    int k = 0;
+                    for (; k < 4 && i < s.size() && std::isxdigit(static_cast<unsigned char>(s[i])); ++k, ++i)
+                        u = u * 16 + static_cast<unsigned long>(std::isdigit(static_cast<unsigned char>(s[i])) ? s[i] - '0' : std::tolower(static_cast<unsigned char>(s[i])) - 'a' + 10);
+                    if (k) appendUtf8(o, u);
+                } else if (c >= '0' && c < '8') {
+                    unsigned long u = static_cast<unsigned long>(c - '0');
+                    for (int k = 0; k < 2 && i < s.size() && s[i] >= '0' && s[i] < '8'; ++k, ++i) u = u * 8 + static_cast<unsigned long>(s[i] - '0');
+                    appendUtf8(o, u);
+                } else {
+                    line += c == '\n';
+                    o += c;
+                }
+            }
+            if (i >= s.size()) return fail("a string that never ends");
+            ++i;
+            return true;
+        }
+        const size_t from = i;
+        while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || static_cast<unsigned char>(s[i]) >= 0x80 || std::string_view("_$/:.-+@~").find(s[i]) != std::string_view::npos)) ++i;
+        o = s.substr(from, i - from);
+        return i > from || fail("something that is not a property list");
+    }
+    bool value(Node& n) {
+        ws();
+        n.line = line;
+        if (i >= s.size()) return fail("the file ends too early");
+        if (++depth > 100) return fail("more than 100 nested levels");
+        if (s[i] == '{') {
+            for (++i; !is('}');) {
+                if (i >= s.size()) return fail("a bracket that is never closed");
+                std::pair<std::string, Node> one;
+                if (!string(one.first)) return false;
+                if (!is('=')) return fail("a name without a value");
+                ++i;
+                if (!value(one.second)) return false;
+                if (!is(';')) return fail("a missing semicolon");
+                ++i;
+                n.dict.push_back(std::move(one));
+            }
+            ++i;
+        } else if (s[i] == '(') {
+            for (++i; !is(')');) {
+                if (i >= s.size()) return fail("a bracket that is never closed");
+                n.list.emplace_back();
+                if (!value(n.list.back())) return false;
+                if (is(',')) ++i;
+                else if (!is(')')) return fail("a missing comma or bracket");
+            }
+            ++i;
+        } else if (s[i] == '<') {
+            i = s.find('>', i);
+            if (i == std::string::npos) { i = s.size(); return fail("a bracket that is never closed"); }
+            ++i;
+        } else if (!string(n.text)) return false;
+        --depth;
+        return true;
+    }
+    bool file(Node& n) {
+        if (!value(n)) return false;
+        ws();
+        return i >= s.size() || fail("text after the end of the property list");
+    }
+};
+
+Command& push(Extracted& out, std::string kind, const std::string& text, int line) {
+    Command c;
+    c.kind = std::move(kind);
+    c.text = tidy(text);
+    c.line = line;
+    if (const size_t pad = longestPadding(text); pad >= 40)
+        c.notes.push_back(std::to_string(pad) + " blanks in a row push part of it out of view");
+    out.commands.push_back(std::move(c));
+    return out.commands.back();
+}
+
+// A path that is written from the folder with the .xcodeproj. up: the way there from the folder of this file
+void path(Extracted& out, const char* kind, std::string t, int line, const std::string& up) {
+    for (auto* own : {"$(SRCROOT)", "${SRCROOT}", "$(SOURCE_ROOT)", "${SOURCE_ROOT}", "$(PROJECT_DIR)", "${PROJECT_DIR}"})
+        if (startsWith(t, own)) { t = t.substr(std::string(own).size()); while (startsWith(t, "/")) t = t.substr(1); }
+    if (t.empty()) return;
+    const std::string text = t;
+    if (startsWith(t, "~") || startsWith(t, "$(HOME)") || startsWith(t, "${HOME}")) t = "/" + t;
+    Command& c = push(out, kind, text, line);
+    c.need = Command::Need::outside;
+    c.decides = "\"" + (startsWith(t, "/") ? t : up + t) + "\"";
+}
+
+// The first words of each line, without what a shell puts in front of them
+std::string programs(const std::string& script) {
+    std::string out;
+    for (size_t at = 0; at < script.size();) {
+        const size_t e = std::min(script.find('\n', at), script.size());
+        auto w = words(script.substr(at, e - at));
+        at = e + 1;
+        while (!w.empty() && (w[0] == "if" || w[0] == "then" || w[0] == "else" || w[0] == "elif" || w[0] == "do" || w[0] == "while" || w[0] == "!" || w[0] == "{" || w[0] == "(")) w.erase(w.begin());
+        if (w.empty() || w[0][0] == '#' || w[0].find('=') != std::string::npos) continue;
+        for (auto& p : deciding(w)) out += (out.empty() ? "" : "\n") + p;
+    }
+    return out;
+}
+
+// Xcode puts a comment into every new phase
+bool doesNothing(const std::string& script) {
+    for (size_t at = 0; at < script.size();) {
+        const size_t e = std::min(script.find('\n', at), script.size());
+        if (script[at] != '#' || startsWith(script.substr(at), "#!")) return false;
+        at = e + 1;
+    }
+    return true;
+}
+
+Command* script(Extracted& out, const std::string& kind, std::string shell, const std::string& text, int line, const std::string& condition, const std::string& note) {
+    shell = tidy(shell);
+    // these all read the script as it is written
+    const bool usual = shell.empty() || shell == "/bin/sh" || shell == "/bin/bash" || shell == "/bin/zsh" || shell == "/bin/dash" || shell == "/usr/bin/env bash" || shell == "/usr/bin/env zsh" || shell == "/usr/bin/env sh";
+    if (usual && doesNothing(tidy(text))) return nullptr;
+    Command& c = push(out, kind, usual ? text : shell + "\n" + text, line);
+    c.decides = usual ? programs(c.text) : shell;
+    c.condition = condition;
+    if (!note.empty()) c.notes.push_back(note);
+    return &c;
+}
+
+bool swiftPlugin(const std::string& w) {
+    for (auto* p : {"-load-plugin", "-load-resolved-plugin", "-plugin-path", "-external-plugin-path", "-in-process-plugin-server-path", "-tools-directory", "-use-ld=", "-resource-dir", "-driver-use-frontend-path"})
+        if (startsWith(w, p)) return true;
+    return false;
+}
+
+// The options for the compiler that load something or name a folder for its parts
+std::vector<std::string> loads(const std::string& text, bool flags) {
+    std::vector<std::string> found = loadingOptions(text, flags);
+    if (!flags) return found;
+    const auto all = words(text);
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (!swiftPlugin(all[i])) continue;
+        std::string o = all[i];
+        if (o.find('=') == std::string::npos) for (size_t k = i + 1; k < all.size(); ++k) if (all[k] != "-Xfrontend") { o += " " + all[k]; break; }
+        found.push_back(o);
+    }
+    return found;
+}
+
+void setting(Extracted& out, const std::string& written, const std::string& value, int line, const std::string& target = "") {
+    const std::string name = tidy(written.substr(0, written.find('['))), text = tidy(value);
+    out.vars.add(name, text, line, Value::Scope::file, false, target);
+    if (text.empty() || text == "\"\"") return;
+    if (xcodeTool(name) || environmentSetting(name)) {
+        // the one everybody has
+        if (name == "TOOLCHAINS" && (text == "default" || lower(text) == "com.apple.dt.toolchain.xcodedefault")) return;
+        // $(inherited) alone changes nothing
+        if (text != "$(inherited)" && text != "${inherited}" && text != "$(" + name + ")") push(out, "tool setting " + tidy(written), text, line).decides = text;
+        return;
+    }
+    const bool flags = name.find("FLAGS") != std::string::npos;
+    const auto found = loads(text, flags);
+    for (auto& o : found) push(out, "compiler option", o, line).decides = o;
+    if (flags && found.empty() && text.find('$') != std::string::npos) {
+        Command& c = push(out, name, text, line);
+        c.need = Command::Need::options;
+        c.decides = text;
+    }
+}
+
+// The values of a list the way a command line has them
+std::string flat(const Node& n) {
+    if (n.list.empty()) return n.text;
+    std::string out;
+    for (auto& x : n.list) out += (out.empty() ? "" : " ") + x.text;
+    return out;
+}
+
+struct Pbx {
+    Extracted out;
+    std::map<std::string, const Node*> objects;
+    std::map<std::string, std::string> parent;
+    std::string top;  // the folder everything starts from, when it is not the one with the .xcodeproj
+
+    const Node* find(const std::string& id) const {
+        auto it = objects.find(id);
+        return it == objects.end() ? nullptr : it->second;
+    }
+    // Where a file of the project lies, or nothing when that depends on the computer
+    std::string where(const std::string& id, int depth = 0) const {
+        const Node* n = find(id);
+        if (!n || depth > 100) return "";
+        const std::string tree = n->str("sourceTree"), own = n->str("path");
+        if (tree == "<absolute>") return own;
+        if (tree == "SOURCE_ROOT") return top + own;
+        if (tree != "<group>" && !tree.empty()) return "";
+        if (startsWith(own, "/")) return own;
+        auto up = parent.find(id);
+        const std::string in = up == parent.end() ? top : where(up->second, depth + 1);
+        return in + (in.empty() || endsWith(in, "/") || own.empty() ? "" : "/") + own;
+    }
+    static std::string named(const Node& target) { return target.str("name").empty() ? target.str("productName") : target.str("name"); }
+    void read(const Node& root) {
+        const Node* all = root.get("objects");
+        if (!all) return;
+        struct Users {
+            std::string names, first;
+            std::set<std::string> ids;
+        };
+        std::map<std::string, Users> users;  // of a build phase or rule
+        std::map<std::string, std::string> lists;  // of settings, and the target each is for
+        for (auto& [id, n] : all->dict) {
+            objects[id] = &n;
+            if (auto* k = n.get("children")) for (auto& x : k->list) parent.emplace(x.text, id);
+            for (auto* list : {"buildPhases", "buildRules"}) if (auto* k = n.get(list)) for (auto& x : k->list) {
+                Users& u = users[x.text];
+                if (u.names.empty()) u.first = named(n);
+                u.names += (u.names.empty() ? "" : ", ") + named(n);
+                u.ids.insert(id);
+            }
+            if (endsWith(n.str("isa"), "Target")) lists[n.str("buildConfigurationList")] = id;
+            if (n.str("isa") == "PBXProject" && !n.str("projectDirPath").empty()) top = n.str("projectDirPath") + "/";
+        }
+        std::map<std::string, std::string> owner;  // of one configuration
+        for (auto& [list, target] : lists)
+            if (auto* l = find(list)) if (auto* k = l->get("buildConfigurations")) for (auto& x : k->list) owner[x.text] = target;
+        for (auto& [id, n] : all->dict) {
+            const std::string isa = n.str("isa");
+            const auto user = users.find(id);
+            if (endsWith(isa, "Target")) if (auto* k = n.get("dependencies")) for (auto& x : k->list) if (auto* d = find(x.text)) if (auto* t = find(d->str("target")))
+                out.vars.add("target " + named(*t), "a dependency of " + named(n), d->at("target"));
+            if (isa == "PBXShellScriptBuildPhase") {
+                std::string when = user == users.end() ? "in no target" : "";
+                if (n.str("runOnlyForDeploymentPostprocessing") == "1") when += when.empty() ? "for install builds only" : ", for install builds only";
+                const std::string name = n.str("name");
+                Command* c = script(out, isa, n.str("shellPath"), n.str("shellScript"), n.at("shellScript"), when,
+                    (name.empty() ? "" : "\"" + name + "\"") + (user == users.end() ? "" : std::string(name.empty() ? "" : " ") + "in " + user->second.names));
+                if (c && user != users.end()) { c->targets = user->second.ids; c->target = user->second.first; }
+            } else if (isa == "PBXBuildRule") {
+                // one that hands the files to a compiler of Xcode has none
+                const std::string files = n.str("filePatterns").empty() ? n.str("fileType") : n.str("filePatterns");
+                if (n.get("script")) script(out, isa, "", n.str("script"), n.at("script"), "for " + files + (user == users.end() ? ", in no target" : ""), user == users.end() ? "" : "in " + user->second.names);
+            } else if (isa == "PBXLegacyTarget") {
+                const std::string tool = n.str("buildToolPath");
+                if (tidy(tool).empty()) continue;
+                Command& c = push(out, isa, tool + " " + n.str("buildArgumentsString"), n.at("buildToolPath"));
+                c.decides = programs(c.text);
+                c.folder = tidy(n.str("buildWorkingDirectory"));
+                c.folderLine = n.at("buildWorkingDirectory");
+                c.targets.insert(id);
+                c.notes.push_back("in " + n.str("name"));
+            } else if (isa == "XCBuildConfiguration") {
+                if (auto* b = n.get("buildSettings")) for (auto& [name, v] : b->dict) setting(out, name, flat(v), v.line, owner.count(id) ? owner.at(id) : "");
+                std::string file = where(n.str("baseConfigurationReference"));
+                int line = n.at("baseConfigurationReference");
+                if (const std::string in = n.str("baseConfigurationReferenceRelativePath"); !in.empty()) {
+                    const std::string from = where(n.str("baseConfigurationReferenceAnchor"));
+                    file = from + (from.empty() || endsWith(from, "/") ? "" : "/") + in;
+                    line = n.at("baseConfigurationReferenceRelativePath");
+                }
+                if (file.empty()) continue;
+                out.links.push_back({file, line});
+                if (endsWith(lower(file), ".xcconfig")) path(out, "build settings from a file", file, line, "../");
+                else push(out, "build settings from a file", file, line).notes.push_back("its name is not one rsBuildRuns reads");
+            } else if (isa == "PBXBuildFile") {
+                if (auto* s = n.get("settings")) if (auto* f = s->get("COMPILER_FLAGS")) for (auto& o : loads(flat(*f), true)) push(out, "compiler option", o, f->line).decides = o;
+            } else if (auto* f = n.get("additionalCompilerFlagsByRelativePath")) {
+                for (auto& [file, v] : f->dict) for (auto& o : loads(flat(v), true)) push(out, "compiler option", o, v.line).decides = o;
+            } else if (isa == "XCSwiftPackageProductDependency") {
+                const std::string what = n.str("productName");
+                if (!startsWith(what, "plugin:")) continue;
+                const Node* from = find(n.str("package"));
+                push(out, "Swift package plug-in", what.substr(7) + (from ? " " + repository(from->str("repositoryURL")) : ""), n.at("productName")).notes.push_back("the build runs it");
+            } else if (isa == "PBXFileReference") {
+                const std::string p = where(id);
+                if (endsWith(lower(p), ".xcodeproj")) path(out, "project in a project", p, n.at("path"), "../");
+            } else if (isa == "XCLocalSwiftPackageReference") path(out, "Swift package in a folder", n.str("relativePath"), n.at("relativePath"), "../");
+            else if (isa == "XCRemoteSwiftPackageReference") {
+                Package p{repository(n.str("repositoryURL")), "", n.at("repositoryURL")};
+                p.from = "Swift";
+                if (auto* r = n.get("requirement")) for (auto& [k, v] : r->dict) p.version += (p.version.empty() ? "" : " ") + v.text;
+                if (!p.name.empty()) out.packages.push_back(std::move(p));
+            }
+        }
+    }
+};
+
+std::string trimmed(const std::string& s) {
+    const size_t b = s.find_first_not_of(" \t\r"), e = s.find_last_not_of(" \t\r");
+    return b == std::string::npos ? "" : s.substr(b, e - b + 1);
+}
+}  // namespace
+
+bool xcodeTool(const std::string& n) {
+    static const std::set<std::string> ok{"CC", "CPLUSPLUS", "OBJCC", "OBJCPLUSPLUS", "LD", "LDPLUSPLUS", "LIBTOOL", "AR", "LIPO", "CODESIGN", "LEX", "YACC", "C_COMPILER_LAUNCHER",
+        "ALTERNATE_LINKER", "CLANG_ALTERNATE_LINKER", "SWIFTC_ALTERNATE_LINKER", "TOOLCHAINS", "TOOLCHAIN_DIR", "DT_TOOLCHAIN_DIR", "SWIFT_DEVELOPMENT_TOOLCHAIN", "SWIFT_TOOLS_DIR",
+        "SWIFT_STDLIB_TOOL", "PRELINK_TOOL", "PBXCP_BITCODE_STRIP_TOOL", "RUN_SWIFT_ABI_CHECKER_TOOL", "RUN_SWIFT_ABI_GENERATION_TOOL", "DEVELOPER_BIN_DIR"};
+    return ok.count(n) > 0 || endsWith(n, "_EXEC");
+}
+
+Extracted extractXcode(const std::string& text) {
+    Pbx p;
+    p.out.vars = Vars(Vars::Style::xcode);
+    Node root;
+    Plist list{text};
+    if (!list.file(root)) {
+        p.out.error = list.error;
+        p.out.errorLine = list.line;
+        return p.out;
+    }
+    p.read(root);
+    return p.out;
+}
+
+Extracted extractXcconfig(const std::string& text) {
+    Extracted out;
+    out.vars = Vars(Vars::Style::xcode);
+    int line = 0;
+    for (size_t at = 0; at < text.size();) {
+        const size_t e = std::min(text.find_first_of("\n\r", at), text.size());
+        std::string l = text.substr(at, e - at);
+        at = e + (e + 1 < text.size() && text[e] == '\r' && text[e + 1] == '\n' ? 2 : 1);
+        ++line;
+        l = trimmed(l.substr(0, l.find("//")));
+        if (startsWith(l, "#")) {
+            // "//" can be a part of the path
+            const size_t b = l.find('"'), c = b == std::string::npos ? b : l.find('"', b + 1);
+            if (trimmed(l.substr(1)).substr(0, 7) != "include" || c == std::string::npos) continue;
+            const std::string file = l.substr(b + 1, c - b - 1);
+            out.links.push_back({file, line});
+            if (endsWith(lower(file), ".xcconfig")) path(out, "build settings from a file", file, line, "");
+            else push(out, "build settings from a file", file, line).notes.push_back("its name is not one rsBuildRuns reads");
+            continue;
+        }
+        // NAME[sdk=iphoneos*] = value
+        size_t eq = 0;
+        for (int in = 0; eq < l.size() && (l[eq] != '=' || in); ++eq) in += l[eq] == '[' ? 1 : l[eq] == ']' ? -1 : 0;
+        if (eq == 0 || eq >= l.size()) continue;
+        std::string v = trimmed(l.substr(eq + 1));
+        if (endsWith(v, ";")) v = trimmed(v.substr(0, v.size() - 1));
+        setting(out, trimmed(l.substr(0, eq)), v, line);
+    }
+    return out;
+}
+
+// Schemes and workspaces
+Extracted extractScheme(const std::string& file, const std::string& text) {
+    Extracted out;
+    const XmlResult x = parseXml(text);
+    if (!x.error.empty()) {
+        out.error = x.error;
+        out.errorLine = x.errorLine;
+        return out;
+    }
+    const bool workspace = endsWith(lower(file), ".xcworkspacedata");
+    // a.xcodeproj/xcshareddata/xcschemes/a.xcscheme, or one more folder with the name of the user
+    std::string up = "../";
+    if (!workspace) {
+        const std::string l = lower(file);
+        size_t from = std::max(l.rfind(".xcodeproj/") == std::string::npos ? 0 : l.rfind(".xcodeproj/"), l.rfind(".xcworkspace/") == std::string::npos ? 0 : l.rfind(".xcworkspace/"));
+        up.clear();
+        for (; from && (from = l.find('/', from)) != std::string::npos; ++from) up += "../";
+    }
+    std::set<std::string> said;
+    auto located = [&](const char* kind, std::string t, const std::string& in, int line) {
+        const size_t colon = t.find(':');
+        const std::string how = t.substr(0, colon == std::string::npos ? 0 : colon);
+        t = colon == std::string::npos ? t : t.substr(colon + 1);
+        if (how == "group" && !in.empty() && !t.empty()) t = in + "/" + t;
+        if (how == "absolute" && !startsWith(t, "/")) t = "/" + t;
+        if (endsWith(lower(t), ".xcodeproj") && said.insert(t).second) path(out, kind, t, line, up);
+        return t;
+    };
+    auto walk = [&](auto&& self, const XmlNode& n, const std::string& action, const std::string& in) -> void {
+        std::string now = action, folder = in;
+        if (endsWith(n.name, "Action") && !n.is("ExecutionAction")) now = n.name;
+        if (n.is("PreActions") || n.is("PostActions")) now += " " + n.name;
+        if (n.is("ActionContent")) if (auto* s = n.attr("scriptText")) {
+            auto *shell = n.attr("shellToInvoke"), *title = n.attr("title");
+            script(out, now, shell ? shell->value : "", s->value, s->line, "", title && title->value != "Run Script" ? "\"" + title->value + "\"" : "");
+        }
+        if (auto* a = n.attr("customLLDBInitFile"); a && !tidy(a->value).empty()) {
+            Command& c = push(out, now + " customLLDBInitFile", a->value, a->line);
+            c.decides = c.text;
+            c.notes.push_back("the debugger runs the commands in this file");
+        }
+        if (auto* a = n.attr("ReferencedContainer")) located("project in a scheme", a->value, "", a->line);
+        if (auto* a = n.attr("location")) {
+            const std::string t = located("project in a workspace", a->value, in, a->line);
+            if (n.is("Group")) folder = t;
+        }
+        for (auto& k : n.kids) self(self, k, now, folder);
+    };
+    walk(walk, x.root, "", "");
+    return out;
+}
