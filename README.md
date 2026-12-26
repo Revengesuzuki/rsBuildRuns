@@ -40,7 +40,7 @@ jobs:
 
 New commands show up on the changed lines and in the job summary, and the step fails so that somebody looks. With `report-only: true` it lists them and passes. On events other than `pull_request`, set `base` and `head` yourself.
 
-The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it downloads a finished program from the release page and checks it against the SHA-256 in `downloads.txt`. If that does not work out, it compiles the program, which takes about 15 seconds. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
+The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it downloads a finished program from the release page and checks it against the SHA-256 in `downloads.txt`. If that does not work out, it compiles the program, which takes about half a minute. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
 
 ## On your computer
 
