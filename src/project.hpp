@@ -46,6 +46,7 @@ struct Wrapper {
     Command::Class cls = Command::Class::run;
     Reach program;             // what decides which program runs, or the address
     Reach folder;              // where it runs
+    Reach name;                // only the name of a .cmake file in the build folder
     Reach text;                // the whole command, with its folder
     Keywords keywords;
 };
@@ -100,7 +101,7 @@ private:
     std::vector<Value> inside(int file, const Function& fn, const std::string& name) const;
     bool keywords(int file, const Function& fn, Keywords& k) const;
     Reach reach(int file, const Function& fn, const std::string& text, bool program, const Keywords* k) const;
-    bool wraps(int file, const Function& fn, const std::string& decides, const std::string& folder, const std::string& text, Wrapper& w) const;
+    bool wraps(int file, const Function& fn, const std::string& decides, const std::string& folder, const std::string& text, const std::string& name, Wrapper& w) const;
     std::string relevant(int file, const Call& c, const Wrapper& w, const Reach& r, bool withNames);
     bool outside(int file, const std::string& path, bool here, bool built = true);
     void giveBack();
@@ -120,6 +121,7 @@ private:
     struct Entry {
         int from = -1, line = 0;
         std::string condition;
+        std::string targets = {};  // when only these are asked for
     };
     std::vector<std::vector<Entry>> entries;  // where a file is brought in, and when
     std::vector<std::unique_ptr<std::set<int>>> seenCache, includedCache;
@@ -127,5 +129,6 @@ private:
     std::unordered_map<std::string, std::vector<Value>> cache, given;  // given: by a preset
     std::vector<std::unordered_map<std::string, std::vector<Value>>> looked;
     std::vector<std::unordered_map<std::string, std::vector<Value>>> returned;  // set by a function that was given their name
+    std::set<std::string> putsFiles;  // functions that put something into a folder they may be given
     std::set<std::string> sought;  // packages that some find_package asks for
 };

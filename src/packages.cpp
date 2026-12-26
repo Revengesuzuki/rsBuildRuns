@@ -195,3 +195,24 @@ Extracted extractVcpkg(const std::string& path, const std::string& text) {
     }
     return out;
 }
+
+// packages.lock.json of NuGet, with every package that a restore takes
+Extracted extractLock(const std::string& text) {
+    Extracted out;
+    std::map<std::pair<std::string, std::string>, Locked> all;  // by framework and name
+    Json j{text, {}};
+    j.onString = [&](const std::vector<std::string>& at, const std::string& v, int line) {
+        if (at.size() != 4 || at[0] != "dependencies") return;
+        Locked& p = all[{at[1], at[2]}];
+        if (at[3] == "type") p.named = lower(v) != "transitive";
+        else if (at[3] == "resolved") p.package = {at[2], v, line};
+        else if (at[3] == "contentHash") p.content = v;
+    };
+    if (!j.file()) {
+        out.error = j.error;
+        out.errorLine = j.line;
+        return out;
+    }
+    for (auto& [n, p] : all) if (!p.package.name.empty()) out.locked.push_back(std::move(p));
+    return out;
+}

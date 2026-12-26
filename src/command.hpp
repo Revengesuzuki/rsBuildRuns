@@ -11,7 +11,7 @@
 
 #include "vars.hpp"
 
-enum class FileType { none, msbuild, solution, cmake, presets, globaljson, tools, unreal, xcode, scheme, swiftpins, swiftsources, swiftpackage, vcpkg };
+enum class FileType { none, msbuild, solution, cmake, presets, globaljson, tools, unreal, xcode, scheme, swiftpins, swiftsources, swiftpackage, vcpkg, lock };
 FileType fileType(const std::string& path);
 // The same names as git patterns
 std::vector<std::string> buildFilePatterns();
@@ -30,7 +30,7 @@ struct Command {
         options,  // is there an option among them that loads something, once the variables are filled in?
         value,    // does anything here set the variable?
         script,   // does the CMake code written to a file start anything once its variables are filled in?
-        place,    // does the folder for a product or an SDK turn out to be one that counts?
+        place,    // does the folder for a product or an SDK, or the file that is written, turn out to be one that counts?
         handed    // is there a property among them that starts something, once the variables are filled in?
     };
 
@@ -87,12 +87,19 @@ struct Package {
     std::string from = {};  // Swift or vcpkg, otherwise it is from NuGet
     std::string key() const;
 };
+// What packages.lock.json says about a package
+struct Locked {
+    Package package;
+    std::string content;
+    bool named = false;  // by a project
+};
 struct Link {
     std::string target;     // what include() or Import names, variables and all
     int line = 0;
     std::string condition = {};
     bool below = false;     // add_subdirectory, whose variables stay there
     bool above = false;     // the next file of that name in a folder further up
+    std::string targets = {};  // the task that builds the project asks for these, and nothing else is known about it
     bool apart = false;     // a solution or a workspace, which only says that the project is built. The path starts in its folder.
 };
 
@@ -105,6 +112,14 @@ struct Extracted {
     std::vector<Function> functions = {};
     std::vector<Call> calls = {};
     std::vector<Package> packages = {}, tools = {};
+    std::vector<Locked> locked = {};
+    // files that a function makes from others, and out of what
+    struct Placed {
+        int function = -1;
+        std::string to, from;
+    };
+    std::vector<Placed> placed = {};
+    std::set<std::pair<int, std::string>> made = {};  // CMake code that a function writes, and where. It is read like the rest of the function.
     std::set<std::string> sought = {};  // what find_package asks for, in lower case
     std::string error = {};  // set when the file could not be read, so nothing in it was checked
     int errorLine = 0;
@@ -121,6 +136,8 @@ Extracted extractPresets(const std::string& path, const std::string& text);
 Extracted extractGlobalJson(const std::string& text);
 Extracted extractTools(const std::string& text);
 Extracted extractUnreal(const std::string& text);
+Extracted extractUnrealXml(const std::string& path, const std::string& text);
+Extracted extractLock(const std::string& text);
 Extracted extractXcode(const std::string& text);
 Extracted extractXcconfig(const std::string& text);
 Extracted extractScheme(const std::string& path, const std::string& text);
@@ -150,6 +167,8 @@ bool buildSetting(const std::string& variable);
 bool environmentSetting(const std::string& variable, const std::string& value);
 // Folders of the user, those the system starts programs from, and the hooks of git, as a project of Xcode writes them
 bool startedFolder(const std::string& folder);
+// The home folder and the hooks of git, as CMake and MSBuild write them
+bool runsThere(const std::string& path);
 // Is this value of SDKROOT a folder that did not come with Xcode?
 bool sdkFolder(const std::string& text);
 // Build settings of Xcode that name a compiler or another tool
@@ -168,6 +187,8 @@ bool packageSource(const std::string& property);
 bool startingProperty(const std::string& property);
 // The names in "a=b;c=d" that mean something for the project that is built with them, with their values
 std::vector<std::pair<std::string, std::string>> handedProperties(const std::string& list);
+// An argument for make, qmake or MSBuild that names another compiler, shell, makefile or build event
+bool nativeSetting(const std::string& option);
 // Options for vcpkg that bring in other build scripts or finished packages
 bool vcpkgOptions(const std::string& options);
 // Does this setting turn off the check of certificates?

@@ -21,7 +21,7 @@ static const struct {
     {".projitems", FileType::msbuild}, {"proj.user", FileType::msbuild}, {".pubxml", FileType::msbuild}, {".sln", FileType::solution}, {".slnx", FileType::solution}, {".slnf", FileType::solution}, {"cmakesettings.json", FileType::presets}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
     {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {"dotnet-tools.json", FileType::tools}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal},
     {".pbxproj", FileType::xcode}, {".xcconfig", FileType::xcode}, {".xcscheme", FileType::scheme}, {".xcworkspacedata", FileType::scheme}, {"package.resolved", FileType::swiftpins}, {"configuration/mirrors.json", FileType::swiftsources}, {"configuration/registries.json", FileType::swiftsources},
-    {"vcpkg.json", FileType::vcpkg}, {"vcpkg-configuration.json", FileType::vcpkg}};
+    {"vcpkg.json", FileType::vcpkg}, {"vcpkg-configuration.json", FileType::vcpkg}, {"buildconfiguration.xml", FileType::unreal}, {"upl.xml", FileType::unreal}, {"apl.xml", FileType::unreal}};
 
 FileType fileType(const std::string& path) {
     const std::string p = lower(path);
@@ -32,6 +32,8 @@ FileType fileType(const std::string& path) {
     // CMakePresets.json can include files of any name, most say what they are
     if (endsWith(p, ".json") && p.find("preset") != std::string::npos) return FileType::presets;
     const std::string name = p.substr(p.find_last_of('/') + 1);
+    // packages.lock.json, or one for each project
+    if (startsWith(name, "packages.") && endsWith(name, ".lock.json")) return FileType::lock;
     if (name == "global.json") return FileType::globaljson;
     // one for a certain version of Swift wins over the plain one
     if (name == "package.swift" || (startsWith(name, "package@swift-") && endsWith(name, ".swift"))) return FileType::swiftpackage;
@@ -44,6 +46,7 @@ std::vector<std::string> buildFilePatterns() {
     out.push_back("*proj");
     out.push_back("*preset*.json");
     out.push_back("*global.json");
+    out.push_back("*packages.*lock.json");
     out.push_back("*package.swift");
     out.push_back("*package@swift-*.swift");
     return out;
@@ -100,7 +103,8 @@ Extracted extract(const std::string& path, const std::string& raw) {
         case FileType::presets: return extractPresets(path, *text);
         case FileType::globaljson: return extractGlobalJson(*text);
         case FileType::tools: return extractTools(*text);
-        case FileType::unreal: return extractUnreal(*text);
+        case FileType::unreal: return endsWith(lower(path), ".xml") ? extractUnrealXml(path, *text) : extractUnreal(*text);
+        case FileType::lock: return extractLock(*text);
         case FileType::xcode: return endsWith(lower(path), ".xcconfig") ? extractXcconfig(*text) : extractXcode(*text);
         case FileType::scheme: return extractScheme(path, *text);
         case FileType::swiftpins: return extractSwiftPins(*text);
@@ -751,6 +755,27 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         if (f < 0) continue;
         for (auto& p : now.read(f).packages)
             if (p.adds && packages.insert(p.key()).second) rep.packages.push_back({now.path(f), p});
+    }
+
+    // The lock files name what comes along with a package, and what has to be in it.
+    // One that is there for the first time has nothing to be compared with.
+    std::map<std::string, std::map<std::string, std::set<std::string>>> locks;
+    for (int f = 0; f < static_cast<int>(was.size()); ++f) for (auto& l : was.read(f).locked) locks[lower(l.package.name)][l.package.version].insert(l.content);
+    std::set<std::string> saidLocked;
+    for (int f : touched) {
+        if (f < 0 || now.read(f).locked.empty() || was.find(renamed[now.path(f)]) < 0) continue;
+        for (auto& l : now.read(f).locked) {
+            const std::string n = lower(l.package.name);
+            const auto had = locks.find(n);
+            const bool same = had != locks.end() && had->second.count(l.package.version) > 0, content = same && !l.content.empty() && !had->second[l.package.version].count(l.content);
+            // the others are named by a project, and listed for it
+            if ((l.named && !content) || (same && !content) || (!content && packages.count(n)) || !saidLocked.insert(n + ' ' + l.package.version).second) continue;
+            if (had == locks.end()) { rep.packages.push_back({now.path(f), l.package}); continue; }
+            NewVersion v{now.path(f), l.package, "", {}};
+            if (content) { v.before = l.package.version; v.package.version += " with other content"; }
+            else for (auto& [x, c] : had->second) v.before += (v.before.empty() ? "" : " | ") + x;
+            rep.versions.push_back(std::move(v));
+        }
     }
 
     // central package management keeps the version in another file
