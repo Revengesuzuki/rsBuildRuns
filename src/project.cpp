@@ -76,7 +76,7 @@ Project::Project(const Snapshot& s) : files(s.files), others(s.others) {
         for (auto& v : files[i].read->cache) given[v.name].push_back(v);
         for (auto& c : files[i].read->commands) if (c.function >= 0 && c.need == Command::Need::place) {
             const Function& fn = files[i].read->functions[static_cast<size_t>(c.function)];
-            putsFiles[fn.name].push_back({&fn, c.decides});
+            putsFiles[fn.name].push_back({&fn, f, c.decides});
         }
         sought.insert(files[i].read->sought.begin(), files[i].read->sought.end());
         for (auto& [name, vs] : files[i].read->vars.all()) {
@@ -91,6 +91,7 @@ Project::Project(const Snapshot& s) : files(s.files), others(s.others) {
     if (others) for (auto& o : *others) if (o.find("bin/") != std::string::npos || endsWith(o, ".pc")) lookedAt.push_back(o);
     connect();
     giveBack();
+    passOn();
 }
 
 // function(f out) set(${out} x PARENT_SCOPE) endfunction() and then f(TOOL)
@@ -129,6 +130,78 @@ void Project::giveBack() {
                         to.back().name = c.args[o.argument];
                     }
                 }
+}
+
+std::set<std::string> Project::landings(int file, const Call& c) {
+    std::set<std::string> out;
+    const auto puts = putsFiles.find(c.name);
+    if (puts == putsFiles.end()) return out;
+    std::vector<std::string> args = c.args;
+    for (auto& a : args) if (a.size() > 1 && a[0] == '"') a = a.substr(1, a.size() - 2);
+    const size_t most = 40;
+    for (auto& put : puts->second) {
+        const Function& fn = *put.function;
+        // what the names in the function stand for in this call
+        std::map<std::string, std::vector<std::string>> by;
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (i < fn.params.size()) by[fn.params[i]] = {args[i]};
+            else by["ARGN"].push_back(args[i]);
+            by["ARGV"].push_back(args[i]);
+            by["ARGV" + std::to_string(i)] = {args[i]};
+        }
+        if (Keywords k; keywords(put.file, fn, k)) {
+            std::string key;
+            bool single = false;
+            for (size_t i = k.from; i < args.size(); ++i) {
+                const bool one = k.one.count(args[i]) > 0;
+                if (one || k.options.count(args[i]) || k.multi.count(args[i])) { key = k.options.count(args[i]) ? "" : args[i]; single = one; continue; }
+                by[fn.parses[0].prefix + "_" + (key.empty() ? "UNPARSED_ARGUMENTS" : key)].push_back(args[i]);
+                if (single) { key.clear(); single = false; }
+            }
+        }
+        // set(t ${d}/hooks) in the function comes first
+        std::set<std::string> from = filled(put.file, put.to);
+        from.insert(put.to);
+        for (auto& start : from) {
+            // from left to right, so that a name in a value means the one of the caller
+            std::vector<std::string> now{""};
+            bool any = false;
+            for (size_t i = 0; i < start.size();) {
+                const size_t e = start.compare(i, 2, "${") == 0 ? start.find('}', i) : std::string::npos;
+                const auto it = e == std::string::npos ? by.end() : by.find(start.substr(i + 2, e - i - 2));
+                if (it == by.end()) { for (auto& t : now) t += start[i]; ++i; continue; }
+                std::vector<std::string> next;
+                for (auto& t : now) for (auto& v : it->second) if (next.size() < most) next.push_back(t + v);
+                now = std::move(next);
+                any = true;
+                i = e + 1;
+            }
+            for (auto& t : now) if (any && out.size() < most) for (auto& one : filled(file, t)) if (out.size() < most) out.insert(one);
+        }
+    }
+    return out;
+}
+
+// A function that calls such a function with a part of its own arguments is one as well
+void Project::passOn() {
+    if (putsFiles.empty()) return;
+    std::set<std::string> now;
+    for (auto& [n, puts] : putsFiles) now.insert(n);
+    for (int round = 0; round < 4 && !now.empty(); ++round) {
+        std::set<std::string> next;
+        for (size_t i = 0; i < files.size(); ++i) for (auto& c : files[i].read->calls) {
+            if (c.function < 0 || !now.count(c.name)) continue;
+            const Function& fn = files[i].read->functions[static_cast<size_t>(c.function)];
+            if (fn.name == c.name) continue;
+            for (auto& to : landings(static_cast<int>(i), c)) {
+                auto& all = putsFiles[fn.name];
+                if (to.find('$') == std::string::npos || all.size() >= 20 || std::any_of(all.begin(), all.end(), [&](const Put& p) { return p.to == to; })) continue;
+                all.push_back({&fn, static_cast<int>(i), to});
+                next.insert(fn.name);
+            }
+        }
+        now = std::move(next);
+    }
 }
 
 int Project::find(const std::string& path) const {
@@ -738,6 +811,44 @@ static std::string fromThere(const Value& v) {
     return t;
 }
 
+// What "with SUBSTRING 2 5" and the like make of a value that is known. False for those that are not worked out.
+static bool workedOut(std::string& value, const std::string& how) {
+    const auto w = words(how);
+    auto number = [&](size_t i) { return i < w.size() && w[i].size() < 5 && !w[i].empty() && w[i].find_first_not_of("0123456789") == std::string::npos ? std::stoul(w[i]) : std::string::npos; };
+    if (w.empty()) return false;
+    const std::string& op = w[0];
+    const size_t slash = value.rfind('/'), name = slash == std::string::npos ? 0 : slash + 1, dot = value.find('.', name + 1);
+    auto item = [&](size_t n) {
+        std::string list = value;
+        std::replace(list.begin(), list.end(), ';', ' ');
+        const auto all = words(list);
+        if (n >= all.size()) return false;
+        value = all[n];
+        return true;
+    };
+    if (op == "REVERSE") std::reverse(value.begin(), value.end());
+    else if (op == "REPEAT" && number(1) < 50 && value.size() < 50) { const std::string one = value; value.clear(); for (size_t k = number(1); k; --k) value += one; }
+    else if (op == "SUBSTRING" && number(1) <= value.size()) value = value.substr(number(1), number(2));
+    else if (op == "GET" && number(1) != std::string::npos) return item(number(1));
+    else if ((op == "GET" && w.size() > 1 && w[1] == "PARENT_PATH") || op == "DIRECTORY" || op == "PATH") value.resize(slash == std::string::npos ? 0 : slash);
+    else if ((op == "GET" && w.size() > 1 && w[1] == "FILENAME") || op == "NAME") value.erase(0, name);
+    else if (op == "NAME_WE" || (op == "GET" && w.size() > 1 && w[1] == "STEM")) value = value.substr(name, dot == std::string::npos ? dot : dot - name);
+    else if (op == "REPLACE_FILENAME" && w.size() > 1) value = value.substr(0, name) + w[1];
+    else if (op == "REMOVE_FILENAME") value.resize(name);
+    else if (op == "REPLACE_EXTENSION" || op == "REMOVE_EXTENSION") {
+        if (dot != std::string::npos) value.resize(dot);
+        if (op[2] == 'P' && w.size() > 1) value += (w[1][0] == '.' ? "" : ".") + w[1];
+    }
+    else if (op == "TRANSFORM" && w.size() > 2 && value.find_first_of(" ;") == std::string::npos) {
+        if (w[1] == "APPEND") value += w[2];
+        else if (w[1] == "PREPEND") value = w[2] + value;
+        else if (w[1] == "REPLACE" && w.size() > 3 && w[2].find_first_of("$^*+?()[]|\\") == std::string::npos && !w[2].empty()) for (size_t at = 0; (at = value.find(w[2], at)) != std::string::npos; at += w[3].size()) value.replace(at, w[2].size(), w[3]);
+        else return false;
+    }
+    else return false;
+    return true;
+}
+
 // "a/X/b with X -> hooks" is a/hooks/b, when there is nothing in it that would have to be worked out
 static std::vector<std::string> replaced(const std::string& text) {
     // "a b with JOIN /" is a/b
@@ -749,6 +860,16 @@ static std::vector<std::string> replaced(const std::string& text) {
         return {value};
     }
     const size_t with = text.find(" with "), to = text.rfind(" -> ");
+    if (with != std::string::npos && startsWith(std::string_view(text).substr(with), " with GLOB")) {
+        std::vector<std::string> all;
+        for (auto& w : words(text.substr(0, with))) if (w.find_first_of("/*?.") != std::string::npos) all.push_back(w);
+        return all;
+    }
+    if (with != std::string::npos && to == std::string::npos && text.find('"') == std::string::npos && text.find(" with ", with + 6) == std::string::npos) {
+        std::string value = text.substr(0, with);
+        if (value.find('$') == std::string::npos && workedOut(value, text.substr(with + 6)) && !value.empty()) return {value, text};
+        return {text};
+    }
     if (with == std::string::npos || to == std::string::npos || to < with + 6 || text.find_first_of("\\\"") != std::string::npos) return {text};
     std::string value = text.substr(0, with);
     const std::string what = text.substr(with + 6, to - with - 6), by = text.substr(to + 4);
@@ -788,6 +909,32 @@ std::set<std::string> Project::fill(int file, const std::string& text) {
             std::string how = ms && (n[0] == '@' || n[0] == '%') ? n : !ms && startsWith(n, "ENV{") ? "$" + n : (ms ? "$(" : type == FileType::presets ? "$env{" : "${") + n + (ms ? ")" : "}");
             size_t at = t.find(how);
             if (type == FileType::xcode) for (auto& other : {"$(" + n + ")", "$" + n}) if (at == std::string::npos) at = t.find(how = other);
+            if (type == FileType::cmake && startsWith(n, "PROPERTY/")) for (size_t p = 0; at == std::string::npos && (p = t.find("$<TARGET_PROPERTY:", p)) != std::string::npos; ++p) {
+                const std::string whole = t.substr(p, std::min(t.find('>', p), t.size() - 1) + 1 - p);
+                const auto same = v.names(whole);
+                if (same.size() == 1 && same[0] == n) { how = whole; at = p; }
+            }
+            if (ms && at == std::string::npos && n[0] != '@' && n[0] != '%' && (at = t.find("$(" + n + ".")) != std::string::npos) {
+                size_t e = at + 2;
+                for (int depth = 1; e < t.size() && depth; ++e) depth += t[e] == '(' ? 1 : t[e] == ')' ? -1 : 0;
+                const size_t calls = at + 2 + n.size();
+                const std::string does = t.substr(calls, e - 1 - calls);
+                // the variables in its arguments come first
+                if (does.find("$(") != std::string::npos) continue;
+                for (auto& x : lookup(file, v.key(n))) {
+                    std::set<std::string> parts{x.text};
+                    if (x.text.find('$') != std::string::npos && deep < 2) {
+                        ++deep;
+                        parts = filled(file, x.text);
+                        --deep;
+                    }
+                    size_t some = 0;
+                    for (auto& part : parts) if (std::string made = plainPath(part); ++some < 8 && propertyFunctions(made, does)) { todo.push_back(t.substr(0, at) + made + t.substr(e)); any = true; }
+                }
+                // it is still a name that nobody can read in the file
+                if (any) { out.insert(t); break; }
+                continue;
+            }
             if (at == std::string::npos) continue;
             std::vector<std::string> values, more;
             std::string all;
@@ -801,6 +948,11 @@ std::set<std::string> Project::fill(int file, const std::string& text) {
             }
             // set(D ${D}/hooks), with what was in it before. One that only repeats itself says nothing.
             const size_t plain = values.size();
+            // list(TRANSFORM D REPLACE a b)
+            for (auto& x : more) if (const size_t with = x.find(" with "); with != std::string::npos && x.compare(0, with, how) == 0) for (size_t i = 0; i < plain && values.size() < plain + 10; ++i) {
+                const std::string whole = values[i] + x.substr(with);
+                for (auto& one : replaced(whole)) if (one != whole) values.push_back(one);
+            }
             for (auto& x : more) for (size_t i = 0; i < plain && values.size() < plain + 10; ++i) if (x != how && x.find(' ') == std::string::npos) {
                 std::string one = x;
                 for (size_t p = 0; (p = one.find(how, p)) != std::string::npos; p += values[i].size()) one.replace(p, how.size(), values[i]);
@@ -810,7 +962,7 @@ std::set<std::string> Project::fill(int file, const std::string& text) {
                 // the variables in front of "with JOIN" and "with X -> Y" come first
                 const size_t with = x.find(" with "), dollar = x.find('$');
                 std::set<std::string> parts{x};
-                if (with != std::string::npos && dollar < with && deep < 2 && (x.compare(with, 11, " with JOIN ") == 0 || x.find(" -> ", with) != std::string::npos)) {
+                if (with != std::string::npos && dollar < with && deep < 2) {
                     parts.clear();
                     ++deep;
                     for (auto& front : filled(file, x.substr(0, with))) if (parts.size() < 8) parts.insert(front + x.substr(with));
@@ -948,7 +1100,7 @@ bool Project::outside(int file, const std::string& raw, bool here, bool built) {
 
 // "x with REPLACE a -> b" is x and b. What was looked for is no part of the value.
 static std::string withoutPatterns(const std::string& text) {
-    if (text.find(" with ") == std::string::npos) return text;
+    if (text.find(" with ") == std::string::npos && !startsWith(text, "with ")) return text;
     std::string out;
     // a text in quotes is one word, whatever is in it
     std::vector<std::string> all(1);
@@ -980,13 +1132,27 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
     if (c.cls == Command::Class::files) {
         bool plain = !e.vars.find("CMAKE_COMMAND");
         for (auto& [n, vs] : c.values)
-            for (auto& v : vs) plain = plain && (startsWith(v.text, "find_") || !shellWord(withoutPatterns(v.text)));  // what find_file gives back is a path
+            for (auto& v : vs) plain = plain && (startsWith(v.text, "find_") || !shellWord(v.worked ? withoutPatterns(v.text) : v.text));  // what find_file gives back is a path
+        const bool worked = std::any_of(c.values.begin(), c.values.end(), [](const auto& x) { return std::any_of(x.second.begin(), x.second.end(), [](const Value& v) { return v.worked; }); });
         // the operation itself can be in a variable
         if (const auto w = words(c.text); w.size() > 2 && w[1] == "-E" && !fileOperation(w[2]))
             for (auto& one : filled(file, w[2])) plain = plain && fileOperation(one);
-        if (plain && c.text.find('$') != std::string::npos) for (auto& t : filled(file, c.text)) for (auto& one : words(withoutPatterns(t))) if (plain && (runsThere(one) || (one == "${CMAKE_COMMAND}" ? false : gitFolder(one)))) {
+        if (plain && c.text.find('$') != std::string::npos) for (auto& t : filled(file, c.text)) for (auto& one : words(worked ? withoutPatterns(t) : t)) if (plain && (runsThere(one) || (one == "${CMAKE_COMMAND}" ? false : gitFolder(one)))) {
             plain = false;
             c.notes.push_back("not part of the build, but something else can run it from there");
+        }
+        // cmake -E echo x > ${F} and cmake -E copy a.txt ${F}
+        if (plain && c.text.find('$') != std::string::npos) for (auto& t : filled(file, c.text)) {
+            const auto w = words(t);
+            if (!plain || t == c.text || w.size() < 5 || w[1] != "-E") continue;
+            std::string to;
+            for (size_t i = 3; i < w.size(); ++i) if (w[i][0] == '>') to = w[i].find_first_not_of('>') != std::string::npos ? w[i].substr(w[i].find_first_not_of('>')) : i + 1 < w.size() ? w[i + 1] : "";
+            const bool copied = startsWith(w[2], "copy") || w[2] == "rename" || w[2] == "create_symlink" || w[2] == "create_hardlink", text = !to.empty() && (startsWith(w[2], "echo") || w[2] == "cat");
+            if (copied) to = w.back();
+            if ((!copied && !text) || (startsWith(w[2], "echo") && !pickedUp(to)) || !(pickedUp(to) || fileType(to) == FileType::cmake)) continue;
+            if (!startsWith(w[2], "echo") && !std::any_of(w.begin() + 3, w.end() - (copied ? 1 : 0), [&](const std::string& x) { return x[0] != '>' && x != to && !endsWith(x, "}") && unreadName(x); })) continue;
+            plain = false;
+            c.notes.push_back("with its variables filled in it writes " + to + ", which becomes build code");
         }
         // cmake -E tar and the like put their files into the folder they run in
         if (plain && !c.folder.empty()) for (auto& t : filled(file, c.folder)) if (plain && (runsThere(t) || gitFolder(t))) {
@@ -1010,6 +1176,14 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         std::set<std::string> known;
         for (auto& [n, vs] : c.values) for (auto& v : vs) if (const int f = find(v.file); f >= 0)
             for (auto& k : read(f).commands) if (k.need == Command::Need::nothing && endsWith(k.kind, "compiler option")) known.insert(k.text);
+        if (endsWith(c.kind, "nativeToolOptions") || endsWith(c.kind, "IlcArg")) {
+            for (auto& t : filled(file, c.decides)) if (endsWith(c.kind, "IlcArg") ? compilerForNative(t) : nativeSetting(t)) {
+                c.need = Command::Need::nothing;
+                c.notes.push_back("with its variables filled in it is " + t);
+                return;
+            }
+            return;
+        }
         for (auto& t : filled(file, c.decides)) for (auto& o : loadingOptions(t, true)) {
             if (known.count(o) || o.find("${") != std::string::npos) continue;
             c.need = Command::Need::nothing;
@@ -1026,6 +1200,7 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
             std::replace(way.begin(), way.end(), '\\', '/');
             if ((type == FileType::xcode && startsWith(c.kind, "name of the product")) || c.kind == "copy of a file") return way.find("../") != std::string::npos || runsThere(t);
             if (type == FileType::cmake && startsWith(c.kind, "tool setting CPACK_")) return packageCommand(c.kind.substr(13), t);
+            if (type == FileType::presets) return startsWith(c.kind, "preset setting ") ? packageCommand(c.kind.substr(15), t) : runsThere(t) || (endsWith(t, "/") && gitFolder(t));
             if (type == FileType::msbuild || type == FileType::cmake) return runsThere(t) || (endsWith(t, "/") && gitFolder(t)) || (type == FileType::msbuild && !endsWith(c.kind, " into a folder") && !startsWith(c.kind, "folder for") && !startsWith(c.kind, "name of") && fileType(t) == FileType::msbuild);
             return c.kind == "DEPLOYMENT_LOCATION" ? t == "YES" : c.kind.find("SDK") != std::string::npos ? sdkFolder(t) : startedFolder(t);
         };
@@ -1085,6 +1260,7 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
                 }
                 std::replace(t.begin(), t.end(), ';', ' ');
             }
+            if (lookedUp && cm) t = withoutPatterns(t);
             // "x with a -> b" is x and b, what was replaced is gone
             for (size_t at, to; (at = t.find(" with ")) != std::string::npos && (to = t.find(" -> ", at)) != std::string::npos;) t.replace(at, to + 4 - at, " ");
             // a list can hold several
@@ -1103,6 +1279,8 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
                     c.notes.push_back("programs or .pc files are looked up there, and it has " + p);
                     return;
                 }
+                // set(CPM_SOURCE_CACHE $ENV{CPM_SOURCE_CACHE}) is left to whoever starts the build
+                if (c.kind == "folder of fetched projects" && startsWith(one, "$ENV{") && endsWith(one, "}") && sourceFolder(one.substr(5, one.size() - 6))) continue;
                 if (!outside(file, one, here, c.built)) continue;
                 c.need = Command::Need::nothing;
                 c.notes.push_back(c.kind.find("PKG_CONFIG") != std::string::npos || c.kind == "cmake_pkg_config" ? "pkg-config takes options for the compiler from there. It is not in this repository" : lookedUp ? "packages are looked up there, and their CMake code is run. It is not in this repository"
@@ -1129,19 +1307,10 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
     const Extracted& e = read(file);
     std::vector<Command> out = e.commands;
     for (auto& c : e.calls) {
-        const auto puts = putsFiles.find(c.name);
-        bool there = puts != putsFiles.end() && std::any_of(c.args.begin(), c.args.end(), [](const std::string& a) { return runsThere(a); });
-        if (puts != putsFiles.end() && !there) for (auto& put : puts->second) {
-            // the folder with the arguments of this call in it
-            std::string to = put.to;
-            for (size_t i = 0; i < put.function->params.size() && i < c.args.size(); ++i) {
-                const std::string how = "${" + put.function->params[i] + "}";
-                std::string by = c.args[i];
-                if (by.size() > 1 && by[0] == '"') by = by.substr(1, by.size() - 2);
-                if (by.find(how) != std::string::npos) continue;
-                for (size_t at = 0; (at = to.find(how, at)) != std::string::npos; at += by.size()) to.replace(at, how.size(), by);
-            }
-            if (to != put.to && !there) for (auto& t : filled(file, to)) there = there || runsThere(t) || (endsWith(t, "/") && gitFolder(t));
+        bool there = false;
+        if (putsFiles.count(c.name)) {
+            there = std::any_of(c.args.begin(), c.args.end(), [](const std::string& a) { return runsThere(a); });
+            if (!there) for (auto& t : landings(file, c)) there = there || runsThere(t) || (endsWith(t, "/") && gitFolder(t));
         }
         if (there) {
             Command k;

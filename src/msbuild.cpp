@@ -92,14 +92,21 @@ private:
         for (auto& list : root.kids) if (list.is("disabledPackageSources")) for (auto& s : list.kids) if (auto* key = s.attr("key")) off.insert(lower(key->value));
         for (auto& list : root.kids) if (list.is("packageSources")) for (auto& s : list.kids) {
             auto *key = s.attr("key"), *a = s.is("add") ? s.attr("value") : nullptr;
-            if (!a || lower(a->value).find("://api.nuget.org/v3/") != std::string::npos) continue;
+            if (!a) continue;
             const auto of = only.find(key ? lower(key->value) : "");
             std::string open;
             for (auto [name, text] : {std::pair{"disableTLSCertificateValidation", " without a check of its certificate"}, {"allowInsecureConnections", " without encryption"}})
                 if (auto* v = s.attr(name); v && lower(tidy(v->value)) == "true" && (name[0] == 'd' || startsWith(lower(a->value), "http:"))) open += text;
+            const std::string url = lower(tidy(a->value));
+            if (open.empty() && startsWith(url, "https://api.nuget.org/v3/") && url.find("..") == std::string::npos && url.find_first_of("?#%\\") == std::string::npos) continue;
             add("package source", a->value + open + (only.empty() ? "" : " for" + (of == only.end() ? " no package" : of->second)), a->line, Command::Class::download);
             if (key && off.count(lower(key->value)) && !out.commands.empty()) out.commands.back().condition = "only without its line in disabledPackageSources";
         }
+    }
+    // <author> and <repository> of trustedSigners
+    void signers(const XmlNode& n) {
+        for (auto& k : n.kids) for (auto& c : k.kids) if (auto* a = c.is("certificate") ? c.attr("fingerprint") : nullptr)
+            if (Command* s = add("signature that is trusted", a->value + (k.attr("name") ? " of " + k.attr("name")->value : ""), a->line)) s->notes.push_back("packages that are signed with it are taken");
     }
     void properties(const XmlNode& n) {
         if (n.is("PropertyGroup"))
@@ -271,8 +278,29 @@ private:
         else if (toolProperty(l) || (l == "vcpkgadditionalinstalloptions" && vcpkgOptions(value))) tool("tool setting " + name + how, value, line);
         else if ((l == "_extratrimmerargs" && (value.find("custom-step") != std::string::npos || value.find('@') != std::string::npos)) || (l == "publishreadytoruncrossgen2extraargs" && (value.find("jitpath") != std::string::npos || value.find('@') != std::string::npos))) tool("tool setting " + name + how, value, line);
         else if (l == "msbuildprojectextensionspath" || l == "baseintermediateoutputpath") path("folder of generated targets" + how, value, line);
+        else if (l == "vcpkgmanifestroot" || l == "vcpkginstalleddir") path("folder for vcpkg" + how, value, line);
+        else if (l == "sysroot") path("folder with the parts of a system" + how, value, line);
+        else if (l == "otherflags" && lower(value).find("--compilertool") != std::string::npos) tool("tool setting " + name + how, value, line);
+        else if (l == "protobuf_additionalprotocarguments" || l == "additionalprotocarguments") plugins(name + how, value, line);
         for (auto* f : {"outdir", "outputpath", "baseoutputpath", "publishdir", "intermediateoutputpath", "artifactspath", "targetdir", "intdir", "publishurl", "compilergeneratedfilesoutputpath"}) if (l == f) lands("folder for the product " + name + how, value, line, true);
         for (auto* f : {"assemblyname", "targetname", "targetpath", "documentationfile", "generatedassemblyinfofile", "errorlog"}) if (l == f) lands("name of the product " + name + how, value, line, false);
+    }
+
+    // --plugin=protoc-gen-x=program
+    void plugins(const std::string& name, const std::string& value, int line) {
+        if (lower(value).find("--plugin") != std::string::npos) tool("tool setting " + name, value, line);
+    }
+    // Options for the linker and the compiler of native code, which end up in a command line
+    void native(const std::string& name, const std::string& value, int line) {
+        const std::string l = lower(name);
+        if (l == "linkerarg" || l == "customlinkerarg" || l == "customlibarg") {
+            if (value.find_first_of(";`|&") != std::string::npos || lower(value).find("%3b") != std::string::npos) { if (Command* c = add("shell command in " + name, value, line)) c->decides = c->text; }
+            else if (const auto all = loadingOptions(value, true); !all.empty()) for (auto& o : all) tool("compiler option", o, line);
+            else if (value.find("$(") != std::string::npos) if (Command* c = add("compiler option", value, line)) { c->need = Command::Need::options; c->decides = c->text; }
+        }
+        if (l != "ilcarg") return;
+        if (compilerForNative(value)) tool("tool setting " + name, value, line);
+        else if (value.find("$(") != std::string::npos) if (Command* c = add("tool setting IlcArg", value, line)) { c->need = Command::Need::options; c->decides = c->text; }
     }
 
     void item(const XmlNode& n) {
@@ -297,19 +325,16 @@ private:
                 lands("folder for the product " + std::string(name), tidy(to.substr(from, e - from)), n.line, name[14] != 'P');
                 from = e + 1;
             }
-        // options for the linker and the compiler of native code, which end up in a command line, and what the SDK loads for other steps
+        // what the SDK loads for other steps
         if (auto* a = n.attr("Include") ? n.attr("Include") : n.attr("Update")) {
             const std::string l = lower(n.name), v = lower(a->value);
-            if (l == "linkerarg" || l == "customlinkerarg" || l == "customlibarg") {
-                if (a->value.find_first_of(";`|&") != std::string::npos || lower(a->value).find("%3b") != std::string::npos) { if (Command* c = add("shell command in " + n.name, a->value, a->line)) c->decides = c->text; }
-                else if (const auto all = loadingOptions(a->value, true); !all.empty()) for (auto& o : all) tool("compiler option", o, a->line);
-                else if (a->value.find("$(") != std::string::npos) if (Command* c = add("compiler option", a->value, a->line)) { c->need = Command::Need::options; c->decides = c->text; }
-            }
-            if ((l == "ilcarg" && (v.find("jitpath") != std::string::npos || startsWith(v, "@"))) || l == "crossgen2tool" || l == "_trimmercustomsteps") tool("tool setting " + n.name, a->value, a->line);
+            native(n.name, a->value, a->line);
+            if (l == "crossgen2tool" || l == "_trimmercustomsteps") tool("tool setting " + n.name, a->value, a->line);
             if (l == "runtimehostconfigurationoption" && v == "startup_hooks") if (Command* c = add("tool setting STARTUP_HOOKS", more(n, "Value"), a->line)) c->notes.push_back("the program loads it whenever it starts, in the build as well");
         }
         // regsvr32 starts the library that was just built
         for (auto& k : n.kids) if (k.is("RegisterOutput") && lower(tidy(k.text)) == "true") if (Command* c = add("RegisterOutput", "true", lineOf(k))) c->notes.push_back("the build starts the library it has made to register it");
+        for (auto* name : {"AdditionalProtocArguments", "ProtocOptions"}) if (const std::string value = more(n, name); !value.empty()) plugins(name, value, n.line);
         for (auto& k : n.kids) if (k.is("PREfastAdditionalPlugins")) tool("plugin for the compiler", k.text, lineOf(k));
         if (n.is("WixExtension")) if (auto* a = n.attr("Include")) {
             const std::string from = more(n, "HintPath").empty() ? a->value : more(n, "HintPath");
@@ -414,6 +439,16 @@ private:
         }
     }
 
+    // @(X->'%(To)/a') is %(X.To)/a
+    static std::string transformed(const std::string& to) {
+        const std::string t = tidy(to), list = itemName(t);
+        const size_t from = t.find("->'"), end = t.rfind('\'');
+        if (list.empty() || t[0] != '@' || from == std::string::npos || end <= from + 2 || t.find_first_not_of(" )", end + 1) != std::string::npos) return to;
+        std::string out = t.substr(from + 3, end - from - 3);
+        for (size_t p = 0; (p = out.find("%(", p)) != std::string::npos; ++p) if (const size_t e = out.find(')', p); e != std::string::npos && out.find('.', p) > e) out.insert(p + 2, list.substr(2, list.size() - 3) + ".");
+        return out;
+    }
+
     void inTarget(const XmlNode& n) {
         if (n.is("Exec")) {
             const size_t first = out.commands.size();
@@ -468,7 +503,8 @@ private:
         if (n.is("OnError")) if (auto* a = n.attr("ExecuteTargets")) use(a->value, "OnError", a->line);
         // The name can be in a property, which is known once all files are read
         auto written = [&](const std::string& to, const std::string& text, int line) {
-            if (fileType(tidy(to)) == FileType::msbuild) { add(n.name, text, line); return; }
+            const std::string where = plainPath(tidy(to)), name = lower(where);
+            if (fileType(where) == FileType::msbuild || name == "$(msbuildprojectfullpath)" || name == "$(msbuildthisfilefullpath)" || endsWith(name, "$(msbuildprojectfile)") || endsWith(name, "$(msbuildthisfile)")) { add(n.name, text, line); return; }
             // @(X->'%(Filename).targets')
             const size_t quote = to.rfind('\'');
             if (startsWith(tidy(to), "@(") && quote != std::string::npos && to.find("->") < quote && fileType(to.substr(0, quote)) == FileType::msbuild) { add(n.name, text, line); return; }
@@ -496,10 +532,11 @@ private:
         for (auto* where : {"DestinationFiles", "DestinationFolder", "File"})
             if (auto* a = n.attr(where); a && (copies || n.is("WriteLinesToFile") || n.is("Unzip"))) {
                 const XmlNode::Attr* what = n.attr(copies || n.is("Unzip") ? "SourceFiles" : "Lines");
-                const bool isFolder = std::string(where) == "DestinationFolder", there = runsThere(a->value) || (isFolder && gitFolder(a->value));
-                if (there || open(a->value)) if (Command* c = add(n.name + (there ? "" : " into a folder"), (what ? what->value + " " : "") + a->value, a->line)) {
+                const std::string to = transformed(a->value);
+                const bool isFolder = std::string(where) == "DestinationFolder", there = runsThere(to) || (isFolder && gitFolder(to));
+                if (there || open(to)) if (Command* c = add(n.name + (there ? "" : " into a folder"), (what ? what->value + " " : "") + a->value, a->line)) {
                     if (there) c->notes.push_back("not part of the build, but something else can run it from there");
-                    if (!there) { c->need = Command::Need::place; c->decides = tidy(a->value) + (isFolder ? "/" : ""); }
+                    if (!there) { c->need = Command::Need::place; c->decides = tidy(to) + (isFolder ? "/" : ""); }
                 }
                 // a command that names this script depends on what is in it
                 const std::string name = lower(tidy(a->value.substr(a->value.find_last_of("/\\)") + 1)));
@@ -508,7 +545,8 @@ private:
         // what other tasks write, such as Csc or TransformXml
         if (!anyOf(n, {"Copy", "Move", "WriteLinesToFile", "Unzip", "DownloadFile", "XslTransformation", "Output"})) for (auto& a : n.attrs) {
             const std::string l = lower(a.name);
-            if ((!startsWith(l, "output") && !startsWith(l, "destination")) || l == "outputs" || l == "outputitemtype") continue;
+            const bool log = endsWith(l, "logfile") || l == "logfilename" || l == "depsfilepath" || l == "runtimeconfigpath" || l == "stronglytypedfilename";
+            if ((!startsWith(l, "output") && !startsWith(l, "destination") && !log) || l == "outputs" || l == "outputitemtype") continue;
             const bool isFolder = l.find("folder") != std::string::npos || l.find("director") != std::string::npos, there = runsThere(a.value) || (isFolder && gitFolder(a.value));
             if (there) { if (Command* c = add(n.name + " " + a.name, a.value, a.line)) c->notes.push_back("not part of the build, but something else can run it from there"); }
             else written(a.value, a.name + " " + a.value, a.line);
@@ -528,10 +566,12 @@ private:
             const std::string value = from ? from->value : "what " + n.name + " gives back";
             const int line = from ? from->line : k.line;
             if (auto* name = k.attr("PropertyName")) given(name->value, value, line, " from a task");
+            if (auto* name = k.attr("ItemName")) native(name->value, value, line);
             if (auto* name = k.attr("ItemName"); name && lower(name->value) == "analyzer") if (Command* c = add("Analyzer", value, line)) c->notes.push_back("loaded into the compiler");
         }
         if (anyOf(n, {"Csc", "Vbc", "Fsc"})) for (auto* name : {"Analyzers", "ResponseFiles"})
             if (auto* a = n.attr(name); a && !startsWith(tidy(a->value), "@(")) tool(n.name + " " + name, a->value, a->line);
+        if (auto* a = n.is("Fsc") ? n.attr("OtherFlags") : nullptr; a && lower(a->value).find("--compilertool") != std::string::npos) tool("Fsc OtherFlags", a->value, a->line);
         for (auto* name : {"ToolExe", "ToolPath"})
             if (auto* a = n.attr(name)) tool(n.name + " " + name, a->value, a->line);
     }
@@ -542,7 +582,7 @@ private:
         if (n.is("Target")) for (auto* when : {"BeforeTargets", "AfterTargets"})
             if (auto* a = n.attr(when); a && !tidy(a->value).empty()) condition += (condition.empty() ? "" : " and ") + std::string(when) + " " + tidy(a->value);
         if (n.is("AdditionalOptions") && lower(n.text).find("cpp_cmd") != std::string::npos) tool("compiler option", n.text, lineOf(n));
-        if (n.is("AdditionalOptions")) for (auto& o : loadingOptions(n.text)) tool("compiler option", o, lineOf(n));
+        if (n.is("AdditionalOptions")) for (auto& o : loadingOptions(n.text, true)) tool("compiler option", o, lineOf(n));
         const std::string mine = condition;
         if (n.is("Target")) {
             auto* name = n.attr("Name");
@@ -563,6 +603,10 @@ private:
         else if (parent && n.is("add") && parent->is("config") && n.attr("key") && lower(n.attr("key")->value) == "signaturevalidationmode" && n.attr("value") && lower(tidy(n.attr("value")->value)) == "accept") {
             if (Command* c = add("signatures of packages", "accept", n.line)) c->notes.push_back("packages without a signature are taken as well");
         }
+        else if (parent && n.is("add") && parent->is("config") && n.attr("key") && lower(n.attr("key")->value) == "defaultpushsource") {
+            if (auto* a = n.attr("value")) if (Command* c = add("where packages are sent", a->value, a->line)) c->notes.push_back("dotnet nuget push takes it when nothing else is named");
+        }
+        else if (n.is("trustedSigners")) signers(n);
         else if (parent && parent->is("PropertyGroup")) property(n);
         else if (parent && anyOf(*parent, {"ItemGroup", "ItemDefinitionGroup"})) item(n);
         else if (n.is("UsingTask")) usingTask(n);
@@ -621,41 +665,178 @@ bool rewrittenName(const std::string& path) {
     return false;
 }
 
-std::string plainPath(std::string path) {
-    for (int round = 0; round < 8; ++round) {
-        const std::string l = lower(path);
-        size_t at = std::string::npos, from = 0;
-        std::string how;
-        for (auto* f : {"$([system.io.path]::combine(", "$([system.io.path]::getfullpath(", "$([msbuild]::normalizepath(", "$([msbuild]::normalizedirectory(", "$([msbuild]::ensuretrailingslash(", "$([system.environment]::getenvironmentvariable(", "$([system.environment]::expandenvironmentvariables("})
-            // the innermost one first
-            if (const size_t p = l.rfind(f); p != std::string::npos && (at == std::string::npos || p > at)) { at = p; from = p + std::string(f).size(); how = f; }
-        if (at == std::string::npos) return path;
-        size_t e = from;
-        for (int depth = 1; e < path.size() && depth; ++e) depth += path[e] == '(' ? 1 : path[e] == ')' ? -1 : 0;
-        if (e >= path.size() || path[e] != ')') return path;
-        std::string inside;
-        for (size_t p = from; p + 1 < e; ++p) {
-            if (path[p] == '\'' || path[p] == '"' || path[p] == '`' || path[p] == ' ') continue;
-            inside += path[p] == ',' ? '/' : path[p];
+// 'a', "b", c with the quotes gone. A comma inside of quotes or brackets does not count.
+static std::vector<std::string> argumentsIn(const std::string& text) {
+    std::vector<std::string> out(1);
+    char quote = 0;
+    int depth = 0;
+    for (char c : text) {
+        if (quote) { if (c == quote) quote = 0; else out.back() += c; continue; }
+        if (!depth && (c == '\'' || c == '"' || c == '`')) { quote = c; continue; }
+        if (!depth && c == ' ') continue;
+        depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+        if (c == ',' && !depth) out.emplace_back();
+        else out.back() += c;
+    }
+    return out;
+}
+// Where the bracket ends that opens in front of this place
+static size_t closing(const std::string& t, size_t from) {
+    char quote = 0;
+    for (int depth = 1; from < t.size(); ++from) {
+        if (quote) { if (t[from] == quote) quote = 0; continue; }
+        if (t[from] == '\'' || t[from] == '"' || t[from] == '`') quote = t[from];
+        else if (t[from] == '(') ++depth;
+        else if (t[from] == ')' && !--depth) return from;
+    }
+    return std::string::npos;
+}
+static void replaceAll(std::string& t, const std::string& what, const std::string& by) {
+    if (!what.empty()) for (size_t at = 0; (at = t.find(what, at)) != std::string::npos && t.size() < 5000; at += by.size()) t.replace(at, what.size(), by);
+}
+
+bool propertyFunctions(std::string& value, const std::string& calls) {
+    for (size_t at = 0; at < calls.size();) {
+        if (calls[at] != '.') return false;
+        const size_t open = calls.find('(', at), end = open == std::string::npos ? open : closing(calls, open + 1);
+        if (end == std::string::npos) return false;
+        const std::string name = lower(calls.substr(at + 1, open - at - 1));
+        const auto a = argumentsIn(calls.substr(open + 1, end - open - 1));
+        at = end + 1;
+        auto number = [&](size_t i) { return i < a.size() && !a[i].empty() && a[i].size() < 6 && a[i].find_first_not_of("0123456789") == std::string::npos ? std::stoul(a[i]) : std::string::npos; };
+        if (name == "replace" && a.size() > 1 && !a[0].empty()) replaceAll(value, a[0], a[1]);
+        else if (startsWith(name, "trim")) {
+            const std::string what = a[0].empty() ? " \t\r\n" : a[0];
+            if (name != "trimend") value.erase(0, std::min(value.find_first_not_of(what), value.size()));
+            if (name != "trimstart") value.erase(value.find_last_not_of(what) + 1);
         }
-        if (how.find("getenvironment") != std::string::npos) inside = "$(" + inside + ")";
-        if (how.find("expandenvironment") != std::string::npos) {
-            for (size_t p; (p = inside.find("%25")) != std::string::npos;) inside.replace(p, 3, "%");
-            for (size_t p; (p = inside.find('%')) != std::string::npos;) {
-                const size_t to = inside.find('%', p + 1);
-                if (to == std::string::npos) break;
-                inside = inside.substr(0, p) + "$(" + inside.substr(p + 1, to - p - 1) + ")" + inside.substr(to + 1);
+        else if (startsWith(name, "tolower") || startsWith(name, "toupper")) { if (name[2] == 'l') value = lower(value); }
+        else if (name == "tostring" || name == "normalize") {}
+        else if (name == "substring" && number(0) <= value.size()) value = value.substr(number(0), number(1));
+        else if (name == "remove" && number(0) <= value.size()) value.erase(number(0), number(1));
+        else if (name == "insert" && number(0) <= value.size() && a.size() > 1) value.insert(number(0), a[1]);
+        else if (name == "split" && !a[0].empty() && at < calls.size() && calls[at] == '[') {
+            const size_t e = calls.find(']', at);
+            if (e == std::string::npos || e < at + 2 || e > at + 4 || calls.find_first_not_of("0123456789", at + 1) != e) return false;
+            size_t from = 0;
+            for (size_t k = std::stoul(calls.substr(at + 1, e - at - 1)); k; --k) {
+                from = value.find_first_of(a[0], from);
+                if (from == std::string::npos) return false;
+                ++from;
             }
+            value = value.substr(from, value.find_first_of(a[0], from) - from);
+            at = e + 1;
         }
-        path = path.substr(0, at) + inside + path.substr(e + 1);
+        else return false;
+    }
+    return true;
+}
+
+static std::string fromBase64(const std::string& t) {
+    static const std::string letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    unsigned bits = 0;
+    int have = 0;
+    for (char c : t) {
+        const size_t v = letters.find(c);
+        if (v == std::string::npos) break;
+        bits = (bits << 6 | static_cast<unsigned>(v)) & 0xFFFFFF;
+        if ((have += 6) >= 8) { have -= 8; out += static_cast<char>(bits >> have & 255); }
+    }
+    return out;
+}
+
+// What a function such as [System.IO.Path]::Combine gives back, as far as that can be told from its arguments
+static bool worksOut(const std::string& function, const std::vector<std::string>& a, std::string& out) {
+    auto all = [&](const char* between, size_t from = 0) {
+        std::string t;
+        for (size_t i = from; i < a.size(); ++i) t += (i > from ? between : "") + a[i];
+        return t;
+    };
+    const size_t cut = a[0].find_last_of("/\\");
+    if (function == "[system.io.path]::combine" || function == "[system.io.path]::getfullpath" || function == "[system.io.path]::join" || function == "[msbuild]::normalizepath" || function == "[msbuild]::normalizedirectory" || function == "[msbuild]::ensuretrailingslash") {
+        out = all("/");
+        // a whole path further back leaves out what stands in front of it
+        if (function != "[system.io.path]::join") for (size_t i = a.size(); --i;) if (!a[i].empty() && std::string_view("/\\~$").find(a[i][0]) != std::string_view::npos && runsThere(all("/", i))) { out = all("/", i); break; }
+    }
+    else if (function == "[system.environment]::getenvironmentvariable") out = "$(" + a[0] + ")";
+    else if (function == "[system.environment]::expandenvironmentvariables") {
+        out = a[0];
+        for (size_t p; (p = out.find('%')) != std::string::npos;) {
+            const size_t to = out.find('%', p + 1);
+            if (to == std::string::npos) break;
+            out = out.substr(0, p) + "$(" + out.substr(p + 1, to - p - 1) + ")" + out.substr(to + 1);
+        }
+    }
+    else if (function == "[system.string]::concat") out = all("");
+    else if (function == "[system.string]::join" && a.size() > 1) out = all(a[0].c_str(), 1);
+    else if (function == "[system.string]::copy" || function == "[system.string]::new" || function == "[system.convert]::tostring" || function == "[msbuild]::escape" || function == "[msbuild]::unescape") out = a[0];
+    else if (function == "[system.string]::format") {
+        out = a[0];
+        for (size_t i = 1; i < a.size(); ++i) replaceAll(out, "{" + std::to_string(i - 1) + "}", a[i]);
+    }
+    else if (function == "[system.text.regularexpressions.regex]::replace" && a.size() > 2 && !a[1].empty() && a[1].find_first_of("\\^$.|?*+()[]{}") == std::string::npos) { out = a[0]; replaceAll(out, a[1], a[2]); }
+    // the first one is empty when nothing gives it a value
+    else if (function == "[msbuild]::valueordefault" && a.size() > 1) out = a[0].empty() || startsWith(a[0], "$(") ? a[1] : a[0];
+    else if (function == "[msbuild]::makerelative" && a.size() > 1) out = a[1];
+    else if (function == "[msbuild]::substringbyasciichars" && a.size() > 2) { out = a[0]; return propertyFunctions(out, ".substring(" + a[1] + "," + a[2] + ")"); }
+    else if (function == "[msbuild]::convertfrombase64") out = fromBase64(a[0]);
+    else if (function == "[system.io.path]::getdirectoryname") out = cut == std::string::npos ? "" : a[0].substr(0, cut);
+    else if (function == "[system.io.path]::getfilename") out = a[0].substr(cut + 1);
+    else if (function == "[system.io.path]::getfilenamewithoutextension") { out = a[0].substr(cut + 1); if (const size_t dot = out.rfind('.'); dot != std::string::npos) out.resize(dot); }
+    else if (function == "[system.io.path]::changeextension" && a.size() > 1) {
+        out = a[0];
+        if (const size_t dot = out.rfind('.'); dot != std::string::npos && (cut == std::string::npos || dot > cut)) out.resize(dot);
+        if (!a[1].empty()) out += (a[1][0] == '.' ? "" : ".") + a[1];
+    }
+    else return false;
+    return true;
+}
+
+std::string plainPath(std::string path) {
+    if (path.find('%') != std::string::npos) path = unescaped(path);
+    if (path.find("$([") == std::string::npos) return path;
+    size_t before = std::string::npos;
+    for (int round = 0; round < 30; ++round) {
+        // the innermost one first
+        const size_t at = path.rfind("$([", before), open = at == std::string::npos ? at : path.find('(', at + 2);
+        if (at == std::string::npos) break;
+        const size_t end = open == std::string::npos ? open : closing(path, open + 1), last = end == std::string::npos ? end : closing(path, end + 1);
+        std::string value;
+        if (last != std::string::npos && worksOut(lower(path.substr(at + 2, open - at - 2)), argumentsIn(path.substr(open + 1, end - open - 1)), value) && propertyFunctions(value, path.substr(end + 1, last - end - 1)) && path.size() + value.size() < 5000) {
+            path = path.substr(0, at) + value + path.substr(last + 1);
+            before = std::string::npos;
+        } else {
+            if (!at) break;
+            before = at - 1;
+        }
     }
     return path;
+}
+
+bool compilerForNative(const std::string& option) {
+    const std::string l = lower(tidy(option));
+    return l.find("jitpath") != std::string::npos || startsWith(l, "@");
+}
+
+bool logsThere(const std::string& option) {
+    const std::string l = lower(option);
+    const size_t name = l.find_first_not_of("-/"), colon = l.find(':');
+    if (!name || name == std::string::npos || colon == std::string::npos || colon <= name) return false;
+    std::string what = l.substr(name, colon - name), to = option.substr(colon + 1);
+    while (!what.empty() && std::isdigit(static_cast<unsigned char>(what.back()))) what.pop_back();
+    if (what == "flp" || what == "fileloggerparameters") {
+        const size_t file = lower(to).find("logfile=");
+        if (file == std::string::npos) return false;
+        to = to.substr(file + 8, to.find(';', file) == std::string::npos ? std::string::npos : to.find(';', file) - file - 8);
+    } else if (what != "pp" && what != "preprocess" && what != "getresultoutputfile" && what != "orc" && what != "outputresultscache" && what != "ts") return false;
+    return runsThere(to);
 }
 
 const char* const withoutBuild = " without its build files";
 
 bool packageSource(const std::string& l) {
-    static const std::set<std::string> ok{"restoresources", "restoreadditionalprojectsources", "restorefallbackfolders", "restoreadditionalprojectfallbackfolders", "restorepackagespath", "restoreconfigfile"};
+    static const std::set<std::string> ok{"restoresources", "restoreadditionalprojectsources", "restorefallbackfolders", "restoreadditionalprojectfallbackfolders", "restorepackagespath", "restoreconfigfile", "restorerootconfigdirectory"};
     return ok.count(l) > 0;
 }
 
@@ -755,6 +936,7 @@ Extracted extractResponseFile(const std::string& text) {
             const size_t name = w.find_first_not_of("-/"), colon = std::min(w.find(':'), w.size());
             if (name == std::string::npos || colon <= name) continue;
             const std::string option = lower(w.substr(name, colon - name)), value = colon < w.size() ? w.substr(colon + 1) : "";
+            if (logsThere(w)) add("log of MSBuild", w, "not part of the build, but something else can run it from there");
             if (option == "logger" || option == "l" || option == "distributedlogger" || option == "dl") add("MSBuild logger", value, "loaded into MSBuild");
             else if (option == "target" || option == "t") {
                 std::string list = value;
@@ -773,7 +955,7 @@ Extracted extractResponseFile(const std::string& text) {
                     if (toolProperty(l)) add("tool setting " + one.substr(0, eq), one.substr(eq + 1), nullptr);
                     else if (event(l)) add(one.substr(0, eq), one.substr(eq + 1), nullptr);
                     else if (packageSource(l)) add("package source", one.substr(eq + 1), nullptr);
-                    else if (l == "msbuildprojectextensionspath" || l == "baseintermediateoutputpath") {
+                    else if ((l == "msbuildprojectextensionspath" || l == "baseintermediateoutputpath") && !tidy(one.substr(eq + 1)).empty()) {
                         add("folder of generated targets", one.substr(eq + 1), nullptr);
                         out.commands.back().need = Command::Need::outside;
                     }

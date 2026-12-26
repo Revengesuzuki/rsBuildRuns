@@ -13,7 +13,7 @@
 bool nativeSetting(const std::string& option) {
     const std::string l = lower(option);
     // $(shell x) runs wherever make reads it
-    if (l == "-f" || l.find("$(") != std::string::npos) return true;
+    if (l == "-f" || l.find("$(") != std::string::npos || logsThere(option)) return true;
     for (auto* n : {"--eval", "--file=", "--makefile=", "--directory=", "--include-dir=", "cc=", "cxx=", "shell=", "make=", "cmake_command=", "makefiles=", "ld=", "ar=", "cpp=", "qmake_cc=", "qmake_cxx=", "qmake_link=", "qmakespec=", "-logger:", "/logger:", "-l:", "/l:", "-dl:", "/dl:", "-distributedlogger:", "/distributedlogger:", "@"}) if (startsWith(l, n)) return true;
     // -Cfolder, but not a -C that waits for the next one
     if (option.size() > 2 && (startsWith(option, "-C") || startsWith(option, "-I"))) return true;
@@ -105,16 +105,25 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
             c->package = lower(package);
         }
     };
+    // something is put into this folder or file, which counts when something else runs what lies there
+    auto lands = [&](const std::string& kind, const std::string& v, int line, bool isFolder) {
+        const bool there = runsThere(v) || (isFolder && gitFolder(v));
+        if (!there && v.find("$env{") == std::string::npos) return;
+        if (Command* c = add(kind, v, line); c && !there) { c->need = Command::Need::place; c->decides = v + (isFolder ? "/" : ""); }
+    };
     auto cacheVariable = [&](const std::string& kind, const std::string& n, const std::string& v, int line) {
-        if (buildSetting(n) || endsWith(n, "_EXECUTABLE") || handsOn(n, v) || uncheckedSetting(n, v)) add(kind + n, v, line);
-        else if (n.find("_OUTPUT_DIRECTORY") != std::string::npos) { if (runsThere(v) || gitFolder(v)) add("folder for the product " + n, v, line); }
-        else if (n == "CMAKE_INSTALL_PREFIX" || (startsWith(n, "CMAKE_INSTALL_") && endsWith(n, "DIR"))) { if (runsThere(v) || gitFolder(v)) add("folder for the installation " + n, v, line); }
-        else if (packageCommand(n, v)) add(kind + n, v, line);
+        if (buildSetting(n) || moduleProgram(n) || endsWith(n, "_EXECUTABLE") || handsOn(n, v) || uncheckedSetting(n, v)) add(kind + n, v, line);
+        else if (n.find("_OUTPUT_DIRECTORY") != std::string::npos) lands("folder for the product " + n, v, line, true);
+        else if (n == "CMAKE_INSTALL_PREFIX" || n == "CMAKE_STAGING_PREFIX" || (startsWith(n, "CMAKE_INSTALL_") && endsWith(n, "DIR"))) lands("folder for the installation " + n, v, line, true);
+        else if (packageCommand(n, v) || (n == "PKG_CONFIG_ARGN" && pkgConfigOptions(v)) || (n == "CMAKE_DOTNET_SDK" && ownSdk(v)) || (n == "CMAKE_GENERATOR_TOOLSET" && ownToolset(v))) add(kind + n, v, line);
+        else if (n == "CMAKE_VS_GLOBALS" && !handedProperties(v).empty()) add(kind + n, v, line);
         else if (searchFolder(n)) search(kind + n, n, v, line);
-        else if (n == "FETCHCONTENT_BASE_DIR") { if (Command* c = add("folder of fetched projects", v, line)) { c->need = Command::Need::outside; c->built = false; } }
+        else if (sourceFolder(n)) { if (Command* c = add("folder of fetched projects", v, line)) { c->need = Command::Need::outside; c->built = false; } }
         else if (const std::string package = packageOf(n); !package.empty()) search(kind + n, n, v, line, package);
         else if (rawFlags(n) && shellInFlags(v)) add("shell command in " + n, v, line);
-        else for (auto& o : loadingOptions(v, rawFlags(n))) add("compiler option", o, line);
+        else if (const auto all = loadingOptions(v, rawFlags(n)); !all.empty()) for (auto& o : all) add("compiler option", o, line);
+        // -f$env{F}, known once all values are
+        else if (rawFlags(n) && v.find("$env{") != std::string::npos) { if (Command* c = add("compiler option", v, line)) c->need = Command::Need::options; }
     };
     const std::string name = lower(path.substr(path.find_last_of('/') + 1));
     std::string variable, last;
@@ -154,25 +163,34 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
             }
         }
         else if (field == "targets" && (at.size() == 3 || at.size() == 4)) out.cache.push_back({"a build preset", line, "target " + v, path, Value::Scope::cache});
-        else if (field == "variables" && at.size() == 4) { if (buildSetting(at[3]) || packageCommand(at[3], v)) add("preset setting " + at[3], v, line); }
+        else if (field == "variables" && at.size() == 4) {
+            if (buildSetting(at[3]) || packageCommand(at[3], v)) add("preset setting " + at[3], v, line);
+            else if (startsWith(at[3], "CPACK_") && v.find("$env{") != std::string::npos) if (Command* c = add("preset setting " + at[3], v, line)) c->need = Command::Need::place;
+        }
         else if (at.size() == 3 && (field == "toolchainFile" || field == "cmakeExecutable" || field == "configFile")) add("preset " + field, v, line);
-        else if (at.size() == 3 && field == "installDir" && (runsThere(v) || gitFolder(v))) add("folder for the installation in a preset", v, line);
-        else if ((field == "binaryDir" || field == "packageDirectory" || field == "graphviz" || (field == "trace" && at.size() == 4 && at[3] == "redirect")) && (runsThere(v) || (field.back() != 'z' && gitFolder(v)))) add("preset " + field, v, line);
+        else if (at.size() == 3 && field == "installDir") lands("folder for the installation in a preset", v, line, true);
+        else if (field == "binaryDir" || field == "packageDirectory" || field == "graphviz" || (field == "trace" && at.size() == 4 && at[3] == "redirect")) lands("preset " + field, v, line, endsWith(field, "ir") || endsWith(field, "Directory"));
         else if (field == "toolset" && (at.size() == 3 || (at.size() == 4 && at[3] == "value"))) { if (ownToolset(v)) add("preset toolset", v, line); }
         else if (field == "cacheVariables" && (at.size() == 4 || (at.size() == 5 && at[4] == "value"))) {
             out.cache.push_back({tidy(v), line, at[3], path, Value::Scope::cache});
             cacheVariable("preset setting ", at[3], v, line);
         } else if (field == "environment" && at.size() == 4) {
             out.vars.add(at[3], v, line);
+            // $ENV{X} in the CMake files
+            if (at[0] == "configurePresets") out.cache.push_back({tidy(v), line, "ENV{" + at[3] + "}", path, Value::Scope::cache});
             if (environmentSetting(at[3], v)) add("preset environment " + at[3], v, line);
+            else if (at[3] == "CMAKE_INSTALL_PREFIX") lands("folder for the installation " + at[3], v, line, true);
             else if (searchFolder(at[3])) search("preset environment " + at[3], at[3], v, line);
             else if (const std::string package = packageOf(at[3]); !package.empty()) search("preset environment " + at[3], at[3], v, line, package);
             else if (endsWith(at[3], "FLAGS") && shellInFlags(v)) add("shell command in " + at[3], v, line);
             else for (auto& o : loadingOptions(v, endsWith(at[3], "FLAGS"))) add("compiler option", o, line);
         } else if (field == "nativeToolOptions" && at.size() == 4) {
+            // MSBuild builds another target
+            for (auto* t : {"/t:", "-t:", "/target:", "-target:"}) if (startsWith(lower(v), t)) out.cache.push_back({"a build preset", line, "target " + v.substr(std::string(t).size()), path, Value::Scope::cache});
             // the file of make -f is the next one
             if (last == "-f" || last == "-C" || last == "-I" || last == "-E" || last == "--directory" || last == "--file" || last == "-xcconfig" || last == "-toolchain") add("preset nativeToolOptions", last + " " + v, line);
             else if (v != "-f" && nativeSetting(v)) add("preset nativeToolOptions", v, line);
+            else if (v.find("$env{") != std::string::npos) { if (Command* c = add("preset nativeToolOptions", v, line)) c->need = Command::Need::options; }
             last = v;
         }
     };
