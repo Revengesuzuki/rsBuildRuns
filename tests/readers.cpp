@@ -1098,7 +1098,49 @@ static void readUnasked() {
     same(found(diff("Package.swift", "let a = 1\n", "struct E { let name = \"b\" }\nlet p = Package(name: \"a\", targets: [.target(name: x.name)])\nlet s = try! String(contentsOf: URL(fileURLWithPath: \"a\"))\n")), "", "a manifest that starts nothing");
 }
 
+// What 0.14.0 reads for the first time, and its everyday neighbours
+static void writtenByTheBuild() {
+    auto cm = [](const std::string& s) { return found(diff("CMakeLists.txt", "project(x)\n", "project(x)\n" + s)); };
+    // the name of a target picks a script that the function writes itself, or a .cmake file in the build folder
+    const std::string own = "function(lib n)\nadd_library(${n} ${ARGN})\nfile(GENERATE OUTPUT \"$<TARGET_FILE:${n}>.gen\" CONTENT \"execute_process(COMMAND ${CMAKE_CXX_COMPILER} -c ${n}.h)\")\nadd_custom_command(TARGET ${n} POST_BUILD COMMAND ${CMAKE_COMMAND} -P \"$<TARGET_FILE:${n}>.gen\")\nendfunction()\n",
+        folder = "function(lib n)\nadd_library(${n} ${ARGN})\nadd_custom_command(TARGET ${n} POST_BUILD COMMAND ${CMAKE_COMMAND} -P ${CMAKE_BINARY_DIR}/deps/$<CONFIG>/${n}.cmake)\nendfunction()\n";
+    for (auto& f : {own, folder})
+        same(diff("CMakeLists.txt", f + "lib(a a.c)\n", f + "lib(a a.c)\nlib(b b.c)\n").findings.size(), 0u, "one more library with a script of its own");
+    same(diff("CMakeLists.txt", folder + "lib(a a.c)\n", folder + "lib(a a.c)\nlib(../b b.c)\n").findings.size(), 1u, "a name that leads out of the folder");
+    const std::string elsewhere = "function(lib n)\nadd_custom_command(TARGET ${n} POST_BUILD COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/${n}.cmake)\nendfunction()\n";
+    same(diff("CMakeLists.txt", elsewhere + "lib(a)\n", elsewhere + "lib(b)\n").findings.size(), 1u, "a name that picks a script of the project");
+
+    // places where files land
+    same(cm("set(D share/x)\ninstall(FILES a DESTINATION ${D})\nset(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)\nset_target_properties(t PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${D}/bin)\nfile(WRITE ${D}/a.txt b)\nadd_custom_target(c COMMAND ${CMAKE_COMMAND} -E copy a.cmake ${D}/b.cmake)\n"), "", "ordinary folders for what is built");
+    same(cm("set(CMAKE_FASTBUILD_ENV_OVERRIDES \"TMP=x\")\nset(CACHE{A} TYPE STRING HELP b VALUE c)\nset_target_properties(t PROPERTIES VS_GLOBAL_Keyword Win32Proj)\ncmake_pkg_config(IMPORT a PC_PATH ${CMAKE_SOURCE_DIR}/pc)\n"), "", "ordinary settings");
+    same(cm("vcpkg_configure_make(SOURCE_PATH a OPTIONS --enable-static --with-cc=a \"CFLAGS=-O2\")\nvcpkg_extract_source_archive(S ARCHIVE a)\n"), "", "ordinary options for a package");
+
+    same(cm("install(CODE \"execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink a \\$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/b)\")\nfind_file(F a.dll PATHS $ENV{X}/bin C:/x)\nadd_custom_target(d COMMAND ${CMAKE_COMMAND} -E copy ${F} b)\n"), "", "a link among installed files and a library that find_file knows");
+
+    // MSBuild
+    auto ms = [](const std::string& s) { return found(diff("a.csproj", "<Project/>", "<Project>" + s + "</Project>")); };
+    same(ms("<PropertyGroup><P>out/</P></PropertyGroup><Target Name='T'><Copy SourceFiles='@(X)' DestinationFiles=\"@(X->'$(P)%(Filename)%(Extension)')\"/><Copy SourceFiles='a.dll' DestinationFolder='$(P)'/><WriteLinesToFile File='$(P)a.txt' Lines='b'/><Unzip SourceFiles='a.zip' DestinationFolder='$(P)'/></Target>"), "", "tasks that only copy");
+    same(ms("<Import Project=\"$([MSBuild]::ValueOrDefault('$(P)', 'b.props'))\"/>"), "", "a property with a default as an import");
+    same(diff("a.proj", "<Project/>", "<Project><Target Name='S'><MSBuild Projects='b.proj' Targets='T'/></Target></Project>").switched.size(), 0u, "a target of a project that is not here");
+
+    // lock files
+    auto lock = [](const std::string& s) { return "{\"version\": 1, \"dependencies\": {\"net8.0\": {" + s + "}}}"; };
+    const std::string a = "\"a\": {\"type\": \"Direct\", \"resolved\": \"1.0\", \"contentHash\": \"x\"}", b = "\"b\": {\"type\": \"Transitive\", \"resolved\": \"1.0\", \"contentHash\": \"y\"}", b2 = "\"b\": {\"type\": \"Transitive\", \"resolved\": \"2.0\", \"contentHash\": \"z\"}";
+    same(diff("packages.lock.json", lock(a), lock(a + ", " + b)).packages.size(), 1u, "a package that comes along");
+    same(diff("packages.lock.json", lock(b), lock(b + ", " + a)).packages.size(), 0u, "one that a project names");
+    same(diff("packages.lock.json", lock(b), lock(b2)).versions.size(), 1u, "another version of one that comes along");
+    same(diff("packages.lock.json", lock(a), lock("\"a\": {\"type\": \"Direct\", \"resolved\": \"1.0\", \"contentHash\": \"w\"}")).versions.size(), 1u, "other content");
+    same(diff("packages.lock.json", "", lock(a + ", " + b)).packages.size(), 0u, "a lock file that is new");
+    check(!diff("packages.lock.json", lock(a), "{\"version\"").unread.empty(), "a lock file nobody can read");
+
+    // Unreal and Xcode
+    same(found(diff("Saved/UnrealBuildTool/BuildConfiguration.xml", "<Configuration/>", "<Configuration><BuildConfiguration><MaxParallelActions>8</MaxParallelActions></BuildConfiguration></Configuration>")), "", "a number for UnrealBuildTool");
+    same(found(diff("a/B_UPL.xml", "<root/>", "<root><androidManifestUpdates><addPermission android:name='c'/></androidManifestUpdates><prebuildCopies><copyFile src='a.png' dst='b.png'/></prebuildCopies></root>")), "", "a plug-in without code for Gradle");
+    same(pbx("D = {isa = XCBuildConfiguration; buildSettings = {DEPLOYMENT_LOCATION = \"$(X)\"; X = NO; BUILD_DIR = \"$(SRCROOT)/build\"; }; name = Debug; };"), "", "ordinary folders of Xcode");
+}
+
 int main() {
+    writtenByTheBuild();
     quietAgain();
     quiet();
     quietToo();
