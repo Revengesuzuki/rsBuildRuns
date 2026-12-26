@@ -193,30 +193,18 @@ Command* script(Extracted& out, const std::string& kind, std::string shell, cons
 }
 
 bool swiftPlugin(const std::string& w) {
-    for (auto* p : {"-load-plugin", "-load-resolved-plugin", "-plugin-path", "-external-plugin-path", "-in-process-plugin-server-path", "-tools-directory", "-use-ld=", "-resource-dir", "-driver-use-frontend-path"})
+    for (auto* p : {"-load-plugin", "-load-resolved-plugin", "-plugin-path", "-external-plugin-path", "-in-process-plugin-server-path", "-tools-directory", "-use-ld=", "-ld-path=", "-resource-dir", "-driver-use-frontend-path"})
         if (startsWith(w, p)) return true;
     return false;
 }
 
-// The options for the compiler that load something or name a folder for its parts
-std::vector<std::string> loads(const std::string& text, bool flags) {
-    std::vector<std::string> found = loadingOptions(text, flags);
-    if (!flags) return found;
-    const auto all = words(text);
-    for (size_t i = 0; i < all.size(); ++i) {
-        if (!swiftPlugin(all[i])) continue;
-        std::string o = all[i];
-        if (o.find('=') == std::string::npos) for (size_t k = i + 1; k < all.size(); ++k) if (all[k] != "-Xfrontend") { o += " " + all[k]; break; }
-        found.push_back(o);
-    }
-    return found;
-}
+std::vector<std::string> loads(const std::string& text, bool flags) { return flags ? swiftOptions(text) : loadingOptions(text); }
 
 void setting(Extracted& out, const std::string& written, const std::string& value, int line, const std::string& target = "") {
     const std::string name = tidy(written.substr(0, written.find('['))), text = tidy(value);
     out.vars.add(name, text, line, Value::Scope::file, false, target);
     if (text.empty() || text == "\"\"") return;
-    if (xcodeTool(name) || environmentSetting(name)) {
+    if (xcodeTool(name) || environmentSetting(name, text)) {
         // the one everybody has
         if (name == "TOOLCHAINS" && (text == "default" || lower(text) == "com.apple.dt.toolchain.xcodedefault")) return;
         // $(inherited) alone changes nothing
@@ -351,7 +339,8 @@ struct Pbx {
 };
 
 std::string trimmed(const std::string& s) {
-    const size_t b = s.find_first_not_of(" \t\r"), e = s.find_last_not_of(" \t\r");
+    const char* blank = " \t\r\v\f";
+    const size_t b = s.find_first_not_of(blank), e = s.find_last_not_of(blank);
     return b == std::string::npos ? "" : s.substr(b, e - b + 1);
 }
 }  // namespace
@@ -359,8 +348,22 @@ std::string trimmed(const std::string& s) {
 bool xcodeTool(const std::string& n) {
     static const std::set<std::string> ok{"CC", "CPLUSPLUS", "OBJCC", "OBJCPLUSPLUS", "LD", "LDPLUSPLUS", "LIBTOOL", "AR", "LIPO", "CODESIGN", "LEX", "YACC", "C_COMPILER_LAUNCHER",
         "ALTERNATE_LINKER", "CLANG_ALTERNATE_LINKER", "SWIFTC_ALTERNATE_LINKER", "TOOLCHAINS", "TOOLCHAIN_DIR", "DT_TOOLCHAIN_DIR", "SWIFT_DEVELOPMENT_TOOLCHAIN", "SWIFT_TOOLS_DIR",
-        "SWIFT_STDLIB_TOOL", "PRELINK_TOOL", "PBXCP_BITCODE_STRIP_TOOL", "RUN_SWIFT_ABI_CHECKER_TOOL", "RUN_SWIFT_ABI_GENERATION_TOOL", "DEVELOPER_BIN_DIR"};
+        "SWIFT_STDLIB_TOOL", "PRELINK_TOOL", "PBXCP_BITCODE_STRIP_TOOL", "RUN_SWIFT_ABI_CHECKER_TOOL", "RUN_SWIFT_ABI_GENERATION_TOOL", "DEVELOPER_BIN_DIR",
+        // what the compilers and ibtool load
+        "SWIFT_LOAD_BINARY_MACROS", "COMPILATION_CACHE_PLUGIN_PATH", "IBC_PLUGINS", "IBC_PLUGIN_SEARCH_PATHS", "IBC_OVERRIDING_PLUGINS_AND_FRAMEWORKS_DIR"};
     return ok.count(n) > 0 || endsWith(n, "_EXEC");
+}
+
+std::vector<std::string> swiftOptions(const std::string& text) {
+    std::vector<std::string> found = loadingOptions(text, true);
+    const auto all = words(text);
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (!swiftPlugin(all[i])) continue;
+        std::string o = all[i];
+        if (o.find('=') == std::string::npos) for (size_t k = i + 1; k < all.size(); ++k) if (all[k] != "-Xfrontend") { o += " " + all[k]; break; }
+        found.push_back(o);
+    }
+    return found;
 }
 
 Extracted extractXcode(const std::string& text) {
@@ -381,14 +384,27 @@ Extracted extractXcconfig(const std::string& text) {
     Extracted out;
     out.vars = Vars(Vars::Style::xcode);
     int line = 0;
-    for (size_t at = 0; at < text.size();) {
-        const size_t e = std::min(text.find_first_of("\n\r", at), text.size());
-        std::string l = text.substr(at, e - at);
-        at = e + (e + 1 < text.size() && text[e] == '\r' && text[e + 1] == '\n' ? 2 : 1);
+    size_t at = 0;
+    auto next = [&] {
+        size_t e = at;
+        // U+2028 and U+2029 end a line here as well
+        while (e < text.size() && text[e] != '\n' && text[e] != '\r' && text.compare(e, 3, "\u2028") != 0 && text.compare(e, 3, "\u2029") != 0) ++e;
+        const std::string l = text.substr(at, e - at);
+        at = e + (e < text.size() && static_cast<unsigned char>(text[e]) == 0xE2 ? 3 : text.compare(e, 2, "\r\n") == 0 ? 2 : 1);
         ++line;
-        l = trimmed(l.substr(0, l.find("//")));
+        return l;
+    };
+    // without the comment and the semicolon at the end
+    auto bare = [](const std::string& l) {
+        std::string v = trimmed(l.substr(0, l.find("//")));
+        return endsWith(v, ";") ? trimmed(v.substr(0, v.size() - 1)) : v;
+    };
+    while (at < text.size()) {
+        const std::string whole = trimmed(next());
+        std::string l = trimmed(whole.substr(0, whole.find("//")));
         if (startsWith(l, "#")) {
             // "//" can be a part of the path
+            l = whole;
             const size_t b = l.find('"'), c = b == std::string::npos ? b : l.find('"', b + 1);
             if (trimmed(l.substr(1)).substr(0, 7) != "include" || c == std::string::npos) continue;
             const std::string file = l.substr(b + 1, c - b - 1);
@@ -401,9 +417,11 @@ Extracted extractXcconfig(const std::string& text) {
         size_t eq = 0;
         for (int in = 0; eq < l.size() && (l[eq] != '=' || in); ++eq) in += l[eq] == '[' ? 1 : l[eq] == ']' ? -1 : 0;
         if (eq == 0 || eq >= l.size()) continue;
-        std::string v = trimmed(l.substr(eq + 1));
-        if (endsWith(v, ";")) v = trimmed(v.substr(0, v.size() - 1));
-        setting(out, trimmed(l.substr(0, eq)), v, line);
+        const int first = line;
+        std::string v = bare(l.substr(eq + 1));
+        // the newer build system goes on in the next line after a \, and older ones do not read on
+        while (endsWith(v, "\\") && at < text.size()) v = trimmed(v.substr(0, v.size() - 1)) + " " + bare(next());
+        setting(out, trimmed(l.substr(0, eq)), v, first);
     }
     return out;
 }

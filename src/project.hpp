@@ -80,6 +80,8 @@ public:
     std::set<std::string> filled(int file, const std::string& text);
     // The commands of one file with their values, and the calls of these wrappers
     std::vector<Command> commands(int file, const Wrappers& w);
+    // The files of the libraries in a program that the build makes and this command starts
+    std::set<std::string> libraryFiles(int file, const Command& c);
 
 private:
     void connect();

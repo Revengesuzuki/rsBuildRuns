@@ -31,9 +31,12 @@ Extracted extractSwiftPins(const std::string& text) {
         const std::string& what = at.back();
         Package& p = pins[n];
         if (what == "location" || what == "repositoryURL") {
+            if (v.empty()) return;
             p.name = repository(v);
             p.line = line;
-        } else if (what == "revision") revisions[n] = v.substr(0, 12);
+        }
+        // one from a registry has no address
+        else if (what == "identity" && p.name.empty()) { p.name = v; p.line = line; } else if (what == "revision") revisions[n] = v.substr(0, 12);
         else if (what == "version" || (what == "branch" && p.version.empty())) p.version = v;
     };
     if (!j.file()) {
@@ -47,6 +50,42 @@ Extracted extractSwiftPins(const std::string& text) {
         if (!revisions[n].empty()) p.version += (p.version.empty() ? "" : " at ") + revisions[n];
         p.from = "Swift";
         out.packages.push_back(std::move(p));
+    }
+    return out;
+}
+
+// mirrors.json and registries.json of the Swift package manager
+Extracted extractSwiftSources(const std::string& text) {
+    Extracted out;
+    std::map<int, std::pair<std::string, Command>> mirrors;
+    Json j{text, {}};
+    j.onString = [&](const std::vector<std::string>& at, const std::string& v, int line) {
+        if (at.empty()) return;
+        Command c;
+        c.cls = Command::Class::download;
+        c.text = c.decides = tidy(v);
+        c.line = line;
+        if (at.back() == "url" && at[0] == "registries") {
+            c.kind = "Swift package registry";
+            if (at.size() > 2 && at[1] != "[default]") c.text += " for " + at[1];
+            out.commands.push_back(std::move(c));
+        } else if (at.size() > 2 && at[0] == "object") {
+            auto& [from, m] = mirrors[j.nth[1]];
+            if (at.back() == "original") from = v;
+            else if (at.back() == "mirror") m = std::move(c);
+        }
+    };
+    if (!j.file()) {
+        out = {};
+        out.error = j.error;
+        out.errorLine = j.line;
+        return out;
+    }
+    for (auto& [n, one] : mirrors) {
+        if (one.second.text.empty()) continue;
+        one.second.kind = "mirror of a Swift package";
+        one.second.text += " for " + one.first;
+        out.commands.push_back(std::move(one.second));
     }
     return out;
 }
@@ -131,7 +170,8 @@ Extracted extractVcpkg(const std::string& path, const std::string& text) {
     for (auto& [k, p] : packages) if (!p.name.empty()) out.packages.push_back(std::move(p));
     for (auto& [n, r] : registries) {
         if (r.kind == "artifact" && startsWith(r.where, "https://github.com/microsoft/")) continue;
-        if (r.where.empty() || microsofts(r.where)) {
+        // anybody can have a branch there, refs/pull/1/head is one
+        if (r.where.empty() || (microsofts(r.where) && (r.reference.empty() || r.reference == "master" || r.reference == "HEAD"))) {
             if (r.baseline.empty()) continue;
             Package p{"builtin-baseline", r.baseline, r.line, false};
             p.from = "vcpkg";

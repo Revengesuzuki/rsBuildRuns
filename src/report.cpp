@@ -165,6 +165,9 @@ std::string what(const Switched& s) {
     if (v.name.find(' ') != std::string::npos) return name + " was not used before, now by " + now;
     return name + (!v.line ? " was " + was + ", now nothing here sets it" : was.empty() ? " is now " + now : ": " + was + "  ->  " + now);
 }
+std::string inLibraries(const Library& l) {
+    return printable(l.files[0]) + (l.files.size() < 2 ? "" : " and " + count(l.files.size() - 1, "more file", "more files"));
+}
 }  // namespace
 
 std::string asText(const Report& r) {
@@ -179,6 +182,11 @@ std::string asText(const Report& r) {
     if (!r.scripts.empty()) {
         o += "Changed files that a build command names, the command is the same as before:\n";
         for (auto& s : r.scripts) o += "  " + printable(s.file) + "  in " + place(s.command.file, s.command.line) + "  " + oneLine(s.command.text, 120) + "\n";
+        o += "\n";
+    }
+    if (!r.libraries.empty()) {
+        o += "Changed files in the libraries of a program that the build makes and starts, not counted:\n";
+        for (auto& l : r.libraries) o += "  " + inLibraries(l) + "  in " + place(l.command.file, l.command.line) + "  " + oneLine(l.command.text, 120) + "\n";
         o += "\n";
     }
     if (!r.conditions.empty()) {
@@ -296,6 +304,9 @@ std::string asJson(const Report& r) {
     o += ",\n \"scripts\":" + list(r.scripts, [](const Script& s) {
         return "{\"script\":" + quote(s.file) + ",\"file\":" + quote(s.command.file) + ",\"line\":" + std::to_string(s.command.line) + ",\"command\":" + quote(s.command.text) + "}";
     });
+    o += ",\n \"libraries\":" + list(r.libraries, [&](const Library& l) {
+        return "{\"file\":" + quote(l.command.file) + ",\"line\":" + std::to_string(l.command.line) + ",\"command\":" + quote(l.command.text) + ",\"files\":" + list(l.files, [](const std::string& s) { return quote(s); }) + "}";
+    });
     o += ",\n \"conditions\":" + list(r.conditions, [&](const Conditional& c) {
         return "{\"file\":" + quote(c.command.file) + ",\"line\":" + std::to_string(c.command.line) + ",\"command\":" + quote(c.command.text) + ",\"before\":" + quote(c.before) + ",\"after\":" + quote(c.after) + ",\"also\":" + places(c.also) + ",\"same\":" + places(c.same) + "}";
     });
@@ -351,6 +362,8 @@ std::string asGithub(const Report& r, const std::string& token, bool reportOnly)
     }
     for (auto& s : r.scripts)
         o += "::notice file=" + escapeProperty(printable(s.file)) + ",line=1,title=Part of the build::" + escapeData("Named by the command at " + place(s.command.file, s.command.line) + "\n" + oneLine(s.command.text, 300)) + "\n";
+    for (auto& l : r.libraries)
+        o += "::notice file=" + escapeProperty(printable(l.files[0])) + ",line=1,title=Part of the build::" + escapeData(inLibraries(l) + " in the libraries of a program that is started at " + place(l.command.file, l.command.line) + "\n" + oneLine(l.command.text, 300)) + "\n";
     for (auto& s : r.switched) if (s.change.line)
         o += "::notice file=" + escapeProperty(printable(s.change.file)) + ",line=" + std::to_string(s.change.line) + ",title=Decides whether a command runs::" + escapeData(what(s) + "\nfor " + place(s.command.file, s.command.line) + "  " + oneLine(s.command.text, 300)) + "\n";
     for (auto& p : r.packages)

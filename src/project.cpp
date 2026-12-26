@@ -364,6 +364,33 @@ void Project::behindNames(int file, Command& c) {
     }
 }
 
+std::set<std::string> Project::libraryFiles(int file, const Command& c) {
+    std::set<std::string> out, done;
+    std::vector<std::string> todo;
+    for (auto& [n, vs] : c.values) if (startsWith(n, "SOURCES/")) todo.push_back(n.substr(8));
+    while (!todo.empty()) {
+        const std::string target = todo.back();
+        todo.pop_back();
+        if (!done.insert(target).second) continue;
+        for (auto& [n, vs] : behind(file, "${LINKS/" + target + "}")) for (auto& v : vs) for (auto& w : words(v.text))
+            if (w.find_first_of("$/ ") == std::string::npos) todo.push_back(w);
+        std::vector<Value> sources;
+        for (auto& [n, vs] : behind(file, "${LIBRARY/" + target + "}")) for (auto& v : vs) {
+            sources.push_back(v);
+            // a list of files is a variable of the folder that has the library
+            if (const int in = find(v.file); in >= 0 && in != file) for (auto& [m, more] : behind(in, v.text)) sources.insert(sources.end(), more.begin(), more.end());
+        }
+        for (auto& v : sources) for (auto w : words(v.text)) {
+            for (auto* here : {"${CMAKE_CURRENT_SOURCE_DIR}/", "${CMAKE_CURRENT_LIST_DIR}/", "./"}) if (startsWith(w, here)) w = w.substr(w.find('/') + 1);
+            std::string dir = folder(v.file);
+            for (auto* top : {"${CMAKE_SOURCE_DIR}/", "${PROJECT_SOURCE_DIR}/"}) if (startsWith(w, top)) { w = w.substr(w.find('/') + 1); dir.clear(); }
+            while (startsWith(w, "../") && !dir.empty()) { w = w.substr(3); dir = folder(dir); }
+            if (w.find('$') == std::string::npos) out.insert((dir.empty() ? "" : dir + "/") + w);
+        }
+    }
+    return out;
+}
+
 // The variables of a condition the way behind() reads them. if(A AND B) writes them without ${}.
 std::string Project::asked(int file, const std::string& condition) const {
     if (fileType(path(file)) != FileType::cmake) return condition;

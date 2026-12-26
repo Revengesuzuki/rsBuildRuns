@@ -20,7 +20,7 @@ static const struct {
     {".props", FileType::msbuild}, {".targets", FileType::msbuild}, {".vcxitems", FileType::msbuild},
     {".projitems", FileType::msbuild}, {"proj.user", FileType::msbuild}, {".pubxml", FileType::msbuild}, {".sln", FileType::solution}, {".slnx", FileType::solution}, {"cmakesettings.json", FileType::presets}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
     {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {"dotnet-tools.json", FileType::tools}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal},
-    {".pbxproj", FileType::xcode}, {".xcconfig", FileType::xcode}, {".xcscheme", FileType::scheme}, {".xcworkspacedata", FileType::scheme}, {"package.resolved", FileType::swiftpins},
+    {".pbxproj", FileType::xcode}, {".xcconfig", FileType::xcode}, {".xcscheme", FileType::scheme}, {".xcworkspacedata", FileType::scheme}, {"package.resolved", FileType::swiftpins}, {"configuration/mirrors.json", FileType::swiftsources}, {"configuration/registries.json", FileType::swiftsources},
     {"vcpkg.json", FileType::vcpkg}, {"vcpkg-configuration.json", FileType::vcpkg}};
 
 FileType fileType(const std::string& path) {
@@ -31,7 +31,10 @@ FileType fileType(const std::string& path) {
     if (endsWith(p, "proj") && p.rfind('.') != std::string::npos && p.find('/', p.rfind('.')) == std::string::npos) return FileType::msbuild;
     // CMakePresets.json can include files of any name, most say what they are
     if (endsWith(p, ".json") && p.find("preset") != std::string::npos) return FileType::presets;
-    if (p.substr(p.find_last_of('/') + 1) == "global.json") return FileType::globaljson;
+    const std::string name = p.substr(p.find_last_of('/') + 1);
+    if (name == "global.json") return FileType::globaljson;
+    // one for a certain version of Swift wins over the plain one
+    if (name == "package.swift" || (startsWith(name, "package@swift-") && endsWith(name, ".swift"))) return FileType::swiftpackage;
     return FileType::none;
 }
 
@@ -41,6 +44,8 @@ std::vector<std::string> buildFilePatterns() {
     out.push_back("*proj");
     out.push_back("*preset*.json");
     out.push_back("*global.json");
+    out.push_back("*package.swift");
+    out.push_back("*package@swift-*.swift");
     return out;
 }
 
@@ -88,6 +93,8 @@ Extracted extract(const std::string& path, const std::string& raw) {
         case FileType::xcode: return endsWith(lower(path), ".xcconfig") ? extractXcconfig(*text) : extractXcode(*text);
         case FileType::scheme: return extractScheme(path, *text);
         case FileType::swiftpins: return extractSwiftPins(*text);
+        case FileType::swiftpackage: return extractSwiftPackage(*text);
+        case FileType::swiftsources: return extractSwiftSources(*text);
         case FileType::vcpkg: return extractVcpkg(path, *text);
         case FileType::none: break;
     }
@@ -185,6 +192,8 @@ std::optional<ValueChange> reordered(const Values& was, const Values& now) {
 double likeness(const Command& was, const Command& now) {
     // an SDK package is written name/version
     if (now.kind == "SDK package") return lower(was.text.substr(0, was.text.find('/'))) == lower(now.text.substr(0, now.text.find('/')));
+    // and a finished library has another address and checksum in every version
+    if (now.kind == "binaryTarget") return was.text.substr(0, was.text.find(' ')) == now.text.substr(0, now.text.find(' '));
     auto words = [](const std::string& s) {
         std::multiset<std::string> w;
         std::istringstream is(s);
@@ -273,6 +282,17 @@ bool sourceFile(const std::string& v) {
     const std::string l = lower(v);
     return l.find('.') != std::string::npos && ends.count(l.substr(l.rfind('.') + 1)) > 0;
 }
+// The ending of a file that is only read. Nothing for what can be run, loaded, unpacked or installed.
+std::string dataEnding(const std::string& v) {
+    const std::string l = lower(v);
+    const size_t dot = l.rfind('.');
+    if (dot == std::string::npos || dot + 1 == l.size() || l.size() - dot > 9 || startsWith(v, "-") || startsWith(v, "@") || shellWord(v) || v.find_first_of("$=:<>\"'") != std::string::npos || scriptName(l) || fileType(l) != FileType::none) return "";
+    const std::string end = l.substr(dot + 1);
+    static const std::set<std::string> no{"so", "dylib", "a", "lib", "o", "obj", "bc", "wasm", "class", "node", "pyd", "pyc", "pyz", "com", "scr", "msi", "msix", "app", "pkg", "dmg", "bin", "run", "out", "whl", "egg", "gem", "nupkg", "vsix", "crate",
+        "deb", "rpm", "apk", "aar", "war", "zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "ksh", "zsh", "fish", "csh", "in", "conf", "cfg", "ini", "rsp", "go", "rs", "java", "kts", "gradle", "groovy", "r", "jl", "swift", "csx", "fsx", "nix"};
+    const bool letters = std::all_of(end.begin(), end.end(), [](unsigned char x) { return std::isalnum(x) || x == '_'; }) && std::any_of(end.begin(), end.end(), [](unsigned char x) { return std::isalpha(x); });
+    return letters && !no.count(end) ? end : "";
+}
 bool plainChange(const ValueChange& c) {
     // a list without some of its files, as long as no option went away
     const std::string shorter = "${" + c.name + "} with REMOVE_ITEM ";
@@ -280,9 +300,14 @@ bool plainChange(const ValueChange& c) {
     if (plainSetting(c.before) && plainSetting(c.after)) return true;
     const auto before = words(c.before), after = words(c.after);
     const std::set<std::string> a(before.begin(), before.end()), b(after.begin(), after.end());
+    // one more file of a kind that the list has before and after
+    auto another = [&](const std::string& w) {
+        const std::string end = dataEnding(w);
+        return !end.empty() && std::any_of(a.begin(), a.end(), [&](const std::string& o) { return o != w && b.count(o) && dataEnding(o) == end; });
+    };
     auto fine = [&](const std::set<std::string>& x, const std::set<std::string>& y) {
         // set(LIST ${LIST} one_more.cpp) names itself
-        return std::all_of(x.begin(), x.end(), [&](const std::string& w) { return w == "|" || y.count(w) || sourceFile(w) || w == "${" + c.name + "}" || w == "$(" + c.name + ")"; });
+        return std::all_of(x.begin(), x.end(), [&](const std::string& w) { return w == "|" || y.count(w) || sourceFile(w) || another(w) || w == "${" + c.name + "}" || w == "$(" + c.name + ")"; });
     };
     return fine(a, b) && fine(b, a);
 }
@@ -412,7 +437,10 @@ void namedScripts(Project& p, int file, const Command& c, const Scripts& changed
         if (startsWith(w, "$") && w.find('/') != std::string::npos) w = w.substr(w.find('/'));
         while (startsWith(w, "/") || startsWith(w, "./") || startsWith(w, "../")) w = w.substr(w.find('/') + 1);
         w = lower(w);
-        if (w.empty() || (!scriptName(w) && !(made && path))) continue;
+        // a Doxyfile can name programs for Doxygen to start
+        if (w.empty() || (!scriptName(w) && !(made && path) && w.find("doxyfile") == std::string::npos)) continue;
+        const bool filledIn = !scriptName(w) && !(made && path) && !changed.count(w.substr(w.find_last_of('/') + 1));
+        if (filledIn) w += ".in";
         auto [a, b] = changed.equal_range(w.substr(w.find_last_of('/') + 1));
         std::vector<std::string> fit;
         for (auto it = a; it != b; ++it) if (endsWith("/" + lower(it->second), "/" + w)) fit.push_back(it->second);
@@ -467,6 +495,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     std::vector<Pair> pairs;
     const bool preset = std::any_of(changes.begin(), changes.end(), [](const FileChange& c) { return fileType(c.before) == FileType::presets || fileType(c.after) == FileType::presets; });
     std::map<std::string, Command> hits;
+    std::map<std::vector<std::string>, Command> libraries;
     for (int f = 0; f < static_cast<int>(now.size()); ++f) {
         const std::string& path = now.path(f);
         if (bad.count(path)) continue;
@@ -486,7 +515,18 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         p.file = f;
         p.now = now.commands(f, wraps);
         if (!scripts.empty()) for (auto& c : p.now) if (c.cls != Command::Class::files) namedScripts(now, f, c, scripts, hits);
-        if (!look) continue;
+        // what changed in the libraries of a program that the build makes: a file, or the list of files
+        auto below = [&](const Project* past, int o) {
+            for (auto& c : p.now) {
+                if (c.cls == Command::Class::files || std::none_of(c.values.begin(), c.values.end(), [](auto& v) { return startsWith(v.first, "SOURCES/"); })) continue;
+                const auto all = now.libraryFiles(f, c);
+                const auto had = past ? was.libraryFiles(o, c) : all;
+                std::vector<std::string> changed;
+                for (auto& x : all) if (!had.count(x) || std::find(others.begin(), others.end(), x) != others.end()) changed.push_back(x);
+                if (!changed.empty()) libraries.emplace(changed, c);
+            }
+        };
+        if (!look) { below(nullptr, -1); continue; }
         auto r = renamed.find(path);
         const std::string old = r == renamed.end() ? path : r->second;
         if (const int o = old.empty() ? -1 : was.find(old); o >= 0) {
@@ -494,6 +534,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
             p.was = was.commands(o, wraps);
             p.old = o;
         }
+        below(p.old < 0 ? nullptr : &was, p.old);
         pairs.push_back(std::move(p));
     }
     // files that are gone, for what moved out of them
@@ -715,6 +756,9 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
 
     for (auto& [file, c] : hits)
         if (!fresh.count(c.file + ":" + std::to_string(c.line))) rep.scripts.push_back({file, c});
+    // one line for each program, whatever the number of files
+    for (auto& [files, c] : libraries)
+        if (!fresh.count(c.file + ":" + std::to_string(c.line))) rep.libraries.push_back({c, files});
 
     auto order = [](const Finding& a, const Finding& b) {
         return a.command.file != b.command.file ? a.command.file < b.command.file : a.command.line < b.command.line;

@@ -374,6 +374,8 @@ private:
         else if ((c.name == "add_executable" || c.name == "target_sources") && n > 1 && a[1].t != "IMPORTED" && a[1].t != "ALIAS")
             // for a program that the build makes and then runs
             out.vars.add("SOURCES/" + nameOf(what), join(a, 1, n), c.line + shift, Scope::cache, c.name == "target_sources");
+        if ((c.name == "add_library" || c.name == "target_sources") && n > 1 && a[1].t != "IMPORTED" && a[1].t != "ALIAS") out.vars.add("LIBRARY/" + nameOf(what), join(a, 1, n), c.line + shift, Scope::cache, c.name == "target_sources");
+        if (c.name == "target_link_libraries" && n > 1) out.vars.add("LINKS/" + nameOf(what), join(a, 1, n), c.line + shift, Scope::cache, true);
         return false;
     }
 
@@ -483,7 +485,7 @@ private:
             out.vars.add(name, v.text, v.line, v.scope, v.more);
             // set(${n} ccache) when n is CMAKE_C_COMPILER_LAUNCHER
             const bool env = startsWith(name, "ENV{") && endsWith(name, "}");
-            if (v.text.empty() || v.text == "\"\"" || buildSetting(v.name) || !(env ? environmentSetting(name.substr(4, name.size() - 5)) : buildSetting(name))) continue;
+            if (v.text.empty() || v.text == "\"\"" || buildSetting(v.name) || !(env ? environmentSetting(name.substr(4, name.size() - 5), v.text) : buildSetting(name))) continue;
             Command c;
             c.kind = "tool setting " + name;
             c.text = c.decides = v.text;
@@ -752,11 +754,11 @@ private:
         const std::string& n = a[at].t;
         const bool env = startsWith(n, "ENV{") && endsWith(n, "}");
         const std::string bare = env ? n.substr(4, n.size() - 5) : n;
-        if (env ? environmentSetting(bare) : buildSetting(n)) { setting(n, a, from); return; }
         size_t e = from;
         std::string raw;
         for (; e < a.size() && a[e].t != "CACHE" && a[e].t != "PARENT_SCOPE"; ++e) raw += (raw.empty() ? "" : ";") + a[e].t;
         const std::string v = join(a, from, e);
+        if (env ? environmentSetting(bare, v) : buildSetting(n)) { setting(n, a, from); return; }
         // what a triplet hands to every package
         if (startsWith(n, "VCPKG_CMAKE_CONFIGURE_OPTIONS")) handed(a, from, a.size(), n);
         if (n == "VCPKG_INSTALL_OPTIONS" && v.find("--overlay-") != std::string::npos) setting(n, a, from);
@@ -766,8 +768,8 @@ private:
         else if (n == "CMAKE_GENERATOR_TOOLSET" && ownToolset(v)) setting(n, a, from);
         else if (n == "CMAKE_VS_GLOBALS") { for (size_t i = from; i < e; ++i) if (toolProperty(lower(a[i].t.substr(0, a[i].t.find('='))))) setting(n, a, i); }
         else if (n == "CMAKE_REQUIRED_LIBRARIES") shell(n, spaced(raw), v, a[from].line);
-        else if (rawFlags(n)) shell(n, raw, v, a[from].line);
-        else if (env && bare == "MAKEFLAGS" && v.find('=') != std::string::npos) setting(n, a, from);
+        // CMake takes CFLAGS and the like over into its own variables
+        else if (rawFlags(n) || (env && endsWith(bare, "FLAGS"))) shell(n, raw, v, a[from].line);
         // another variable or a target says it somewhere else
         else if (moduleProgram(n) && !(e == from + 1 && wholeVar(a[from])) && v.find("::") == std::string::npos && !startsWith(v, "$<TARGET_FILE:")) setting(n, a, from);
     }
@@ -781,7 +783,7 @@ private:
         while (e < a.size() && a[e].t != "CACHE" && a[e].t != "PARENT_SCOPE") ++e;
         const std::string v = join(a, from, e);
         if (v.empty() || v == "\"\"") return;
-        if (Command* c = add("tool setting " + name, v, a[from].line)) c->decides = c->text;
+        if (Command* c = add("tool setting " + name, v, a[from].line, startsWith(name, "ExternalData_URL_") ? Command::Class::download : Command::Class::run)) c->decides = c->text;
     }
 
     void options(const Statement& c) {
@@ -875,6 +877,11 @@ private:
                 if (a[i].t == "CODE") inner("install(CODE)", a[i + 1]);
                 else if (a[i].t == "SCRIPT") add("install(SCRIPT)", a[i + 1].t, a[i].line);
             }
+        } else if (n == "doxygen_add_docs") {
+            // its settings can name programs, and so can the skeleton of Bison
+            for (size_t i = 1; i + 1 < a.size(); ++i) if (a[i].t == "CONFIG_FILE") if (Command* f = add(n, "CONFIG_FILE " + a[i + 1].t, a[i].line)) f->decides = a[i + 1].t;
+        } else if (n == "bison_target") {
+            for (size_t i = 3; i < a.size(); ++i) for (auto& w : words(a[i].t)) if (startsWith(w, "-S") || startsWith(w, "--skeleton")) { add(n, a[i].t, a[i].line); break; }
         } else if (n == "cmake_language" && a.size() > 1 && a[0].t == "SET_DEPENDENCY_PROVIDER") use("function " + lower(a[1].t), "cmake_language", c.line);
         else if (n == "cmake_language" && !a.empty()) {
             size_t i = 0;
@@ -951,6 +958,11 @@ private:
             shell(c.name, libraries ? spaced(x.t) : x.t, x.t, x.line);
         }
     }
+    // Files that MSBuild and make look for by themselves
+    static bool pickedUp(const std::string& path) {
+        const std::string n = lower(path.substr(path.find_last_of("/}") + 1));
+        return startsWith(n, "directory.build.") || startsWith(n, "directory.solution.") || startsWith(n, "directory.packages.") || n == "gnumakefile" || (endsWith(n, "proj") && n.find('.') != std::string::npos);
+    }
     static std::string spaced(std::string list) {
         std::replace(list.begin(), list.end(), ';', ' ');
         return list;
@@ -963,13 +975,21 @@ private:
         const Output o = output(c);
         if (o.to.empty() || tidy(o.from).empty()) return;
         const std::string kind = c.name == "file" ? "file(" + a[0].t + ")" : c.name;
-        if (o.to.find(".git/hooks") != std::string::npos || startsWith(o.to, "$ENV{HOME}") || startsWith(o.to, "$ENV{USERPROFILE}") || startsWith(o.to, "$ENV{APPDATA}") || startsWith(o.to, "~")) {
+        if (o.to.find(".git/hooks") != std::string::npos || endsWith(o.to, ".git/config") || startsWith(o.to, "$ENV{HOME}") || startsWith(o.to, "$ENV{USERPROFILE}") || startsWith(o.to, "$ENV{APPDATA}") || startsWith(o.to, "~")) {
             if (Command* f = add(kind, o.from + " " + o.to, c.line)) f->notes.push_back("not part of the build, but something else can run it from there");
             return;
         }
         if (!o.text) {
-            if (fileType(o.to) == FileType::cmake && !endsWith(o.from, "}") && unreadName(o.from))
-                if (Command* f = add(kind, o.from + " " + o.to, c.line)) f->notes.push_back("becomes CMake code, but its name is not one rsBuildRuns reads");
+            const bool code = fileType(o.to) == FileType::cmake;
+            if ((code || pickedUp(o.to)) && !endsWith(o.from, "}") && unreadName(o.from))
+                if (Command* f = add(kind, o.from + " " + o.to, c.line)) f->notes.push_back(std::string("becomes ") + (code ? "CMake" : "build") + " code, but its name is not one rsBuildRuns reads");
+            return;
+        }
+        if (pickedUp(o.to)) {
+            // what is in it, or all of it when a part is missing here
+            const Extracted read = fileType(o.to) == FileType::msbuild ? extract(o.to, o.from) : Extracted{};
+            if (o.more || !read.error.empty() || fileType(o.to) != FileType::msbuild) add(kind + " " + lower(o.to.substr(o.to.find_last_of("/}") + 1)), o.from, o.line);
+            else for (auto& x : read.commands) if (Command* f = add(kind + " " + x.kind, x.text, o.line, x.cls)) f->notes.push_back("written into " + tidy(o.to));
             return;
         }
         const bool cmake = fileType(o.to) == FileType::cmake;
@@ -1131,12 +1151,22 @@ bool buildSetting(const std::string& n) {
         "CMAKE_NM", "CMAKE_READELF", "CMAKE_ADDR2LINE", "CMAKE_TAPI", "CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND", "CMAKE_GENERATOR_INSTANCE", "CMAKE_STRIP", "CMAKE_MT", "CMAKE_DLLTOOL", "CMAKE_OBJCOPY", "CMAKE_OBJDUMP", "CMAKE_INSTALL_NAME_TOOL", "CMAKE_LINK_WHAT_YOU_USE_CHECK",
         "CMAKE_PROGRAM_PATH", "CMAKE_SYSTEM_PROGRAM_PATH", "CMAKE_VS_SDK_EXECUTABLE_DIRECTORIES", "GIT_EXECUTABLE", "CMAKE_PROJECT_TOP_LEVEL_INCLUDES", "CMAKE_PROJECT_INCLUDE", "CMAKE_PROJECT_INCLUDE_BEFORE",
         "CPACK_PRE_BUILD_SCRIPTS", "CPACK_POST_BUILD_SCRIPTS", "CPACK_INSTALL_SCRIPT", "CPACK_INSTALL_SCRIPTS", "CPACK_PROJECT_CONFIG_FILE",
-        "CPACK_INSTALL_COMMANDS", "CPACK_EXTERNAL_PACKAGE_SCRIPT", "CPACK_PROPERTIES_FILE"};
-    return ok.count(n) || startsWith(n, "ExternalData_CUSTOM_SCRIPT_") || startsWith(n, "FETCHCONTENT_SOURCE_DIR_") || startsWith(n, "CMAKE_USER_MAKE_RULES_OVERRIDE") || (startsWith(n, "CMAKE_") && toolName(n)) ||
+        "CPACK_INSTALL_COMMANDS", "CPACK_EXTERNAL_PACKAGE_SCRIPT", "CPACK_PROPERTIES_FILE",
+        // doxygen_add_docs writes them into the file that Doxygen reads, and Doxygen starts them
+        "DOXYGEN_INPUT_FILTER", "DOXYGEN_FILTER_PATTERNS", "DOXYGEN_FILTER_SOURCE_PATTERNS", "DOXYGEN_FILE_VERSION_FILTER", "DOXYGEN_DOT_PATH", "DOXYGEN_QHG_LOCATION", "DOXYGEN_HHC_LOCATION",
+        "DOXYGEN_LATEX_CMD_NAME", "DOXYGEN_MAKEINDEX_CMD_NAME", "DOXYGEN_PLANTUML_JAR_PATH", "DOXYGEN_DIA_PATH"};
+    return ok.count(n) || startsWith(n, "ExternalData_CUSTOM_SCRIPT_") || startsWith(n, "FETCHCONTENT_SOURCE_DIR_") || startsWith(n, "ExternalData_URL_") || (startsWith(n, "CPM_") && endsWith(n, "_SOURCE")) || startsWith(n, "CMAKE_USER_MAKE_RULES_OVERRIDE") || (startsWith(n, "CMAKE_") && toolName(n)) ||
         (startsWith(n, "CMAKE_PROJECT_") && (endsWith(n, "_INCLUDE") || endsWith(n, "_INCLUDE_BEFORE")));
 }
 
-bool environmentSetting(const std::string& n) {
+// Is there an option among them that names another makefile, runs $(shell) or sets a variable?
+static bool makeOptions(const std::string& v) {
+    if (v.find_first_of("=$") != std::string::npos) return true;
+    for (auto& w : words(v)) for (auto* o : {"-f", "-I", "-C", "-E", "--eval", "--file", "--makefile", "--directory", "--include-dir"}) if (startsWith(w, o)) return true;
+    return false;
+}
+
+bool environmentSetting(const std::string& n, const std::string& v) {
     static const Words ok{"CC", "CXX", "OBJC", "OBJCXX", "FC", "RC", "ASM", "ASM_NASM", "CUDACXX", "HIPCXX", "ISPC", "CSC", "SWIFTC", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES",
         // what a compiler, a shell, an interpreter or git loads or starts on its own
         "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_LIBRARY_PATH", "GCC_EXEC_PREFIX", "COMPILER_PATH", "CCACHE_COMPILER", "CCACHE_PREFIX", "RUSTC", "RUSTC_WRAPPER",
@@ -1144,8 +1174,27 @@ bool environmentSetting(const std::string& n) {
         "GIT_SSH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR", "GIT_ASKPASS", "SSH_ASKPASS",
         "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "HOME", "XDG_CONFIG_HOME", "PYTHONUSERBASE", "MAKEFILES", "PKG_CONFIG", "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER",
         "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "NUGET_PLUGIN_PATHS", "NUGET_NETCORE_PLUGIN_PATHS", "DEVELOPER_DIR",
+        "CCACHE_CONFIGPATH", "CCC_OVERRIDE_OPTIONS", "GCONV_PATH", "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES", "WGETRC", "CURL_HOME", "BROWSER", "PERL5DB", "PS4",
+        "GOENV", "GOROOT", "CARGO_HOME", "RUSTUP_HOME", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "RUSTDOC", "CARGO_BUILD_RUSTDOC",
+        // where find_package(Python3) and find_package(Java) look first, and then start what they find
+        "VIRTUAL_ENV", "CONDA_PREFIX", "JAVA_HOME",
+        // where packages come from
+        "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS", "PIP_CONFIG_FILE", "GOPROXY", "RUSTUP_DIST_SERVER",
         // a program that vcpkg fetches with, and where it takes finished packages from
         "X_VCPKG_ASSET_SOURCES", "VCPKG_BINARY_SOURCES"};
+    if (n == "MAKEFLAGS" || n == "GNUMAKEFLAGS" || n == "MFLAGS") return makeOptions(v);
+    if (n == "GOFLAGS") return v.find("-toolexec") != std::string::npos || v.find("-overlay") != std::string::npos || v.find("-modfile") != std::string::npos || v.find("-extld") != std::string::npos;
+    if (n.find("RUST") != std::string::npos && endsWith(n, "FLAGS")) return v.find("linker=") != std::string::npos || v.find("codegen-backend") != std::string::npos || !loadingOptions(v, true).empty();
+    if (startsWith(n, "CARGO_TARGET_") && (endsWith(n, "_LINKER") || endsWith(n, "_RUNNER"))) return true;
+    // a name such as nightly picks one that rustup knows
+    if (n == "RUSTUP_TOOLCHAIN") return v.find_first_of("/\\") != std::string::npos;
+    // ccache.conf lies in there and can name a program. One in the build folder is new and empty.
+    if (n == "CCACHE_DIR") return v.find("BINARY_DIR") == std::string::npos && v.find("binaryDir") == std::string::npos;
+    const std::string l = lower(n);
+    // npm takes them in both cases
+    for (auto* o : {"script_shell", "userconfig", "globalconfig", "registry", "node_options", "git"}) if (l == std::string("npm_config_") + o) return true;
+    // MSBuild and dotnet take every environment variable for a property
+    if (toolProperty(l) || l == "prebuildevent" || l == "postbuildevent") return true;
     return ok.count(n) || startsWith(n, "BASH_FUNC_") || startsWith(n, "GIT_CONFIG_KEY_") || startsWith(n, "GIT_CONFIG_VALUE_") || buildSetting(n);
 }
 
@@ -1168,7 +1217,7 @@ bool ownToolset(const std::string& toolset) { return lower(toolset).find("vctarg
 
 bool rawFlags(const std::string& n) {
     // the one for Java is a list of its own
-    return (startsWith(n, "CMAKE_") && !startsWith(n, "CMAKE_JAVA_") && (n.find("_FLAG") != std::string::npos || endsWith(n, "_COMPILER_ARG1") || endsWith(n, "_STANDARD_LIBRARIES"))) || n == "COMPILE_FLAGS" || startsWith(n, "LINK_FLAGS") || startsWith(n, "STATIC_LIBRARY_FLAGS");
+    return (startsWith(n, "CMAKE_") && !startsWith(n, "CMAKE_JAVA_") && (n.find("_FLAG") != std::string::npos || n.find("_COMPILE_OPTIONS_") != std::string::npos || endsWith(n, "_COMPILER_ARG1") || endsWith(n, "_STANDARD_LIBRARIES"))) || n == "COMPILE_FLAGS" || startsWith(n, "LINK_FLAGS") || startsWith(n, "STATIC_LIBRARY_FLAGS");
 }
 
 bool shellInFlags(const std::string& t) {

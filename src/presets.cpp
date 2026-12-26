@@ -24,7 +24,7 @@ void settings(const std::vector<std::string>& at, const std::string& v, int line
     const size_t deep = at[0] == "configurations" ? 3 : 1;
     if (field == "environments") {
         // [{"environment": "x", "PATH": "..."}]
-        if (at.size() == deep + 2 && environmentSetting(at.back())) add("setting environment " + at.back(), v, line);
+        if (at.size() == deep + 2 && environmentSetting(at.back(), v)) add("setting environment " + at.back(), v, line);
         return;
     }
     if (field == "variables" && at.size() == deep + 2) {
@@ -97,8 +97,9 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
             else for (auto& o : loadingOptions(v, rawFlags(at[3]))) add("compiler option", o, line);
         } else if (field == "environment" && at.size() == 4) {
             out.vars.add(at[3], v, line);
-            if (environmentSetting(at[3])) add("preset environment " + at[3], v, line);
+            if (environmentSetting(at[3], v)) add("preset environment " + at[3], v, line);
             else if (searchFolder(at[3])) search("preset environment " + at[3], at[3], v, line);
+            else if (endsWith(at[3], "FLAGS") && shellInFlags(v)) add("shell command in " + at[3], v, line);
             else for (auto& o : loadingOptions(v, endsWith(at[3], "FLAGS"))) add("compiler option", o, line);
         } else if (field == "nativeToolOptions" && at.size() == 4) {
             // the file of make -f is the next one
