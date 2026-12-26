@@ -108,7 +108,7 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
     auto cacheVariable = [&](const std::string& kind, const std::string& n, const std::string& v, int line) {
         if (buildSetting(n) || endsWith(n, "_EXECUTABLE") || handsOn(n, v) || uncheckedSetting(n, v)) add(kind + n, v, line);
         else if (n.find("_OUTPUT_DIRECTORY") != std::string::npos) { if (runsThere(v) || gitFolder(v)) add("folder for the product " + n, v, line); }
-        else if (n == "CMAKE_INSTALL_PREFIX" || (startsWith(n, "CMAKE_INSTALL_") && endsWith(n, "DIR"))) { if (runsThere(v)) add("folder for the installation " + n, v, line); }
+        else if (n == "CMAKE_INSTALL_PREFIX" || (startsWith(n, "CMAKE_INSTALL_") && endsWith(n, "DIR"))) { if (runsThere(v) || gitFolder(v)) add("folder for the installation " + n, v, line); }
         else if (packageCommand(n, v)) add(kind + n, v, line);
         else if (searchFolder(n)) search(kind + n, n, v, line);
         else if (n == "FETCHCONTENT_BASE_DIR") { if (Command* c = add("folder of fetched projects", v, line)) { c->need = Command::Need::outside; c->built = false; } }
@@ -154,9 +154,10 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
             }
         }
         else if (field == "targets" && (at.size() == 3 || at.size() == 4)) out.cache.push_back({"a build preset", line, "target " + v, path, Value::Scope::cache});
-        else if (field == "variables" && at.size() == 4) { if (buildSetting(at[3])) add("preset setting " + at[3], v, line); }
+        else if (field == "variables" && at.size() == 4) { if (buildSetting(at[3]) || packageCommand(at[3], v)) add("preset setting " + at[3], v, line); }
         else if (at.size() == 3 && (field == "toolchainFile" || field == "cmakeExecutable" || field == "configFile")) add("preset " + field, v, line);
-        else if (at.size() == 3 && field == "installDir" && runsThere(v)) add("folder for the installation in a preset", v, line);
+        else if (at.size() == 3 && field == "installDir" && (runsThere(v) || gitFolder(v))) add("folder for the installation in a preset", v, line);
+        else if ((field == "binaryDir" || field == "packageDirectory" || field == "graphviz" || (field == "trace" && at.size() == 4 && at[3] == "redirect")) && (runsThere(v) || (field.back() != 'z' && gitFolder(v)))) add("preset " + field, v, line);
         else if (field == "toolset" && (at.size() == 3 || (at.size() == 4 && at[3] == "value"))) { if (ownToolset(v)) add("preset toolset", v, line); }
         else if (field == "cacheVariables" && (at.size() == 4 || (at.size() == 5 && at[4] == "value"))) {
             out.cache.push_back({tidy(v), line, at[3], path, Value::Scope::cache});
