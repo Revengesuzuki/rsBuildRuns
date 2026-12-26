@@ -35,7 +35,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v0.9.0
+      - uses: Revengesuzuki/rsBuildRuns@v0.10.0
 ```
 
 New commands show up on the changed lines and in the job summary, and the step fails so that somebody looks. With `report-only: true` it lists them and passes. On events other than `pull_request`, set `base` and `head` yourself.
@@ -68,15 +68,17 @@ A file that cannot be read never counts as clean.
 
 **Solutions** (`.sln`, `.slnx`): projects outside the repository, and projects in a file whose name does not say that it is one.
 
-**CMake** (`CMakeLists.txt`, `.cmake`, `.cmake.in`): `execute_process`, `add_custom_command`, `add_custom_target`, `try_run`, `check_c_source_runs` and its relatives, `file(DOWNLOAD)`, `FetchContent`, `ExternalProject`, CPM, `install(CODE)`, `cmake_language`, CMake code written with `file(WRITE)` or `file(GENERATE)` or copied from a file with another ending, git hooks and files that are put into the home folder, `add_subdirectory` and `include` with a path that leads out of the repository or into the build folder, `include` of a file that does not look like CMake code, folders outside the repository in `CMAKE_MODULE_PATH`, `CMAKE_PREFIX_PATH`, `<package>_DIR` or `find_package` itself, a folder inside it when `find_program` finds something there, and settings that swap the compiler, a launcher, the linker or the toolchain file. It says so when a download has no hash or follows a branch.
+**CMake** (`CMakeLists.txt`, `.cmake`, `.cmake.in`): `execute_process`, `add_custom_command`, `add_custom_target`, `try_run`, `check_c_source_runs` and its relatives, `file(DOWNLOAD)`, `FetchContent`, `ExternalProject`, CPM, `install(CODE)`, `cmake_language`, CMake code written with `file(WRITE)` or `file(GENERATE)` or copied from a file with another ending, git hooks files that are put into the home folder or into the settings of the clone, files that MSBuild or make look for by themselves such as `Directory.Build.targets`, `add_subdirectory` and `include` with a path that leads out of the repository or into the build folder, `include` of a file that does not look like CMake code, folders outside the repository in `CMAKE_MODULE_PATH`, `CMAKE_PREFIX_PATH`, `<package>_DIR` or `find_package` itself, a folder inside it when `find_program` finds something there, and settings that swap the compiler, a launcher, the linker or the toolchain file. The programs that Doxygen starts and the addresses of `ExternalData` count as well. It says so when a download has no hash or follows a branch.
 
 **CMake presets** (`CMakePresets.json`, `CMakeUserPresets.json`, other `.json` files with `preset` in their path, and `CMakeSettings.json`): toolchain files, and the cache and environment variables that pick a compiler, a launcher or another tool, or bring in more CMake code. A value it gives to a variable of your CMake files is followed there.
 
-In all of them, options that load a plugin into the compiler, pick another linker or name a folder or file from which the compiler takes its own parts. Flags with a `;` or a backtick in them count too when CMake hands them to a shell.
+In all of them, options that load a plugin into the compiler, pick another linker or name a folder or file from which the compiler takes its own parts. Flags with a `;` or a backtick in them count too when CMake hands them to a shell. So do environment variables that make a compiler, a shell, an interpreter or a package manager start something else or take its settings, packages or parts from another place, such as `PATH`, `OPENSSL_CONF`, `PIP_INDEX_URL` or a linker in `RUSTFLAGS`.
 
 **Xcode** (`project.pbxproj`, `.xcconfig`, `.xcscheme`, workspaces, `Package.resolved`): script phases, build rules with a script, targets with a build tool of their own, scripts before and after an action of a scheme, a command file for the debugger, plug-ins of Swift packages, build settings that swap the compiler, the linker or another tool, options for the compiler, also those of a single source file, settings files and projects outside the repository. A setting that a script uses is followed, for the target the script belongs to.
 
-**vcpkg** (`vcpkg.json`, `vcpkg-configuration.json`): registries other than Microsoft's, the packages that come from each of them, `overlay-ports` and `overlay-triplets`. In a `portfile.cmake` also `vcpkg_from_github` and its relatives, `vcpkg_download_distfile` and `vcpkg_execute_required_process`.
+**Swift packages** (`Package.swift` and those for one version of Swift, `mirrors.json`, `registries.json`): build plug-ins and macros, finished libraries that are downloaded, options for the compiler and linker in `unsafeFlags`, packages in a folder outside the repository, other addresses for packages, and calls such as `Process()` or `system()` in the manifest itself, which run as soon as the package is looked at.
+
+**vcpkg** (`vcpkg.json`, `vcpkg-configuration.json`): registries other than Microsoft's or another branch of it, the packages that come from each of them, `overlay-ports` and `overlay-triplets`. In a `portfile.cmake` also `vcpkg_from_github` and its relatives, `vcpkg_download_distfile` and `vcpkg_execute_required_process`.
 
 **Unreal** (`.uproject`, `.uplugin`): `PreBuildSteps`, `PostBuildSteps` and plugin folders outside the repository.
 
@@ -94,9 +96,10 @@ Some things are listed below the findings and do not fail the check:
 - the same for packages of Swift and vcpkg. For Swift that is the address, and the commit in `Package.resolved` when it has one
 - a .NET tool that is new or has another version, when no build file starts it
 - a changed file that an unchanged command runs: a script, a program without an ending, the text file a command is read from, a file with options for the compiler, or the source of a program that the build makes first
+- changed or new files in the libraries of such a program, in one line for each program
 - the same command under a different condition
 - something that decides whether an unchanged command runs: an option or property in the condition around it, or around the `include`, `Import` or `add_subdirectory` of its file, a target that something names for the first time, a function that is called for the first time
-- a version number, an on/off value or one more source file handed to a program
+- a version number, an on/off value, one more source file, or one more data file of a kind that a list already has, handed to a program
 - a variable that holds the program and has lost one of its values, or has the same ones in another order
 - a package source that fewer packages have to come from
 - file work such as `cmake -E copy` or unpacking an archive, and commands that only moved
@@ -109,29 +112,29 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - When the program or address depends on something only known while the build runs, the command is marked `cannot tell`.
 - It does not work out which branch of an `if` is taken. A variable set in three places has three possible values, and a change to any of them is reported.
 - A second copy of a command that is already in the same file is not reported.
-- A changed script is only noticed when the command names it. What the script itself starts is not followed. Of a program that the build makes and runs, its own source files count, those of the libraries in it do not.
+- A changed script is only noticed when the command names it. What the script itself starts is not followed. Of a program that the build makes and runs, its own source files and those of the libraries in it are listed. What `file(GLOB)` puts into a library is not known here.
 - Commands that come with a NuGet package, a fetched project or a submodule are not read. Another version of the .NET SDK in `global.json` is not mentioned.
 - A .NET tool that only a script starts is listed, not counted, because the script is not read.
 - For a command that was there before, only on/off values, numbers and single words are looked at in its condition. If it waits for a file to exist or for a version such as `3.20`, nothing says that it can run now.
 - `find_package`, and `include` of a name that CMake looks up, can run code that is installed on your computer. Only a new folder to look in is reported, and not when it is below `/usr`, `/opt/homebrew` or `/opt/local`. A path that starts with a variable nothing here sets is not reported either.
 - `RunCommand` and other settings for `dotnet run` are left out, they do not build anything.
-- Which target or scheme of Xcode somebody builds is not known, so a script phase counts in all of them. What Xcode only does when it starts or tests the finished program is left out, apart from the scripts and the debugger file of a scheme. `Package.swift` and the plug-ins of packages are not read.
+- Which target or scheme of Xcode somebody builds is not known, so a script phase counts in all of them. What Xcode only does when it starts or tests the finished program is left out, apart from the scripts and the debugger file of a scheme. Test plans are not read for the same reason. `Package.swift` is a program, and only the calls named above are read in it. An address or a name that it puts together is printed as it is written. The sources of plug-ins and macros are not read.
 - Shell or Python scripts are not read. When a build file writes one, its text is compared like the value of a variable.
 - `Build.cs` and `Target.cs` are named when they change, not analysed. Makefiles, Gradle, Meson, Bazel and package manager scripts are not read at all.
 - `add_test` is left out. It runs with the tests, not with the build. `gtest_discover_tests` does run the test program during the build, and is not mentioned either.
 
 ## Tried on
 
-The numbers are from December 2026, on about one year of history of 243 public projects, most of them in C++ or C#, in the ninth group also Swift and Objective-C. Nothing was built, only read. All groups but the first were set aside and only used once that version was finished.
+The numbers are from December 2026, on about one year of history of 270 public projects, most of them in C++ or C#, in the ninth and tenth group also Swift and Objective-C. Nothing was built, only read. All groups but the first were set aside and only used once that version was finished.
 
-| | First 27 (0.2.0) | Second 27 (0.2.0) | Third 27 (0.3.0) | Fourth 27 (0.4.0) | Fifth 27 (0.5.0) | Sixth 27 (0.6.0) | Seventh 27 (0.7.0) | Eighth 27 (0.8.0) | Ninth 27 (0.9.0) |
-|---|---|---|---|---|---|---|---|---|---|
-| Commits that touch a build file | 4,381 | 2,583 | 1,853 | 2,912 | 1,705 | 3,218 | 6,440 | 3,015 | 5,139 |
-| Of those, commits with a new or changed command | 397 (9.1%) | 151 (5.8%) | 161 (8.7%) | 204 (7.0%) | 257 (15.1%) | 93 (2.9%) | 463 (7.2%) | 301 (10.0%) | 106 (2.1%) |
-| Findings | 879 | 375 | 386 | 560 | 483 | 185 | 957 | 603 | 177 |
-| Downloads among them | 423 | 90 | 49 | 122 | 233 | 34 | 193 | 126 | 6 |
-| Findings where only a variable changed | 126 | 55 | 39 | 166 | 135 | 44 | 214 | 152 | 23 |
-| Marked `cannot tell` | 62 | 64 | 81 | 51 | 51 | 26 | 154 | 16 | 7 |
+| | First 27 (0.2.0) | Second 27 (0.2.0) | Third 27 (0.3.0) | Fourth 27 (0.4.0) | Fifth 27 (0.5.0) | Sixth 27 (0.6.0) | Seventh 27 (0.7.0) | Eighth 27 (0.8.0) | Ninth 27 (0.9.0) | Tenth 27 (0.10.0) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Commits that touch a build file | 4,381 | 2,583 | 1,853 | 2,912 | 1,705 | 3,218 | 6,440 | 3,015 | 5,139 | 3,304 |
+| Of those, commits with a new or changed command | 397 (9.1%) | 151 (5.8%) | 161 (8.7%) | 204 (7.0%) | 257 (15.1%) | 93 (2.9%) | 463 (7.2%) | 301 (10.0%) | 106 (2.1%) | 380 (11.5%) |
+| Findings | 879 | 375 | 386 | 560 | 483 | 185 | 957 | 603 | 177 | 1,038 |
+| Downloads among them | 423 | 90 | 49 | 122 | 233 | 34 | 193 | 126 | 6 | 477 |
+| Findings where only a variable changed | 126 | 55 | 39 | 166 | 135 | 44 | 214 | 152 | 23 | 149 |
+| Marked `cannot tell` | 62 | 64 | 81 | 51 | 51 | 26 | 154 | 16 | 7 | 132 |
 
 One project in the first group updates its extensions through its own download function and makes up a third of those findings. In the fourth, one commit that brought in a copy of another project makes up 163. In the fifth, 72 of the 257 commits belong to one project that raises the version numbers of its downloads all the time. On one commit of that group the program crashed at first, and the numbers are from after the fix.
 
@@ -142,6 +145,8 @@ In the seventh, one project makes up a third of the commits and of the findings,
 In the eighth, one commit that brought in a copy of build files makes up 68 findings. Eight were projects outside the repository in a solution, and 20 times a changed file was named that an unchanged command runs.
 
 The ninth group was picked for Xcode and vcpkg. 73 of its findings in 54 commits are in files of Xcode, most of them script phases. One project makes up a third of the commits. New versions of packages were listed for 400 commits, about two lines each. Plug-ins, the options of single files and a few more settings were added after that, which changed nothing in the table.
+
+The tenth group was picked for `Package.swift`. 418 of its findings in 126 commits are in files of Swift packages, and 346 of those are the finished libraries that one project publishes and names with every release. Another project makes up 298 of the rest. For 11 commits a changed file in the libraries of a program that the build runs was listed. The rule for data files in a list and the name in front of a finished library came after a first look at the group. The numbers are with them, and the name made 19 findings more.
 
 What decides whether an unchanged command runs changed in 15 commits of the fifth group, in 6 of the sixth and in 27 of the seventh.
 
@@ -156,19 +161,23 @@ From each group that was set aside, 50 findings were picked at random and read o
 - In the eighth, 43 were. Five were a longer list of `.msg` files for a script and one was a shorter list of `.yaml` files. One was a folder said to be outside the repository that is not. All three kinds are fixed, which leaves 555 findings in 265 commits.
 - In the ninth, 44 were. Five were a longer list of tests, from which a list of commands is made, and one was a longer list of data files for a script.
 
+- In the tenth, 45 were. Four were properties that a project sets for a `.targets` file it shares with others, and one was a new checksum for a script.
+
 That says nothing about whether anyone would have minded.
 
 ## What it misses
 
-To see what gets past it, `tests/misses.cpp` puts a new or changed command into the build files of a real project, one at a time and in memory only. On the eighth group that made 1,522 changes of 22 kinds, such as a new `Exec`, another program in a variable or another download address. 1,405 were findings, 111 were new packages listed by name, and one was another folder for a command that only copies. Five went unseen, all in project files of another tool that end in `proj` and were taken for MSBuild. They are left alone now. Of the 4,426 changes to the three groups before, one had gone unseen, with the versions of that time. On the ninth group it made 847 changes, now also to files of Xcode and vcpkg. 771 were findings, 75 were new packages listed by name, one was another folder for a command that only copies, and none went unseen.
+To see what gets past it, `tests/misses.cpp` puts a new or changed command into the build files of a real project, one at a time and in memory only. On the eighth group that made 1,522 changes of 22 kinds, such as a new `Exec`, another program in a variable or another download address. 1,405 were findings, 111 were new packages listed by name, and one was another folder for a command that only copies. Five went unseen, all in project files of another tool that end in `proj` and were taken for MSBuild. They are left alone now. Of the 4,426 changes to the three groups before, one had gone unseen, with the versions of that time. On the ninth group it made 847 changes, now also to files of Xcode and vcpkg. 771 were findings, 75 were new packages listed by name, one was another folder for a command that only copies, and none went unseen. On the tenth it made 1,428, of 30 kinds and also to `Package.swift`: 1,334 findings, 90 new packages, 4 were another folder for a command that only copies or unpacks, and none went unseen.
 
-Those are plain changes. The same file has a list of 376 ways to hide a command. Version 0.3.0 found 32 of the first 59. After it had been changed for those, it found 17 of 29 new ones. The next 14 are mostly about a command that was there and did not run. When they were written, 2 were found, 5 were listed and 7 were missed. The next 18 are about .NET tools, folders outside the repository and package versions, and version 0.5.0 missed all of them. Of the 60 after that, version 0.6.0 found one.
+Those are plain changes. The same file has a list of 441 ways to hide a command. Version 0.3.0 found 32 of the first 59. After it had been changed for those, it found 17 of 29 new ones. The next 14 are mostly about a command that was there and did not run. When they were written, 2 were found, 5 were listed and 7 were missed. The next 18 are about .NET tools, folders outside the repository and package versions, and version 0.5.0 missed all of them. Of the 60 after that, version 0.6.0 found one.
 
 The next 129 were written with the source at hand, looking for what it does not read. They are about properties of targets, files that become build code under another name, more ways to fill a variable, solutions, and what git, make and the modules of CMake start on their own. Version 0.7.0 found 2 of the first 109. After the program had been changed for those, it found none of the other 20 and listed 4. Except for the few that need Visual Studio, Xcode, clang or Unreal, all ways from the 121st to the 309th were tried with CMake 3.28 or the .NET SDK 10 first, to see that something runs.
 
-The last 67 are about Xcode and vcpkg. Version 0.8.0 reads neither and found 2 of the first 55, both in a CMake file. After the program had been changed for those, it found 4 of the other 12. Most of the 22 for vcpkg were tried with vcpkg itself to see that something runs. The 45 for Xcode were not tried, there was no Mac to do it on. They were written from the source of its build system and from projects that use the same things.
+The next 67 are about Xcode and vcpkg. Version 0.8.0 reads neither and found 2 of the first 55, both in a CMake file. After the program had been changed for those, it found 4 of the other 12. Most of the 22 for vcpkg were tried with vcpkg itself to see that something runs. The 45 for Xcode were not tried, there was no Mac to do it on. They were written from the source of its build system and from projects that use the same things.
 
-Now it finds 332 of all 376. Another 41 are listed without failing the check, three of them as new packages, and three are missed. They are among the points above. Each new list found holes, so somebody who looks for a 377th way will probably find one.
+The last 65 are about environment variables, Doxygen, Swift packages and files that other tools look for by themselves. Version 0.9.0 found 3 of them and missed the other 62. 55 were tried first, on Linux with CMake 3.28, the .NET SDK 10, Swift 6.2 and the programs they are about. The other ten need Xcode, a registry or a finished library to fetch.
+
+Now it finds 394 of all 441. Another 45 are listed without failing the check, five of them as new packages, and two are missed. They are among the points above. Each new list found holes, so somebody who looks for a 442nd way will probably find one.
 
 The tests pass on Linux, Windows and macOS. The numbers above come from Linux, and the action has only been tried on an Ubuntu runner, where it compiled the program. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page has not been tried yet. That is enough for Windows projects too, because the files are read and never built.
 
