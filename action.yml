@@ -3,7 +3,7 @@
 # Additional terms: see NOTICE
 
 name: rsBuildRuns
-description: Lists the commands and downloads a pull request adds to MSBuild, CMake and Unreal build files.
+description: Lists the commands and downloads a pull request adds to MSBuild, CMake, Xcode, vcpkg and Unreal build files.
 author: Revengesuzuki
 branding:
   icon: terminal
