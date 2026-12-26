@@ -149,6 +149,14 @@ struct Lexer {
     }
 };
 
+bool off(const std::string& value) {
+    const std::string l = lower(tidy(value));
+    return l == "0" || l == "off" || l == "no" || l == "false" || l == "n";
+}
+
+bool endsWithAny(const std::string& t, std::initializer_list<const char*> tails) {
+    return std::any_of(tails.begin(), tails.end(), [&](const char* e) { return endsWith(t, e); });
+}
 std::string shown(const Arg& a) {
     if (a.t.empty()) return "\"\"";
     if (a.quoted && a.t.find_first_of(" \t\n;") != std::string::npos) return "\"" + a.t + "\"";
@@ -597,7 +605,8 @@ private:
         bool hash = false, noTls = false, var = false;
         for (size_t i = 2; i < a.size(); ++i) {
             if (i + 1 < a.size() && (a[i].t == "EXPECTED_HASH" || a[i].t == "EXPECTED_MD5")) { hash = true; text += " " + a[i].t + " " + shown(a[i + 1]); }
-            if (i + 1 < a.size() && a[i].t == "TLS_VERIFY" && (a[i + 1].t == "OFF" || a[i + 1].t == "0" || a[i + 1].t == "FALSE")) noTls = true;
+            if (i + 1 < a.size() && a[i].t == "TLS_VERIFY" && (off(a[i + 1].t) || a[i + 1].t.find("${") != std::string::npos)) { noTls = off(a[i + 1].t); text += " TLS_VERIFY " + shown(a[i + 1]); }
+            if (i + 1 < a.size() && a[i].t == "TLS_CAINFO") text += " TLS_CAINFO " + shown(a[i + 1]);
             if (i > 2 && wholeVar(a[i])) var = true;
         }
         Command* c = add("file(DOWNLOAD)", text, a[1].line, Command::Class::download);
@@ -608,18 +617,20 @@ private:
 
     // What the portfile of a vcpkg package fetches
     void portSource(const Statement& c) {
-        std::string text, url;
+        std::string text, url, patches;
         bool hash = false;
         int line = c.line;
         for (size_t i = 0; i + 1 < c.a.size(); ++i) {
             const std::string& w = c.a[i].t;
             if (w == "SHA512") { hash = c.a[i + 1].t != "0"; continue; }
+            // they change what is built from the sources
+            if (w == "PATCHES") for (size_t k = i + 1; k < c.a.size() && endsWithAny(c.a[k].t, {".patch", ".diff", "}"}); ++k) patches += " " + shown(c.a[k]);
             const bool from = w == "REPO" || w == "URL" || w == "URLS";
             if (!from && w != "REF" && w != "GITHUB_HOST" && w != "GITLAB_URL" && w != "FETCH_REF" && w != "FILENAME") continue;
             if (from) { url = c.a[i + 1].t; line = c.a[i].line; }
             if (from || w != "FILENAME" || startsWith(c.name, "vcpkg_from")) text += (text.empty() ? "" : " ") + shown(c.a[i + 1]);
         }
-        Command* k = add(c.name, text, line, Command::Class::download);
+        Command* k = add(c.name, text + (patches.empty() ? "" : " PATCHES" + patches), line, Command::Class::download);
         if (url.find("://") != std::string::npos) sourceNotes(k, url);
         // a commit is its own hash
         if (k && !hash && c.name != "vcpkg_from_git") k->notes.push_back("no hash to check it against");
@@ -636,7 +647,7 @@ private:
             // superbuilds hand the build folder to every project, so only other folders count
             if (searchFolder(n)) { search(kind + " setting " + n, n, a[i].t, value, a[i].line, "", false); continue; }
             // passing the own compiler on is what everybody does
-            if ((!buildSetting(n) || a[i].t.find("${" + n + "}") != std::string::npos) && load.empty()) continue;
+            if (((!buildSetting(n) && !uncheckedSetting(n, value)) || a[i].t.find("${" + n + "}") != std::string::npos) && load.empty()) continue;
             if (Command* c = add(kind + " setting " + n, a[i].t, a[i].line)) c->decides = c->text;
         }
     }
@@ -669,7 +680,7 @@ private:
                 }
                 if (w == "GIT_TAG") tag = a[i + 1].t;
                 if (w == "URL_HASH" || w == "URL_MD5") hash = true;
-                if (source || w == "GIT_TAG" || w == "URL_HASH" || w == "URL_MD5" || w == "SVN_REVISION" || w == "HG_TAG" || w == "CVS_TAG" || w == "VERSION" || w == "GIT_CONFIG" || w == "PATCHES")
+                if (source || w == "GIT_TAG" || w == "URL_HASH" || w == "URL_MD5" || w == "SVN_REVISION" || w == "HG_TAG" || w == "CVS_TAG" || w == "VERSION" || w == "GIT_CONFIG" || w == "PATCHES" || (w == "TLS_VERIFY" && (off(a[i + 1].t) || a[i + 1].t.find("${") != std::string::npos)) || w == "TLS_CAINFO")
                     text += (text.empty() ? "" : " ") + w + " " + join(a, i + 1, e);
                 if (w == "SOURCE_DIR") { local = true; folder = i + 1; }
                 if (w == "OPTIONS" || w == "CMAKE_ARGS" || endsWith(w, "CACHE_ARGS") || w == "CMAKE_CACHE_DEFAULT_ARGS") handed(a, i + 1, e, kind);
@@ -760,10 +771,10 @@ private:
         std::string raw;
         for (; e < a.size() && a[e].t != "CACHE" && a[e].t != "PARENT_SCOPE"; ++e) raw += (raw.empty() ? "" : ";") + a[e].t;
         const std::string v = join(a, from, e);
-        if (env ? environmentSetting(bare, v) : buildSetting(n)) { setting(n, a, from); return; }
+        if (env ? environmentSetting(bare, v) : buildSetting(n) || uncheckedSetting(n, v)) { setting(n, a, from); return; }
         // what a triplet hands to every package
         if (startsWith(n, "VCPKG_CMAKE_CONFIGURE_OPTIONS")) handed(a, from, a.size(), n);
-        if (n == "VCPKG_INSTALL_OPTIONS" && v.find("--overlay-") != std::string::npos) setting(n, a, from);
+        if (n == "VCPKG_INSTALL_OPTIONS" && vcpkgOptions(v)) setting(n, a, from);
         if (searchFolder(bare)) search("search folder " + n, bare, v, v, a[from].line, "", !startsWith(bare, "PKG_"));
         else if (n == "FETCHCONTENT_BASE_DIR") path("folder of fetched projects", v, a[from].line, false);
         else if (const std::string package = packageOf(bare); !package.empty()) search("search folder " + n, bare, v, v, a[from].line, package);
@@ -785,7 +796,11 @@ private:
         while (e < a.size() && a[e].t != "CACHE" && a[e].t != "PARENT_SCOPE") ++e;
         const std::string v = join(a, from, e);
         if (v.empty() || v == "\"\"") return;
-        if (Command* c = add("tool setting " + name, v, a[from].line, startsWith(name, "ExternalData_URL_") ? Command::Class::download : Command::Class::run)) c->decides = c->text;
+        Command* c = add("tool setting " + name, v, a[from].line, startsWith(name, "ExternalData_URL_") ? Command::Class::download : Command::Class::run);
+        if (!c) return;
+        c->decides = c->text;
+        // the compiler of another language, which says nothing new as long as nobody sets that one
+        if (e == from + 1 && wholeVar(a[from]) && toolName(a[from].t.substr(2, a[from].t.size() - 3))) c->need = Command::Need::value;
     }
 
     void options(const Statement& c) {
@@ -818,6 +833,12 @@ private:
         auto& a = c.a;
         const std::string& n = c.name;
         options(c);
+        // the first words for the shell in front of configure
+        if (startsWith(n, "vcpkg_")) for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i].t == "PRERUN_SHELL") if (Command* k = add(n + " PRERUN_SHELL", a[i + 1].t, a[i].line)) k->decides = k->text;
+        // [binaries] of the file that Meson reads
+        if (startsWith(n, "vcpkg_")) for (size_t i = 0; i < a.size(); ++i) if (a[i].t.find(" = [") != std::string::npos && i && std::any_of(a.begin(), a.begin() + static_cast<long>(i), [](const Arg& x) { return x.t == "ADDITIONAL_BINARIES"; }))
+            if (Command* k = add(n + " ADDITIONAL_BINARIES", a[i].t, a[i].line)) k->decides = k->text;
+        if (n == "vcpkg_replace_string" && a.size() > 2 && startsCode(a[2].t)) inner(n, a[2]);
         rawText(c);
         files(c);
         if (n == "execute_process") commands(c, executeWords, 0);
@@ -844,6 +865,11 @@ private:
         else if (n == "externalproject_add_step") commands(c, stepWords, 0);
         else if (n == "vcpkg_execute_required_process" || n == "vcpkg_execute_build_process" || n == "vcpkg_execute_required_process_repeat" || n == "vcpkg_execute_in_download_mode") commands(c, portWords, 0);
         else if (n == "vcpkg_from_github" || n == "vcpkg_from_gitlab" || n == "vcpkg_from_bitbucket" || n == "vcpkg_from_sourceforge" || n == "vcpkg_from_git" || n == "vcpkg_download_distfile") portSource(c);
+        else if (n == "vcpkg_cmake_configure" || n == "vcpkg_configure_cmake") handed(a, 0, a.size(), n);
+        else if (n == "vcpkg_acquire_msys") {
+            for (size_t i = 0; i < a.size(); ++i) if (a[i].t.find("://") != std::string::npos) add(n, shown(a[i]) + (i + 1 < a.size() ? " " + shown(a[i + 1]) : ""), a[i].line, Command::Class::download);
+        }
+        else if (n == "x_vcpkg_get_python_packages" || n == "vcpkg_get_python_packages") add(n, join(a, 0, a.size()), c.line, Command::Class::download);
         else if (n == "cmake_instrumentation") {
             static const Words words{"API_VERSION", "DATA_VERSION", "HOOKS", "OPTIONS", "QUERIES", "CALLBACK", "CUSTOM_CONTENT"};
             for (size_t i = 0; i < a.size(); ++i) if (a[i].t == "CALLBACK") {
@@ -1160,7 +1186,7 @@ bool toolName(const std::string& n) {
 }
 
 bool buildSetting(const std::string& n) {
-    static const Words ok{"CMAKE_TOOLCHAIN_FILE", "VCPKG_CHAINLOAD_TOOLCHAIN_FILE", "VCPKG_OVERLAY_PORTS", "VCPKG_OVERLAY_TRIPLETS", "CMAKE_MAKE_PROGRAM", "CMAKE_LINKER", "CMAKE_AR", "CMAKE_RANLIB",
+    static const Words ok{"CMAKE_TOOLCHAIN_FILE", "VCPKG_CHAINLOAD_TOOLCHAIN_FILE", "VCPKG_OVERLAY_PORTS", "VCPKG_OVERLAY_TRIPLETS", "VCPKG_POST_PORTFILE_INCLUDES", "CMAKE_TLS_CAINFO", "CMAKE_MAKE_PROGRAM", "CMAKE_LINKER", "CMAKE_AR", "CMAKE_RANLIB",
         "CMAKE_NM", "CMAKE_READELF", "CMAKE_ADDR2LINE", "CMAKE_TAPI", "CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND", "CMAKE_GENERATOR_INSTANCE", "CMAKE_STRIP", "CMAKE_MT", "CMAKE_DLLTOOL", "CMAKE_OBJCOPY", "CMAKE_OBJDUMP", "CMAKE_INSTALL_NAME_TOOL", "CMAKE_LINK_WHAT_YOU_USE_CHECK",
         "CMAKE_PROGRAM_PATH", "CMAKE_SYSTEM_PROGRAM_PATH", "CMAKE_VS_SDK_EXECUTABLE_DIRECTORIES", "GIT_EXECUTABLE", "CMAKE_PROJECT_TOP_LEVEL_INCLUDES", "CMAKE_PROJECT_INCLUDE", "CMAKE_PROJECT_INCLUDE_BEFORE",
         "CPACK_PRE_BUILD_SCRIPTS", "CPACK_POST_BUILD_SCRIPTS", "CPACK_INSTALL_SCRIPT", "CPACK_INSTALL_SCRIPTS", "CPACK_PROJECT_CONFIG_FILE",
@@ -1177,6 +1203,13 @@ static bool makeOptions(const std::string& v) {
     if (v.find_first_of("=$") != std::string::npos) return true;
     for (auto& w : words(v)) for (auto* o : {"-f", "-I", "-C", "-E", "--eval", "--file", "--makefile", "--directory", "--include-dir"}) if (startsWith(w, o)) return true;
     return false;
+}
+
+bool uncheckedSetting(const std::string& n, const std::string& v) {
+    // git asks only whether it is there
+    if (n == "GIT_SSL_NO_VERIFY") return true;
+    const std::string l = lower(n);
+    return (n == "CMAKE_TLS_VERIFY" || n == "NODE_TLS_REJECT_UNAUTHORIZED" || n == "PYTHONHTTPSVERIFY" || l == "npm_config_strict_ssl" || n == "YARN_ENABLE_STRICT_SSL" || n == "GOSUMDB" || n == "DOTNET_NUGET_SIGNATURE_VERIFICATION") && off(v);
 }
 
 bool environmentSetting(const std::string& n, const std::string& v) {
@@ -1197,7 +1230,11 @@ bool environmentSetting(const std::string& n, const std::string& v) {
         "UV_INDEX_URL", "UV_DEFAULT_INDEX", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_CONFIG_FILE", "COREPACK_NPM_REGISTRY", "YARN_REGISTRY", "NUGET_PACKAGES", "CCACHE_REMOTE_STORAGE", "CCACHE_SECONDARY_STORAGE",
         "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS", "PIP_CONFIG_FILE", "GOPROXY", "RUSTUP_DIST_SERVER",
         // a program that vcpkg fetches with, and where it takes finished packages from
-        "X_VCPKG_ASSET_SOURCES", "VCPKG_BINARY_SOURCES"};
+        "X_VCPKG_ASSET_SOURCES", "VCPKG_BINARY_SOURCES", "VCPKG_DEFAULT_BINARY_CACHE", "VCPKG_NUGET_REPOSITORY", "X_VCPKG_REGISTRIES_CACHE", "VCPKG_DOWNLOADS", "VCPKG_ROOT",
+        // who is believed when a server shows its certificate
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "PIP_CERT", "NODE_EXTRA_CA_CERTS", "CARGO_HTTP_CAINFO",
+        "PIP_TRUSTED_HOST", "UV_INSECURE_HOST", "GOINSECURE"};
+    if (uncheckedSetting(n, v)) return true;
     if (n == "MAKEFLAGS" || n == "GNUMAKEFLAGS" || n == "MFLAGS") return makeOptions(v);
     if (n == "GOFLAGS") return v.find("-toolexec") != std::string::npos || v.find("-overlay") != std::string::npos || v.find("-modfile") != std::string::npos || v.find("-extld") != std::string::npos;
     if (n.find("RUST") != std::string::npos && endsWith(n, "FLAGS")) return v.find("linker=") != std::string::npos || v.find("codegen-backend") != std::string::npos || !loadingOptions(v, true).empty();
@@ -1208,10 +1245,10 @@ bool environmentSetting(const std::string& n, const std::string& v) {
     if (n == "CCACHE_DIR") return v.find("BINARY_DIR") == std::string::npos && v.find("binaryDir") == std::string::npos;
     const std::string l = lower(n);
     // npm takes them in both cases
-    for (auto* o : {"script_shell", "userconfig", "globalconfig", "registry", "node_options", "git", "prefix"}) if (l == std::string("npm_config_") + o) return true;
+    for (auto* o : {"script_shell", "cafile", "userconfig", "globalconfig", "registry", "node_options", "git", "prefix"}) if (l == std::string("npm_config_") + o) return true;
     // MSBuild and dotnet take every environment variable for a property
     if (l == "path" || l == "http_proxy" || l == "https_proxy" || l == "all_proxy" || packageSource(l) || startsWith(n, "DOTNET_ROOT") || startsWith(n, "LUA_INIT") || startsWith(n, "CORECLR_PROFILER_PATH") || startsWith(n, "COR_PROFILER_PATH")) return true;
-    if (toolProperty(l) || l == "prebuildevent" || l == "postbuildevent") return true;
+    if (startingProperty(l)) return true;
     return ok.count(n) || startsWith(n, "BASH_FUNC_") || startsWith(n, "GIT_CONFIG_KEY_") || startsWith(n, "GIT_CONFIG_VALUE_") || buildSetting(n);
 }
 

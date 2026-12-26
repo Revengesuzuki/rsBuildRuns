@@ -27,4 +27,7 @@ std::optional<std::string> decode(const std::string& raw);
 // Control characters, bidi marks and zero-width characters written out as \x1B or \u202E.
 std::string printable(std::string_view s, bool keepNewlines = false);
 
+// %2E is a dot
+std::string unescaped(std::string_view s);
+
 void appendUtf8(std::string& out, unsigned long c);

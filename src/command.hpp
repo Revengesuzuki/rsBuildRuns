@@ -6,6 +6,7 @@
 #include <climits>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vars.hpp"
@@ -28,7 +29,8 @@ struct Command {
         outside,  // does the path leave the repository, or name a file we do not read?
         options,  // is there an option among them that loads something, once the variables are filled in?
         value,    // does anything here set the variable?
-        script    // does the CMake code written to a file start anything once its variables are filled in?
+        script,   // does the CMake code written to a file start anything once its variables are filled in?
+        handed    // is there a property among them that starts something, once the variables are filled in?
     };
 
     std::string file = {};
@@ -88,6 +90,7 @@ struct Link {
     std::string condition = {};
     bool below = false;     // add_subdirectory, whose variables stay there
     bool above = false;     // the next file of that name in a folder further up
+    bool apart = false;     // a solution or a workspace, which only says that the project is built. The path starts in its folder.
 };
 
 // One file on its own, before anything is looked up in other files
@@ -152,6 +155,14 @@ std::string packageOf(const std::string& variable);
 bool toolProperty(const std::string& property);
 // Those that say where packages come from
 bool packageSource(const std::string& property);
+// One of these, or a build event
+bool startingProperty(const std::string& property);
+// The names in "a=b;c=d" that mean something for the project that is built with them, with their values
+std::vector<std::pair<std::string, std::string>> handedProperties(const std::string& list);
+// Options for vcpkg that bring in other build scripts or finished packages
+bool vcpkgOptions(const std::string& options);
+// Does this setting turn off the check of certificates?
+bool uncheckedSetting(const std::string& variable, const std::string& value);
 // A generator toolset for Visual Studio that brings its own MSBuild files
 bool ownToolset(const std::string& toolset);
 // The options in a text that load a plugin into the compiler or pick another linker.

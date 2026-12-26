@@ -18,7 +18,7 @@ static const struct {
     FileType type;
 } known[] = {{".vcxproj", FileType::msbuild}, {".csproj", FileType::msbuild}, {".vbproj", FileType::msbuild}, {".fsproj", FileType::msbuild}, {".proj", FileType::msbuild},
     {".props", FileType::msbuild}, {".targets", FileType::msbuild}, {".vcxitems", FileType::msbuild},
-    {".projitems", FileType::msbuild}, {"proj.user", FileType::msbuild}, {".pubxml", FileType::msbuild}, {".sln", FileType::solution}, {".slnx", FileType::solution}, {"cmakesettings.json", FileType::presets}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
+    {".projitems", FileType::msbuild}, {"proj.user", FileType::msbuild}, {".pubxml", FileType::msbuild}, {".sln", FileType::solution}, {".slnx", FileType::solution}, {".slnf", FileType::solution}, {"cmakesettings.json", FileType::presets}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
     {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {"dotnet-tools.json", FileType::tools}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal},
     {".pbxproj", FileType::xcode}, {".xcconfig", FileType::xcode}, {".xcscheme", FileType::scheme}, {".xcworkspacedata", FileType::scheme}, {"package.resolved", FileType::swiftpins}, {"configuration/mirrors.json", FileType::swiftsources}, {"configuration/registries.json", FileType::swiftsources},
     {"vcpkg.json", FileType::vcpkg}, {"vcpkg-configuration.json", FileType::vcpkg}};
@@ -50,7 +50,7 @@ std::vector<std::string> buildFilePatterns() {
 }
 
 bool scriptName(const std::string& path) {
-    for (auto* e : {".py", ".sh", ".bash", ".ps1", ".psm1", ".bat", ".cmd", ".pl", ".rb", ".js", ".mjs", ".cjs", ".ts", ".lua", ".php", ".mk", ".mak", ".ninja", ".vbs", ".csx", ".fsx", ".zsh", ".ksh", ".csh", ".fish", ".groovy", ".exs", ".el", ".wsf", ".hta", ".scpt", ".psd1", ".command", ".exe", ".dll", ".jar", ".tcl", ".awk"})
+    for (auto* e : {".py", ".sh", ".bash", ".ps1", ".psm1", ".bat", ".cmd", ".pl", ".rb", ".js", ".mjs", ".cjs", ".ts", ".lua", ".php", ".mk", ".mak", ".ninja", ".vbs", ".csx", ".fsx", ".zsh", ".ksh", ".csh", ".fish", ".groovy", ".exs", ".el", ".wsf", ".hta", ".scpt", ".psd1", ".command", ".exe", ".dll", ".jar", ".tcl", ".awk", ".patch", ".diff"})
         if (endsWith(path, e)) return true;
     return false;
 }
@@ -473,9 +473,11 @@ std::set<std::string> madeFrom(Project& p, int file, const Command& c) {
     else if (c.cls == Command::Class::run && c.text.find("dotnet") != std::string::npos) {
         const auto all = words(c.text);
         for (size_t i = 0; i < all.size(); ++i) {
-            if (startsWith(all[i], "--project=")) paths.push_back(all[i].substr(10));
+            if (startsWith(all[i], "--project=") || startsWith(all[i], "--project:")) paths.push_back(all[i].substr(10));
             else if (all[i] == "--project" && i + 1 < all.size()) paths.push_back(all[i + 1]);
         }
+        // the project in the folder it runs in
+        if (paths.empty() && !c.folder.empty() && c.text.find("dotnet run") != std::string::npos) paths.push_back(c.folder);
     }
     const std::string at = c.file.substr(0, c.file.find_last_of('/') == std::string::npos ? 0 : c.file.find_last_of('/') + 1);
     for (auto& one : paths) for (std::string t : p.filled(file, one)) {
@@ -511,7 +513,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         for (auto& f : good.files) {
             if (f.path != ch.after || (f.read->error.empty() && !f.read->notScript)) continue;
             bad.insert(f.path);
-            if (f.read->notScript) rep.beyond.push_back(f.path + " is a template for another kind of file, not a CMake script");
+            if (f.read->notScript) rep.beyond.push_back(f.path + (fileType(f.path) == FileType::vcpkg ? " is a template, vcpkg could not read it either" : " is a template for another kind of file, not a CMake script"));
             else rep.unread.push_back({f.path, f.read->errorLine, f.read->error});
         }
     }
@@ -549,7 +551,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         const bool any = !now.read(f).commands.empty() || !now.read(f).calls.empty();
         if (!look && any && !changes.empty()) {
             const auto& s = now.seen(f);
-            look = std::any_of(touched.begin(), touched.end(), [&](int t) { return s.count(t) > 0; });
+            look = now.enteredFrom(f, touched) || std::any_of(touched.begin(), touched.end(), [&](int t) { return s.count(t) > 0; });
             if (!look && !touchedOld.empty())
                 if (const int o = was.find(path); o >= 0) {
                     const auto& q = was.seen(o);

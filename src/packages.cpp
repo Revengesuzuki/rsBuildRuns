@@ -138,6 +138,13 @@ Extracted extractVcpkg(const std::string& path, const std::string& text) {
                 return;
             }
         }
+        // a tool that "vcpkg activate" fetches
+        if (at.size() > k + 1 && at[at.size() - 2] == "requires") {
+            Package p{at.back(), v, line};
+            p.from = "vcpkg";
+            out.packages.push_back(std::move(p));
+            return;
+        }
         const size_t n = at.size() - k;
         const std::string& first = at[k];
         if ((first == "overlay-ports" || first == "overlay-triplets") && n == 2) {
@@ -164,6 +171,8 @@ Extracted extractVcpkg(const std::string& path, const std::string& text) {
         out = {};
         out.error = j.error;
         out.errorLine = j.line;
+        // one with a # in front is no JSON for vcpkg either. configure_file() makes the real one from it.
+        out.notScript = text[text.find_first_not_of(" \t\r\n")] == '#';
         return out;
     }
     for (auto& [n, v] : ports) if (auto it = packages.find("overrides//" + std::to_string(n)); it != packages.end()) it->second.version += "#" + v;

@@ -62,6 +62,11 @@ public:
 
     int find(const std::string& path) const;
     size_t size() const { return files.size(); }
+    // Does one of these files bring this one in?
+    bool enteredFrom(int file, const std::set<int>& from) const {
+        for (auto& e : entries[static_cast<size_t>(file)]) if (from.count(e.from)) return true;
+        return false;
+    }
     const std::string& path(int f) const { return files[static_cast<size_t>(f)].path; }
     const Extracted& read(int f) const { return *files[static_cast<size_t>(f)].read; }
 

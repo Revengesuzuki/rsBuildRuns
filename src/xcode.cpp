@@ -21,8 +21,9 @@ struct Node {
     std::vector<std::pair<std::string, Node>> dict = {};
     std::vector<Node> list = {};
 
+    // the last one counts when a name is there twice
     const Node* get(std::string_view name) const {
-        for (auto& [n, v] : dict) if (n == name) return &v;
+        for (size_t k = dict.size(); k--;) if (dict[k].first == name) return &dict[k].second;
         return nullptr;
     }
     std::string str(std::string_view name) const {
@@ -156,6 +157,13 @@ void path(Extracted& out, const char* kind, std::string t, int line, const std::
     c.decides = "\"" + (startsWith(t, "/") ? t : up + t) + "\"";
 }
 
+// Folders of the user, and the hooks of git
+bool started(const std::string& folder) {
+    const std::string t = tidy(folder);
+    for (auto* h : {"~", "$(HOME)", "${HOME}", "$(USER_LIBRARY_DIR)", "$(USER_APPS_DIR)", "/Users/", "/Library/Launch", "$(LOCAL_LIBRARY_DIR)/Launch"}) if (startsWith(t, h)) return true;
+    return t.find(".git/hooks") != std::string::npos || t.find("../Library/Launch") != std::string::npos;
+}
+
 // The first words of each line, without what a shell puts in front of them
 std::string programs(const std::string& script) {
     std::string out;
@@ -204,7 +212,13 @@ void setting(Extracted& out, const std::string& written, const std::string& valu
     const std::string name = tidy(written.substr(0, written.find('['))), text = tidy(value);
     out.vars.add(name, text, line, Value::Scope::file, false, target);
     if (text.empty() || text == "\"\"") return;
-    if (xcodeTool(name) || environmentSetting(name, text)) {
+    if ((name == "CONFIGURATION_BUILD_DIR" || name == "SYMROOT" || name == "DSTROOT" || name == "TARGET_BUILD_DIR") && started(text)) {
+        push(out, "folder for the product " + name, text, line).notes.push_back("not part of the build, but something else can run it from there");
+        return;
+    }
+    // a name such as macosx is one of Xcode's own. The settings of an SDK count for the whole build.
+    const bool sdk = (name == "SDKROOT" || name == "ADDITIONAL_SDKS") && (text.find('/') != std::string::npos || text.find(".sdk") != std::string::npos) && !startsWith(text, "$(DEVELOPER") && !startsWith(text, "/Applications/Xcode");
+    if (sdk || xcodeTool(name) || environmentSetting(name, text)) {
         // the one everybody has
         if (name == "TOOLCHAINS" && (text == "default" || lower(text) == "com.apple.dt.toolchain.xcodedefault")) return;
         // $(inherited) alone changes nothing
@@ -315,6 +329,18 @@ struct Pbx {
                 out.links.push_back({file, line});
                 if (endsWith(lower(file), ".xcconfig")) path(out, "build settings from a file", file, line, "../");
                 else push(out, "build settings from a file", file, line).notes.push_back("its name is not one rsBuildRuns reads");
+            } else if (isa == "PBXCopyFilesBuildPhase") {
+                const std::string to = n.str("dstPath");
+                if (!started(to)) continue;
+                std::string files;
+                if (auto* k = n.get("files")) for (auto& x : k->list) if (auto* f = find(x.text)) {
+                    const std::string id2 = f->str("fileRef"), path = where(id2);
+                    const Node* ref = find(id2);
+                    files += (path.empty() && ref ? ref->str("name") : path) + " ";
+                }
+                Command& c = push(out, isa, files + to, n.at("dstPath"));
+                c.condition = user == users.end() ? "in no target" : "";
+                c.notes.push_back(to.find(".git/hooks") != std::string::npos ? "git runs what lies there" : "not part of the build, but something else can run it from there");
             } else if (isa == "PBXBuildFile") {
                 if (auto* s = n.get("settings")) if (auto* f = s->get("COMPILER_FLAGS")) for (auto& o : loads(flat(*f), true)) push(out, "compiler option", o, f->line).decides = o;
             } else if (auto* f = n.get("additionalCompilerFlagsByRelativePath")) {
@@ -326,7 +352,10 @@ struct Pbx {
                 push(out, "Swift package plug-in", what.substr(7) + (from ? " " + repository(from->str("repositoryURL")) : ""), n.at("productName")).notes.push_back("the build runs it");
             } else if (isa == "PBXFileReference") {
                 const std::string p = where(id);
+                const std::string type = n.str("lastKnownFileType").empty() ? n.str("explicitFileType") : n.str("lastKnownFileType");
                 if (endsWith(lower(p), ".xcodeproj")) path(out, "project in a project", p, n.at("path"), "../");
+                // this is how a package in a folder was written before it had an entry of its own
+                else if ((type == "wrapper" || type == "folder") && !p.empty()) path(out, "Swift package in a folder", p, n.at("path"), "../");
             } else if (isa == "XCLocalSwiftPackageReference") path(out, "Swift package in a folder", n.str("relativePath"), n.at("relativePath"), "../");
             else if (isa == "XCRemoteSwiftPackageReference") {
                 Package p{repository(n.str("repositoryURL")), "", n.at("repositoryURL")};
@@ -348,7 +377,7 @@ std::string trimmed(const std::string& s) {
 bool xcodeTool(const std::string& n) {
     static const std::set<std::string> ok{"CC", "CPLUSPLUS", "OBJCC", "OBJCPLUSPLUS", "LD", "LDPLUSPLUS", "LIBTOOL", "AR", "LIPO", "CODESIGN", "LEX", "YACC", "C_COMPILER_LAUNCHER",
         "ALTERNATE_LINKER", "CLANG_ALTERNATE_LINKER", "SWIFTC_ALTERNATE_LINKER", "TOOLCHAINS", "TOOLCHAIN_DIR", "DT_TOOLCHAIN_DIR", "SWIFT_DEVELOPMENT_TOOLCHAIN", "SWIFT_TOOLS_DIR",
-        "SWIFT_STDLIB_TOOL", "PRELINK_TOOL", "PBXCP_BITCODE_STRIP_TOOL", "RUN_SWIFT_ABI_CHECKER_TOOL", "RUN_SWIFT_ABI_GENERATION_TOOL", "DEVELOPER_BIN_DIR",
+        "SWIFT_STDLIB_TOOL", "PRELINK_TOOL", "STRIP", "INSTRUMENTS_PACKAGE_BUILDER", "CLANG_EXPLICIT_MODULES_LIBCLANG_PATH", "COMPILATION_CACHE_REMOTE_SERVICE_PATH", "PBXCP_BITCODE_STRIP_TOOL", "RUN_SWIFT_ABI_CHECKER_TOOL", "RUN_SWIFT_ABI_GENERATION_TOOL", "DEVELOPER_BIN_DIR",
         // what the compilers and ibtool load
         "SWIFT_LOAD_BINARY_MACROS", "COMPILATION_CACHE_PLUGIN_PATH", "IBC_PLUGINS", "IBC_PLUGIN_SEARCH_PATHS", "IBC_OVERRIDING_PLUGINS_AND_FRAMEWORKS_DIR"};
     return ok.count(n) > 0 || endsWith(n, "_EXEC");
@@ -451,7 +480,12 @@ Extracted extractScheme(const std::string& file, const std::string& text) {
         t = colon == std::string::npos ? t : t.substr(colon + 1);
         if (how == "group" && !in.empty() && !t.empty()) t = in + "/" + t;
         if (how == "absolute" && !startsWith(t, "/")) t = "/" + t;
-        if (endsWith(lower(t), ".xcodeproj") && said.insert(t).second) path(out, kind, t, line, up);
+        if (endsWith(lower(t), ".xcodeproj")) {
+            if (said.insert(t).second) path(out, kind, t, line, up);
+            if (workspace) out.links.push_back({up + t + "/project.pbxproj", line, "", false, false, true});
+        }
+        // a folder can be a package, and one of the same name wins over the address in Package.swift
+        else if (workspace && t.substr(t.find_last_of('/') + 1).find('.') == std::string::npos && t.find("..") != std::string::npos && said.insert(t).second) path(out, "Swift package in a folder", t, line, up);
         return t;
     };
     auto walk = [&](auto&& self, const XmlNode& n, const std::string& action, const std::string& in) -> void {
