@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.10.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.11.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -74,7 +74,8 @@ For whoever picks this up next. The README says what the program does, this says
 - Paths in a project start in the folder of the `.xcodeproj`, which is one above the file. They go through the groups they are in.
 - A phase that no target has is a finding when it is new, like a command behind `if(OFF)`. When a target gets it later, that is a changed condition.
 - A package for Swift is listed like one from NuGet. Xcode asks before it runs a plug-in or a macro of a package for the first time. Only the use of a plug-in is a finding.
-- `Package.swift` is read as a list of words, strings and brackets, and only a few calls mean something. A call such as `Process()` is a finding with the eight lines after it, since the program is mostly set there. A `let` with a plain text is filled in, everything else is printed as written.
+- `Package.swift` is read as a list of words, strings and brackets, and only a few calls mean something. A call such as `Process()` is a finding with the eight lines after it, the other lines that use the same variable and the lines where their names get a value. A function of the manifest that starts something makes every call of it a finding. What is on a line that was already printed is not printed again.
+- A name in `Package.swift` is filled in with everything the file gives it, joined by ` | `, because nobody can say from here which one is used. Before 0.11.0 the last `let` won, and a second one further down hid a change of the first.
 - In a manifest for one version of Swift the same things count, because it wins over the plain one.
 - Test plans are left out like `add_test`: they pick tests, arguments and variables for a program that is finished.
 - An `.xcconfig` line that ends in `\` goes on in the next one, and U+2028 ends a line. That is how the build system reads them that Apple has published. An older one may not, then the setting has a `\` at its end and nothing else changes.
@@ -83,6 +84,14 @@ For whoever picks this up next. The README says what the program does, this says
 - Files in the libraries of a program that the build makes get one line for each program, with the first name and the number. That is the limit, whatever the size of the project. Libraries are followed through `target_link_libraries`.
 - `Directory.Build.targets`, `GNUmakefile` and `*proj` files that CMake writes count, because MSBuild and make pick them up without being told. For other names, such as `Makefile`, the command that starts make is what counts.
 - The version a project asks for and the one in `Package.resolved` are compared apart. Otherwise a new `Package.resolved` had a new version for every package.
+- An `Import` through `$([MSBuild]::GetPathOfFileAbove(x))` is followed to the next file of that name above, other property functions by the last file name in them.
+- Properties for another project (`Properties` of the MSBuild task, `AdditionalProperties` and `SetConfiguration` of a reference) count when they would count in a `<PropertyGroup>`. The same goes for the output of a task.
+- Which properties make the .NET SDK import something was found by setting each one that occurs in an `Import` of the SDK 10 to a file of our own. Those that only work with a file that the SDK does not have were left out.
+- A script that a target writes or copies is kept as `WRITTEN/<name>`, as for CMake.
+- For `dotnet run --project x`, an analyzer that is built first and a plug-in of Unreal's tools, a changed `.cs`, `.fs` or `.vb` file below the folder of the project is listed. What else is in that folder is not asked.
+- `*.Automation.csproj` only counts below a folder `Build`, where AutomationTool looks. Other projects use that name too.
+- `<name>_DIR` and `<name>_ROOT` in a preset follow the same rule as in a CMake file.
+- A proxy counts, because every download goes through it.
 - A registry of vcpkg counts, and so does another commit of it, because the build scripts of the packages come from there. Microsoft's own is listed with its baseline, like the version of a package.
 - `overlay-ports` and `overlay-triplets` count wherever they lead. What is in such a folder decides over a package that everybody else gets from the registry.
 - A `port-version` is a number in JSON, that is what `onOther` in `json.hpp` is for.
@@ -110,7 +119,7 @@ While the repository is private, the release page answers 404 without a token an
 
 Commits that touch no build file only cost time. `git log` with the file names after `--` leaves them out, and the counts stay the same.
 
-Use a full clone, or fetch the build files first (`git clone --filter=blob:none --shallow-since=...`, then `git fetch --stdin` with their ids, and those of `.gitattributes` in a bare clone). Without them every commit fails, which is intended.
+Use a full clone, or fetch the build files first (`git clone --filter=blob:none --shallow-since=...`, then `git fetch --stdin` with their ids, and those of `.gitattributes` in a bare clone). Without them every commit fails, which is intended. `git fetch --stdin` needs `-c fetch.negotiationAlgorithm=noop` and `--filter=blob:none` for that, otherwise git thinks it has them. `history` is not part of the normal build, so build that target again after every change.
 
 What it finds in other people's projects stays out of this repository until they have been told.
 
@@ -125,5 +134,8 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 ## Ideas that are left
 
 - `include_external_msproject` and `VS_PACKAGE_REFERENCES`. Both need Visual Studio to try them.
-- Environment variables of tools that were not here to try: `CL`, `LINK`, `EM_CONFIG`, `ComSpec`, `UV_INDEX_URL`.
+- Environment variables of tools that were not here to try: `CL`, `LINK`, `EM_CONFIG`, `ComSpec`.
+- A plugin of Unreal that a `.uproject` switches on, when its `PreBuildSteps` were there before.
+- `CMAKE_TLS_VERIFY`, `GIT_SSL_NO_VERIFY` and the like, which turn off the check of certificates.
+- `CMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN` and files that instrumentation of CMake 4 reads from `.cmake/instrumentation`.
 - A comment on the pull request is not planned, the annotations do the job without a token.
