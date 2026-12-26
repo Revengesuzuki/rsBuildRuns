@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.12.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.13.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -109,6 +109,25 @@ For whoever picks this up next. The README says what the program does, this says
 - Commands in `Package.swift` that start within eight lines of each other are one finding. Before 0.12.0 the second was left out, together with what stood below the eighth line.
 - Code inside a text comes at the end of the list of words in `swiftpackage.cpp`, so that brackets in it cannot close anything outside.
 - Another commit for Microsoft's registry of vcpkg is listed and not counted, though GitHub hands out commits of any fork under that address. Nobody can tell the two apart from here.
+- What the .NET SDK loads or starts from a property was found by looking for properties in `UsingTask`, `Exec` and `ToolExe` of the SDK 10 that are only set when they are empty, and giving each one a file of our own. For four of them, the tasks for containers, publishing, WPF and the .NET Framework, that did not come so far, but they are set in the same way.
+- `NuGetPackageRoot` stands in front of every import that a restore writes, so it counts wherever it leads.
+- A `Known...Pack` item only counts with a name that does not start with `Microsoft.` or `runtime.`. Other versions of Microsoft's own are common and not mentioned.
+- A package with `ExcludeAssets="build"`, or without `build` in `IncludeAssets`, has " without its build files" behind its version. So it is listed when they are taken again, and not when they go.
+- An SDK package that another project had with the same text is no finding for one more project. NuGet packages are treated like that as well.
+- `XmlPoke` counts only for a file with the name of an MSBuild file. Most uses change settings of a program.
+- `TrimEnd('props')`, `GetFileNameWithoutExtension` and the like count in an import when no other file name stands beside them. `$(X.TrimEnd('\'))` does not.
+- `CMAKE_TLS_VERIFY` and `TLS_VERIFY` are off with every word but `ON`, `1`, `YES`, `TRUE` and `Y`. That was tried with a server of our own.
+- `CMAKE_CONFIG_DIR` counts because CMake 4.3 and later start the callbacks of a query in `instrumentation/v1/query` there. In 4.1 that needed another setting.
+- `${presetName}` has the names of all presets of the file, whatever they inherit from. Only commands with it in their text have one more value then.
+- What a preset waits for is the condition of its commands. `false` is written as `switched off`.
+- `-e` for rsync can be the last letter of `-ave`, and the shell is the next word.
+- One more target in a list of targets is a setting when the list only goes into the arguments of a program. As the program itself it counts. Targets are those of `add_executable` and `add_library`, not those that a function of the project adds.
+- A second `cmake_parse_arguments` with the same prefix is understood when it only looks for options in `<prefix>_UNPARSED_ARGUMENTS`. What it finds is treated as left over, because the same word can stand in a list that the first one took.
+- A text over 2,000 characters is not filled in any further, but it is still looked at as it is. Before 0.13.0 it was dropped, and a path from outside behind a long one went unseen.
+- `E.url` in `Package.swift` is filled in when a type of the manifest has a `url`, whichever type it is.
+- More than 100 nested texts in `Package.swift` make it a file that could not be read. Before 0.13.0 the rest was left out without a word.
+- `DSTROOT`, `SYMROOT`, `SDKROOT` and the folder of a copy phase are looked at once more with their variables filled in, that is what `Need::place` is for.
+- `DEPLOYMENT_LOCATION = YES` counts by itself, since `INSTALL_PATH` alone does nothing in a plain build.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -147,6 +166,10 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 ## Ideas that are left
 
 - `include_external_msproject` and `VS_PACKAGE_REFERENCES`. Both need Visual Studio to try them.
-- Environment variables of tools that were not here to try: `CL`, `LINK`, `EM_CONFIG`, `ComSpec`.
-- `CMAKE_C_COMPILER_EXTERNAL_TOOLCHAIN` and files that instrumentation of CMake 4 reads from `.cmake/instrumentation`.
+- `packages.lock.json`. It says which version of every package is taken, also of those that no project names.
+- `repositoryPath` in `nuget.config`, which only `nuget.exe` reads. It was not here to try.
+- `BuildConfiguration.xml` of Unreal, and the `*_UPL.xml` files that put code into the Gradle project for Android.
+- `CMAKE_FASTBUILD_ENV_OVERRIDES` and `CMAKE_PKG_CONFIG_PC_PATH`, new in CMake 4.
+- A call that adds a library counts when the name of the target picks a script in the build folder. That was one in five findings of the thirteenth group.
+- What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
 - A comment on the pull request is not planned, the annotations do the job without a token.
