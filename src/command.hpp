@@ -10,7 +10,7 @@
 
 #include "vars.hpp"
 
-enum class FileType { none, msbuild, solution, cmake, presets, globaljson, tools, unreal, xcode, scheme, swiftpins, vcpkg };
+enum class FileType { none, msbuild, solution, cmake, presets, globaljson, tools, unreal, xcode, scheme, swiftpins, swiftsources, swiftpackage, vcpkg };
 FileType fileType(const std::string& path);
 // The same names as git patterns
 std::vector<std::string> buildFilePatterns();
@@ -117,7 +117,9 @@ Extracted extractUnreal(const std::string& text);
 Extracted extractXcode(const std::string& text);
 Extracted extractXcconfig(const std::string& text);
 Extracted extractScheme(const std::string& path, const std::string& text);
+Extracted extractSwiftPackage(const std::string& text);
 Extracted extractSwiftPins(const std::string& text);
+Extracted extractSwiftSources(const std::string& text);
 Extracted extractVcpkg(const std::string& path, const std::string& text);
 
 // The address of a repository without .git or a slash at its end
@@ -135,7 +137,8 @@ std::vector<std::string> deciding(const std::vector<std::string>& line);
 bool toolName(const std::string& variable);
 // The same, and what brings in more CMake code or other sources
 bool buildSetting(const std::string& variable);
-bool environmentSetting(const std::string& variable);
+// The same for environment variables. Some only count with certain values, RUSTFLAGS when it names a linker.
+bool environmentSetting(const std::string& variable, const std::string& value);
 // Build settings of Xcode that name a compiler or another tool
 bool xcodeTool(const std::string& setting);
 // CMake variables with a program that a find module starts
@@ -149,6 +152,8 @@ bool ownToolset(const std::string& toolset);
 // The options in a text that load a plugin into the compiler or pick another linker.
 // flags: the text is for the compiler or linker for sure, so that short options can be told too.
 std::vector<std::string> loadingOptions(const std::string& text, bool flags = false);
+// The same with those of the Swift compiler, for a text that holds nothing but options
+std::vector<std::string> swiftOptions(const std::string& text);
 // Is this a variable or property whose text CMake puts into the command line as it is?
 bool rawFlags(const std::string& name);
 // Would a shell start something else when it reads these flags?

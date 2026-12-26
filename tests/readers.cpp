@@ -884,6 +884,14 @@ static void quietToo() {
     check(r.findings.empty() && r.settings.size() == 1, "one more message for a generator");
     r = diff("CMakeLists.txt", "set(files a.yaml b.yaml)\n" + gen, "set(files a.yaml b.yaml)\nlist(REMOVE_ITEM files b.yaml)\n" + gen);
     check(r.findings.empty() && r.settings.size() == 1, "one file less");
+    // data files, when the list has others of that kind
+    for (auto* more : {"c.json", "x/c.json"}) {
+        r = diff("CMakeLists.txt", "set(files a.json b.json)\n" + gen, "set(files a.json b.json " + std::string(more) + ")\n" + gen);
+        check(r.findings.empty() && r.settings.size() == 1, std::string("one more data file: ") + more);
+    }
+    for (auto* more : {"c.py", "c.whl", "c.so", "c.xyz", "/x/c.json", "--c.json", "c", "https://example.invalid/c.json"})
+        same(diff("CMakeLists.txt", "set(files a.json b.json)\n" + gen, "set(files a.json b.json " + std::string(more) + ")\n" + gen).findings.size(), 1u, std::string("something else in the list: ") + more);
+    same(diff("CMakeLists.txt", "set(files a.json)\n" + gen, "set(files b.json)\n" + gen).findings.size(), 1u, "another file instead");
     same(diff("CMakeLists.txt", "set(files --safe b.yaml)\n" + gen, "set(files --safe b.yaml)\nlist(REMOVE_ITEM files --safe)\n" + gen).findings.size(), 1u, "one option less");
     same(cmake("string(REPLACE \"/\" \";\" l ${name})\nlist(GET l 0 v)\nset(d ${CMAKE_SOURCE_DIR}/boards/${v})\nadd_subdirectory(${d}/x)\nstring(REPLACE \"\\\\\" \"/\" e ${name})\nadd_subdirectory(${e})\n"), "", "a path that was cut at its slashes");
     same(cmake("string(REPLACE a /opt/added d a)\nadd_subdirectory(${d})\n"), "2 add_subdirectory | ${d}\n", "a path put in by string(REPLACE)");
@@ -898,7 +906,28 @@ static void quietToo() {
     check(r.findings.empty() && r.settings.empty(), "one value less for an argument");
 }
 
+// What came with 0.10.0 and has to stay quiet
+static void quietAgain() {
+    same(cmake("set(ENV{MAKEFLAGS} -j8)\nset(ENV{RUSTFLAGS} \"-C target-cpu=native\")\nset(ENV{GOFLAGS} -mod=vendor)\nset(ENV{RUSTUP_TOOLCHAIN} nightly)\nset(ENV{CCACHE_DIR} ${CMAKE_BINARY_DIR}/ccache)\nset(ENV{CFLAGS} \"-O2 -g\")\n"), "", "ordinary values of the environment");
+    same(cmake("set(CMAKE_CXX_COMPILE_OPTIONS_VISIBILITY -fvisibility=)\nset(DOXYGEN_GENERATE_HTML YES)\ndoxygen_add_docs(d a.c)\nbison_target(p p.y p.c COMPILE_FLAGS -v)\n"), "", "ordinary settings");
+    same(cmake("configure_file(Makefile.in Makefile)\nconfigure_file(x.props.in x.props)\nfile(WRITE ${CMAKE_BINARY_DIR}/Directory.Build.props \"<Project/>\")\n"), "", "written files that start nothing");
+    auto swift = [](const std::string& s) { return diff("Package.swift", "let package = Package(name: \"a\")", s); };
+    same(found(swift("// Process()\n/* a /* Process() */ system(1) */\nlet package = Package(name: \"system(1)\", targets: [.target(name: \"a\", swiftSettings: [.define(\"A\"), .unsafeFlags([\"-O\"])]), .testTarget(name: \"b\", dependencies: [\"a\"])])")), "", "an ordinary package");
+    same(found(swift("func system(_ x: String) {}\n")), "", "a function with that name");
+    same(found(swift(".plugin(name: \"a\", capability: .command(intent: .custom(verb: \"a\", description: \"\")))")), "", "a plug-in that somebody has to call");
+    same(found(swift("let a = \"x\nlet b = #\"\"\"\n ((( ")), "", "one that is broken");
+    same(found(swift("let u = \"https://example.invalid/\"\nlet p = Package(targets: [.binaryTarget(name: \"b\", url: u, checksum: \"1\")])")), "2 binaryTarget | b https://example.invalid/ 1\n", "an address in a constant");
+    const Report r = two({{"Package.swift", "let p = [.binaryTarget(name: \"b\", url: \"https://a.invalid/1\", checksum: \"1\")]"}}, {{"Package.swift", "let p = [.binaryTarget(name: \"b\", url: \"https://a.invalid/2\", checksum: \"2\")]"}});
+    check(r.findings.size() == 1 && r.findings[0].was == "b https://a.invalid/1 1", "another version of a finished library");
+    same(found(diff("a.xcconfig", "A = b\n", "A = b \\\n  c // d \\\nCC\n = x;\n")), "", "a value over two lines");
+    same(found(diff("a.xcconfig", "A = b\n", "A = b\r\nCC = x \\\r\n y; // z\r\n")), "2 tool setting CC | x y\n", "and with the other line ends");
+    const std::string lib = "add_library(l l.c)\nadd_executable(gen g.c)\ntarget_link_libraries(gen PRIVATE l m)\nadd_custom_command(OUTPUT x COMMAND gen)\nadd_executable(app l2.c)\n";
+    same(two({{"CMakeLists.txt", lib}}, {{"CMakeLists.txt", lib}}, {"l.c"}).libraries.size(), 1u, "a file of a library in a program that runs");
+    same(two({{"CMakeLists.txt", lib}}, {{"CMakeLists.txt", lib}}, {"l2.c", "x/l.c"}).libraries.size(), 0u, "files of nothing that runs");
+}
+
 int main() {
+    quietAgain();
     quiet();
     quietToo();
     namedArguments();

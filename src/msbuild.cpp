@@ -256,7 +256,7 @@ private:
             }
         } else if (n.is("SetEnv")) {
             auto *name = n.attr("Name"), *value = n.attr("Value");
-            if (name && value && environmentSetting(name->value)) tool("SetEnv " + name->value, value->value, value->line);
+            if (name && value && environmentSetting(name->value, value->value)) tool("SetEnv " + name->value, value->value, value->line);
         } else if (n.is("DownloadFile")) {
             if (auto* a = n.attr("SourceUrl")) {
                 Command* c = add("DownloadFile", a->value, a->line, Command::Class::download);
@@ -269,7 +269,7 @@ private:
         if (auto* a = n.attr("EnvironmentVariables")) {
             std::string all = a->value;
             std::replace(all.begin(), all.end(), ';', '\n');
-            for (auto& w : words(all)) if (environmentSetting(w.substr(0, w.find('=')))) { tool(n.name + " environment", a->value, a->line); break; }
+            for (auto& w : words(all)) if (const size_t eq = w.find('='); eq != std::string::npos && environmentSetting(w.substr(0, eq), w.substr(eq + 1))) { tool(n.name + " environment", a->value, a->line); break; }
         }
         // build code from a file that would not be noticed when it changes, or that is only written now
         if (n.is("MSBuild")) if (auto* a = n.attr("Projects")) {

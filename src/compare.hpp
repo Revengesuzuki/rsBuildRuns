@@ -54,6 +54,11 @@ struct Script {
     std::string file;  // changed, and named in a command that is not
     Command command;
 };
+// Changed files of the libraries in a program that the build makes and starts
+struct Library {
+    Command command;  // the first that starts it
+    std::vector<std::string> files;
+};
 struct NewPackage {
     std::string file;
     Package package;
@@ -76,6 +81,7 @@ struct Report {
     std::vector<Finding> findings;
     // seen, but not counted
     std::vector<Script> scripts;
+    std::vector<Library> libraries;
     std::vector<Conditional> conditions;
     std::vector<Switched> switched;
     std::vector<Finding> settings;  // only a number, an on/off value or names of source files in the arguments changed

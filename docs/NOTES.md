@@ -4,12 +4,12 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.9.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.10.0, 26 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
 1. `git.cpp` lists what changed and reads files as git objects. Nothing is checked out.
-2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp`, `unreal.cpp`, `xcode.cpp` and `packages.cpp` read one file each and know nothing about other files.
+2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp`, `unreal.cpp`, `xcode.cpp`, `swiftpackage.cpp` and `packages.cpp` read one file each and know nothing about other files.
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
 
@@ -74,6 +74,14 @@ For whoever picks this up next. The README says what the program does, this says
 - Paths in a project start in the folder of the `.xcodeproj`, which is one above the file. They go through the groups they are in.
 - A phase that no target has is a finding when it is new, like a command behind `if(OFF)`. When a target gets it later, that is a changed condition.
 - A package for Swift is listed like one from NuGet. Xcode asks before it runs a plug-in or a macro of a package for the first time. Only the use of a plug-in is a finding.
+- `Package.swift` is read as a list of words, strings and brackets, and only a few calls mean something. A call such as `Process()` is a finding with the eight lines after it, since the program is mostly set there. A `let` with a plain text is filled in, everything else is printed as written.
+- In a manifest for one version of Swift the same things count, because it wins over the plain one.
+- Test plans are left out like `add_test`: they pick tests, arguments and variables for a program that is finished.
+- An `.xcconfig` line that ends in `\` goes on in the next one, and U+2028 ends a line. That is how the build system reads them that Apple has published. An older one may not, then the setting has a `\` at its end and nothing else changes.
+- An environment variable counts by its name, and some only with certain values: `MAKEFLAGS` with more than `-j`, `RUSTFLAGS` with a linker, `RUSTUP_TOOLCHAIN` with a folder. `CCACHE_DIR` does not when it is in the build folder. MSBuild takes every one for a property, so the names of those count as well.
+- `BASH_ENV` and the like matter to programs that CMake starts while it configures. In a preset they reach the build too.
+- Files in the libraries of a program that the build makes get one line for each program, with the first name and the number. That is the limit, whatever the size of the project. Libraries are followed through `target_link_libraries`.
+- `Directory.Build.targets`, `GNUmakefile` and `*proj` files that CMake writes count, because MSBuild and make pick them up without being told. For other names, such as `Makefile`, the command that starts make is what counts.
 - The version a project asks for and the one in `Package.resolved` are compared apart. Otherwise a new `Package.resolved` had a new version for every package.
 - A registry of vcpkg counts, and so does another commit of it, because the build scripts of the packages come from there. Microsoft's own is listed with its baseline, like the version of a package.
 - `overlay-ports` and `overlay-triplets` count wherever they lead. What is in such a folder decides over a package that everybody else gets from the registry.
@@ -116,7 +124,6 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 
 ## Ideas that are left
 
-- Libraries in a program that the build makes and runs. Their sources would be named with every change of a large project, so this needs a limit first.
 - `include_external_msproject` and `VS_PACKAGE_REFERENCES`. Both need Visual Studio to try them.
-- Test plans of Xcode (`.xctestplan`), and `Package.swift`, which is a Swift program.
+- Environment variables of tools that were not here to try: `CL`, `LINK`, `EM_CONFIG`, `ComSpec`, `UV_INDEX_URL`.
 - A comment on the pull request is not planned, the annotations do the job without a token.
