@@ -90,7 +90,7 @@ struct Lexer {
         while (i < s.size()) {
             if (s[i] == '\n') { ++line; ++i; continue; }
             if (std::isspace(static_cast<unsigned char>(s[i]))) { ++i; continue; }
-            if (at("//")) { i = std::min(s.find('\n', i), s.size()); continue; }
+            if (at("//")) { i = std::min(s.find_first_of("\r\n", i), s.size()); continue; }
             if (at("/*")) {
                 // these can be nested
                 int nested = 0;

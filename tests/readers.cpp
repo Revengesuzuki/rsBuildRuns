@@ -1202,6 +1202,36 @@ static void harmless() {
     same(found(diff("Directory.Build.rsp", "-m\n", "-m\n-p:MSBuildProjectExtensionsPath=\n")), "", "option without a value");
 }
 
+// Tasks of editors, older projects, BuildGraph, breakpoints and what ends a line
+void otherEnvironments() {
+    auto texts = [](const std::string& path, const std::string& s) {
+        std::string all;
+        const Extracted e = extract(path, s);
+        for (auto& c : e.commands) all += std::to_string(c.line) + " " + c.kind + ": " + c.text + (c.condition.empty() ? "" : " [" + c.condition + "]") + (c.folder.empty() ? "" : " in " + c.folder) + "|";
+        return all + e.error + (e.other ? "other" : "");
+    };
+    same(texts("a/.vscode/tasks.json", "{\n // x\n \"tasks\": [\n  {\"label\": \"a\", \"command\": \"make\", \"args\": [\"-j\", \"a b\"],\n   \"options\": {\"cwd\": \"sub\"}, \"windows\": {\"command\": \"nmake\"},},\n ],\n}"),
+        "4 task: make -j \"a b\"\nWindows: nmake -j \"a b\" in sub|", "task with another command for Windows");
+    same(texts("a/.vscode/tasks.json", "{\"tasks\": [{\"label\": \"a\", \"command\": \"a\", \"problemMatcher\": \"$gcc\", \"presentation\": {\"reveal\": \"always\"}, \"runOptions\": {\"runOn\": \"default\"}}]}"), "1 task: a|", "task without anything special");
+    same(texts("tasks.json", "{\"tasks\": [{\"command\": \"a\"}]}"), "", "a file of that name elsewhere is not one of VS Code");
+    same(texts(".vscode/settings.json", "{\"editor.tabSize\": 4, \"cmake.sourceDirectory\": \"x\", \"cmake.configureSettings\": {\"BUILD_TESTING\": \"ON\"}}"), "", "settings that start nothing");
+    same(texts(".vscode/settings.json", "{\"editor.tabSize\": 4}"), "other", "settings without CMake");
+    same(texts("a.vcproj", "<VisualStudioProject>\n<Tool Name='VCPreBuildEventTool' CommandLine='a' ExcludedFromBuild='true'/>\n<Tool Name='VCCLCompilerTool' AdditionalOptions='/bigobj'/></VisualStudioProject>"), "2 VCPreBuildEventTool: a [switched off]|", "older project of Visual Studio");
+    same(texts("a.vdproj", "\"x\"\n{\n\"PostBuildEvent\" = \"8:a \\\"b\\\\c\\\"\"\n}\n"), "3 PostBuildEvent: a \"b\\c\"|", "setup project");
+    same(texts(".cproject", "<cproject>\n<configuration postbuildStep='a'/><tool command=''/><target><buildCommand>make</buildCommand><buildArguments/><buildTarget>all</buildTarget></target></cproject>"), "2 postbuildStep: a|2 buildCommand: make all|", "project of Eclipse");
+    same(texts("a.uvprojx", "<Project><BeforeMake><RunUserProg1>0</RunUserProg1><RunUserProg2>1</RunUserProg2><UserProg1Name/><UserProg2Name>b</UserProg2Name></BeforeMake></Project>"), "1 BeforeMake: b|", "project of Keil");
+    same(texts("Build/a.xml", "<BuildGraph>\n<Do If=\"'$(X)' == 'y'\"><Spawn Exe='a' Arguments='b' If='c' WorkingDir='d'/></Do><Copy From='a' To='b'/></BuildGraph>"), "2 BuildGraph Spawn: a b ['$(X)' == 'y' and c] in d|", "script of BuildGraph");
+    same(texts("build/pom.xml", "<project/>"), "other", "other XML in a folder build");
+    same(texts("build/a.xml", "<!DOCTYPE a SYSTEM 'a.dtd'><a>&b;<c></a>"), "other", "XML in a folder build that does not parse");
+    check(fileType("a/user_upload.xml") == FileType::none, "a file for an upload has nothing to do with Unreal");
+    same(texts("a.xcodeproj/xcshareddata/xcdebugger/Breakpoints_v2.xcbkptlist", "<Bucket><BreakpointContent shouldBeEnabled='No'><ActionContent consoleCommand='po $arg1'/><ActionContent consoleCommand='expr (int)system(\"a\")'/></BreakpointContent></Bucket>"),
+        "1 debugger command of a breakpoint: expr (int)system(\"a\") [switched off]|", "breakpoints");
+    // a carriage return alone
+    same(extract("a.sln", "# x\rProject(\"{1}\") = \"a\", \"../a.csproj\", \"{2}\"\r\n").links.size(), size_t{1}, "carriage return in a solution");
+    same(texts("MSBuild.rsp", "# x\r-nologo a.proj\r\n-logger:b.dll"), "2 project that MSBuild builds: a.proj|3 MSBuild logger: b.dll|", "carriage return in a response file");
+    same(texts("global.json", "{// x\r\"msbuild-sdks\": {\"a\": \"1\"}\n}"), "1 SDK package: a/1|", "carriage return in global.json");
+    check(!extract("global.json", "{'msbuild-sdks': {}}").error.empty(), "global.json with single quotes is not taken for something else");
+}
 int main() {
     harmless();
     writtenByTheBuild();
@@ -1248,6 +1278,7 @@ int main() {
     readUnasked();
     packagesAndPlaces();
     valuesByOtherWays();
+    otherEnvironments();
     output();
     return done();
 }

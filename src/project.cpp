@@ -330,6 +330,15 @@ void Project::connect() {
             for (auto* auto_ : {"directory.build.props", "directory.build.targets", "directory.packages.props", "directory.build.rsp", "msbuild.rsp"})
                 if (const int up = nearest(auto_, true); up >= 0) link(f, up);
         }
+        // the file of a triplet runs when its name is the one that vcpkg is given
+        auto triplet = [&](const std::string& name, int line) {
+            if (name.empty() || name.find_first_of("$/ ") != std::string::npos) return;
+            if (const auto it = byName.find(lower(name) + ".cmake"); it != byName.end()) for (int to : it->second)
+                if (to != f && files[static_cast<size_t>(to)].path.find("triplet") != std::string::npos) entries[static_cast<size_t>(to)].push_back({f, line, ""});
+        };
+        for (auto& v : files[i].read->cache) if (startsWith(v.name, "VCPKG_") && endsWith(v.name, "_TRIPLET")) triplet(v.text, v.line);
+        if (type != FileType::xcode && type != FileType::vcpkg) for (auto* name : {"VCPKG_TARGET_TRIPLET", "VCPKG_HOST_TRIPLET", "VCPKG_DEFAULT_TRIPLET", "ENV{VCPKG_DEFAULT_TRIPLET}", "ENV{VCPKG_DEFAULT_HOST_TRIPLET}", "VcpkgTriplet", "VcpkgHostTriplet"})
+            if (auto* all = files[i].read->vars.find(name)) for (auto& v : *all) triplet(tidy(v.text), v.line);
     }
 }
 
@@ -1011,6 +1020,7 @@ bool Project::unread(int file, const std::string& kind, const std::string& where
         const std::string l = lower(last);
         return (endsWith(kind, "include") || kind == "Import" || kind == "ProjectReference" || kind == "MSBuild" || kind == "project in a solution") && !endsWith(l, ".user") && unreadName(l) && !endsWith(l, "notfound");
     }
+    if (kind == "project in a solution") return t.find("..") == std::string::npos && others && std::binary_search(others->begin(), others->end(), (folder(path(file)).empty() ? "" : folder(path(file)) + "/") + t);
     if (!endsWith(kind, "include") || !others || !target(file, t).empty()) return false;
     // include(notes) takes a file of that name when there is no module
     const size_t v = t.rfind('}');

@@ -26,9 +26,13 @@ struct Node {
         for (size_t k = dict.size(); k--;) if (dict[k].first == name) return &dict[k].second;
         return nullptr;
     }
-    std::string str(std::string_view name) const {
+    // a list has one line in each of its entries
+    std::string str(std::string_view name, const char* between = "\n") const {
         const Node* n = get(name);
-        return n ? n->text : "";
+        if (!n || n->list.empty()) return n ? n->text : "";
+        std::string all;
+        for (auto& x : n->list) all += (all.empty() ? "" : between) + x.text;
+        return all;
     }
     int at(std::string_view name) const {
         const Node* n = get(name);
@@ -47,9 +51,12 @@ struct Plist {
     void ws() {
         while (i < s.size()) {
             if (std::isspace(static_cast<unsigned char>(s[i]))) { line += s[i++] == '\n'; continue; }
+            if (s.compare(i, 3, "\u2028") == 0 || s.compare(i, 3, "\u2029") == 0) { i += 3; continue; }
             if (s[i] != '/' || i + 1 >= s.size() || (s[i + 1] != '/' && s[i + 1] != '*')) return;
             const bool block = s[i + 1] == '*';
-            const size_t e = s.find(block ? "*/" : "\n", i + 2);
+            size_t e = block ? s.find("*/", i + 2) : s.find_first_of("\r\n", i + 2);
+            // these end a line as well
+            if (!block) for (auto* end : {"\u2028", "\u2029"}) e = std::min(e, s.find(end, i + 2));
             // one that never ends is left standing and fails
             if (block && e == std::string::npos) return;
             for (const size_t to = e == std::string::npos ? s.size() : block ? e + 2 : e; i < to;) line += s[i++] == '\n';
@@ -234,7 +241,8 @@ void setting(Extracted& out, const std::string& written, const std::string& valu
     const std::string name = tidy(written.substr(0, written.find('['))), text = tidy(value);
     out.vars.add(name, text, line, Value::Scope::file, false, target);
     if (text.empty() || text == "\"\"") return;
-    if ((name == "CONFIGURATION_BUILD_DIR" || name == "SYMROOT" || name == "DSTROOT" || name == "TARGET_BUILD_DIR" || name == "BUILD_DIR" || name == "BUILD_ROOT" || name == "OBJROOT" || name == "DERIVED_FILE_DIR" || name == "DERIVED_FILES_DIR")) {
+    if ((name == "CONFIGURATION_BUILD_DIR" || name == "SYMROOT" || name == "DSTROOT" || name == "TARGET_BUILD_DIR" || name == "BUILD_DIR" || name == "BUILD_ROOT" || name == "OBJROOT" || name == "BUILT_PRODUCTS_DIR" || name == "INDEX_DATA_STORE_DIR" || name == "PROJECT_TEMP_ROOT" || name == "TEMP_ROOT" || name == "TEMP_DIR" || name == "SHARED_PRECOMPS_DIR" || name == "MODULE_CACHE_DIR" ||
+        endsWith(name, "_TEMP_DIR") || endsWith(name, "_FILE_DIR") || endsWith(name, "_FILES_DIR") || endsWith(name, "_SOURCES_DIR") || endsWith(name, "_OUTPUT_DIR") || endsWith(name, "_INDEX_STORE_PATH"))) {
         if (startedFolder(text)) push(out, "folder for the product " + name, text, line).notes.push_back("not part of the build, but something else can run it from there");
         else place(out, "folder for the product " + name, text, line);
         return;
@@ -333,8 +341,8 @@ struct Pbx {
         for (auto& [id, n] : all->dict) {
             const std::string isa = n.str("isa");
             const auto user = users.find(id);
-            if (endsWith(isa, "Target")) if (auto* k = n.get("dependencies")) for (auto& x : k->list) if (auto* d = find(x.text)) if (auto* t = find(d->str("target")))
-                out.vars.add("target " + named(*t), "a dependency of " + named(n), d->at("target"));
+            if (endsWith(isa, "Target")) if (auto* k = n.get("dependencies")) for (auto& x : k->list) if (auto* d = find(x.text)) if (auto* t = find(d->get("target") || !find(d->str("targetProxy")) ? d->str("target") : find(d->str("targetProxy"))->str("remoteGlobalIDString")))
+                out.vars.add("target " + named(*t), "a dependency of " + named(n), d->get("target") ? d->at("target") : d->at("targetProxy"));
             if (isa == "PBXShellScriptBuildPhase") {
                 std::string when = user == users.end() ? "in no target" : "";
                 if (n.str("runOnlyForDeploymentPostprocessing") == "1") when += when.empty() ? "for install builds only" : ", for install builds only";
@@ -349,7 +357,7 @@ struct Pbx {
             } else if (isa == "PBXLegacyTarget") {
                 const std::string tool = n.str("buildToolPath");
                 if (tidy(tool).empty()) continue;
-                Command& c = push(out, isa, tool + " " + n.str("buildArgumentsString"), n.at("buildToolPath"));
+                Command& c = push(out, isa, tool + " " + n.str("buildArgumentsString", " "), n.at("buildToolPath"));
                 c.decides = programs(c.text);
                 c.folder = tidy(n.str("buildWorkingDirectory"));
                 c.folderLine = n.at("buildWorkingDirectory");
@@ -418,7 +426,7 @@ std::string trimmed(const std::string& s) {
 bool xcodeTool(const std::string& n) {
     static const std::set<std::string> ok{"CC", "CPLUSPLUS", "OBJCC", "OBJCPLUSPLUS", "LD", "LDPLUSPLUS", "LIBTOOL", "AR", "LIPO", "CODESIGN", "LEX", "YACC", "C_COMPILER_LAUNCHER",
         "ALTERNATE_LINKER", "CLANG_ALTERNATE_LINKER", "SWIFTC_ALTERNATE_LINKER", "TOOLCHAINS", "TOOLCHAIN_DIR", "DT_TOOLCHAIN_DIR", "SWIFT_DEVELOPMENT_TOOLCHAIN", "SWIFT_TOOLS_DIR",
-        "SWIFT_STDLIB_TOOL", "PRELINK_TOOL", "STRIP", "INSTRUMENTS_PACKAGE_BUILDER", "CLANG_EXPLICIT_MODULES_LIBCLANG_PATH", "COMPILATION_CACHE_REMOTE_SERVICE_PATH", "PBXCP_BITCODE_STRIP_TOOL", "RUN_SWIFT_ABI_CHECKER_TOOL", "RUN_SWIFT_ABI_GENERATION_TOOL", "DEVELOPER_BIN_DIR",
+        "SWIFT_STDLIB_TOOL", "CHOWN", "CHMOD", "DIFF", "ALTERNATE_LINKER_PATH", "DEVELOPER_DIR", "CLANG_RESOURCE_DIR", "PRELINK_TOOL", "STRIP", "INSTRUMENTS_PACKAGE_BUILDER", "CLANG_EXPLICIT_MODULES_LIBCLANG_PATH", "COMPILATION_CACHE_REMOTE_SERVICE_PATH", "PBXCP_BITCODE_STRIP_TOOL", "RUN_SWIFT_ABI_CHECKER_TOOL", "RUN_SWIFT_ABI_GENERATION_TOOL", "DEVELOPER_BIN_DIR",
         // what the compilers and ibtool load
         "SWIFT_LOAD_BINARY_MACROS", "COMPILATION_CACHE_PLUGIN_PATH", "IBC_PLUGINS", "IBC_PLUGIN_SEARCH_PATHS", "IBC_OVERRIDING_PLUGINS_AND_FRAMEWORKS_DIR"};
     return ok.count(n) > 0 || endsWith(n, "_EXEC");
@@ -529,6 +537,27 @@ Extracted extractScheme(const std::string& file, const std::string& text) {
         else if (workspace && t.substr(t.find_last_of('/') + 1).find('.') == std::string::npos && t.find("..") != std::string::npos && said.insert(t).second) path(out, "Swift package in a folder", t, line, up);
         return t;
     };
+    // what a breakpoint does. Most of the commands for the debugger print something.
+    std::string off;  // while a breakpoint that is switched off is read
+    auto breakpoint = [&](const XmlNode& n) {
+        const size_t first = out.commands.size();
+        const std::string note = "it runs when the debugger stops at this breakpoint";
+        if (auto* a = n.attr("command"); a && !tidy(a->value).empty()) {
+            auto* with = n.attr("arguments");
+            Command& c = push(out, "command of a breakpoint", a->value + (with ? " " + with->value : ""), a->line);
+            c.decides = c.text;
+            c.notes.push_back(note);
+        }
+        if (auto* a = n.attr("script"); a && !tidy(a->value).empty()) push(out, "AppleScript of a breakpoint", a->value, a->line).notes.push_back(note);
+        if (auto* a = n.attr("consoleCommand")) {
+            const std::string l = lower(tidy(a->value));
+            bool counts = false;
+            for (auto* how : {"shell", "platform shell", "platform process", "command", "script", "plugin", "process launch", "settings set target.run-args", "settings set target.env"}) counts = counts || startsWith(l, how);
+            for (auto* call : {"system(", "popen(", "dlopen(", "execv", "posix_spawn", "nstask", "os.system", "subprocess"}) counts = counts || l.find(call) != std::string::npos;
+            if (counts) push(out, "debugger command of a breakpoint", a->value, a->line).notes.push_back(note);
+        }
+        for (size_t k = first; k < out.commands.size(); ++k) out.commands[k].condition = off;
+    };
     auto walk = [&](auto&& self, const XmlNode& n, const std::string& action, const std::string& in) -> void {
         std::string now = action, folder = in;
         if (endsWith(n.name, "Action") && !n.is("ExecutionAction")) now = n.name;
@@ -537,6 +566,8 @@ Extracted extractScheme(const std::string& file, const std::string& text) {
             auto *shell = n.attr("shellToInvoke"), *title = n.attr("title");
             script(out, now, shell ? shell->value : "", s->value, s->line, "", title && title->value != "Run Script" ? "\"" + title->value + "\"" : "");
         }
+        if (auto* a = n.attr("shouldBeEnabled")) off = lower(a->value) == "no" ? "switched off" : "";
+        if (n.is("ActionContent")) breakpoint(n);
         if (auto* a = n.attr("customLLDBInitFile"); a && !tidy(a->value).empty()) {
             Command& c = push(out, now + " customLLDBInitFile", a->value, a->line);
             c.decides = c.text;

@@ -28,7 +28,8 @@ struct Json {
             while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) line += s[i++] == '\n';
             if (!comments || i + 1 >= s.size() || s[i] != '/' || (s[i + 1] != '/' && s[i + 1] != '*')) return;
             const bool block = s[i + 1] == '*';
-            const size_t e = s.find(block ? "*/" : "\n", i + 2);
+            // a carriage return ends such a comment as well, for .NET and for VS Code
+            const size_t e = block ? s.find("*/", i + 2) : s.find_first_of("\r\n", i + 2);
             // one that never ends is left standing and fails as JSON
             if (block && e == std::string::npos) return;
             for (const size_t to = e == std::string::npos ? s.size() : block ? e + 2 : e; i < to;) line += s[i++] == '\n';

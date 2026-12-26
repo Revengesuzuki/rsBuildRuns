@@ -75,10 +75,56 @@ Extracted extractUnreal(const std::string& text) {
     return out;
 }
 
+// A script for BuildGraph, which AutomationTool runs
+static Extracted graph(const XmlNode& root) {
+    Extracted out;
+    out.vars = Vars(Vars::Style::msbuild);
+    auto walk = [&](auto&& self, const XmlNode& n, const std::string& when) -> void {
+        const std::string l = lower(n.name);
+        std::string now = when;
+        if (auto* a = n.attr("If"); a && !tidy(a->value).empty()) now += (now.empty() ? "" : " and ") + tidy(a->value);
+        if (auto* name = n.attr("Name")) for (auto* from : {"Value", "DefaultValue"}) if (auto* v = l == "property" || l == "option" || l == "envvar" ? n.attr(from) : nullptr) out.vars.add(name->value, v->value, v->line);
+        // what a macro or a loop gets is one more value of that name
+        if (l == "expand") for (auto& a : n.attrs) if (!a.value.empty() && lower(a.name) != "name" && lower(a.name) != "if") out.vars.add(a.name, a.value, a.line);
+        if (l == "foreach") if (auto *name = n.attr("Name"), *all = n.attr("Values"); name && all) out.vars.add(name->value, all->value, all->line);
+        static const std::set<std::string> runs{"spawn", "command", "commandlet", "msbuild", "cscompile", "python", "wget", "helm", "kubectl", "deploy"};
+        Command c;
+        c.kind = "BuildGraph " + n.name;
+        c.line = n.line;
+        c.condition = now;
+        if (l == "include") {
+            if (auto* a = n.attr("Script")) {
+                c.text = c.decides = tidy(a->value);
+                c.need = Command::Need::outside;
+                out.links.push_back({c.text, a->line, now});
+            }
+        } else if (runs.count(l) || startsWith(l, "docker") || startsWith(l, "git-")) {
+            for (auto& a : n.attrs) {
+                const std::string k = lower(a.name);
+                if (k == "if" || k == "logoutput" || k == "errorlevel" || k == "tag" || k == "workingdir") continue;
+                // the program and its arguments speak for themselves
+                const bool plain = k == "exe" || k == "arguments" || (l != "spawn" && k == "name");
+                c.text += (c.text.empty() ? "" : " ") + (plain ? "" : a.name + "=") + tidy(a.value);
+            }
+            c.decides = c.text;
+            if (auto* a = n.attr("WorkingDir")) { c.folder = tidy(a->value); c.folderLine = a->line; }
+        } else if (auto* to = n.attr(l == "writetextfile" || l == "log" ? "File" : l == "copy" || l == "move" ? "To" : "-"); to && (runsThere(to->value) || gitFolder(to->value))) {
+            c.text = c.decides = tidy(to->value);
+            c.notes.push_back("not part of the build, but something else can run it from there");
+        }
+        if (!c.text.empty()) out.commands.push_back(std::move(c));
+        for (auto& k : n.kids) self(self, k, now);
+    };
+    walk(walk, root, "");
+    return out;
+}
+
 // BuildConfiguration.xml, and the *_UPL.xml files that put code into the Gradle project for Android
 Extracted extractUnrealXml(const std::string& path, const std::string& text) {
     Extracted out;
     const bool settings = endsWith(lower(path), "buildconfiguration.xml");
+    // most files in a folder build have nothing to do with Unreal, and need not be valid
+    if (!settings && text.find("<BuildGraph") == std::string::npos && (text.find("<root") == std::string::npos || lower(path.substr(path.find_last_of('/') + 1)).find("pl") == std::string::npos)) { out.other = true; return out; }
     const XmlResult x = parseXml(text);
     if (!x.error.empty()) {
         out.error = x.error;
@@ -87,6 +133,7 @@ Extracted extractUnrealXml(const std::string& path, const std::string& text) {
     }
     const XmlNode* root = nullptr;
     for (auto& k : x.root.kids) if (k.is(settings ? "Configuration" : "root")) root = &k;
+    if (!root) for (auto& k : x.root.kids) if (!settings && k.is("BuildGraph")) return graph(k);
     if (!root) { out.other = true; return out; }
     auto add = [&](const std::string& kind, const std::string& what, int line, const char* note) {
         Command c;
@@ -114,7 +161,7 @@ Extracted extractUnrealXml(const std::string& path, const std::string& text) {
     };
     auto walk = [&](auto&& self, const XmlNode& n) -> void {
         const std::string l = lower(n.name);
-        if (endsWith(l, "gradleadditions") || l == "gradleproperties" || l == "gradleparameters") { add("Gradle code in " + n.name, all(all, n), n.line, "Gradle runs it while the package for Android is made"); return; }
+        if (endsWith(l, "gradleadditions") || l == "aarimports" || l == "gradleproperties" || l == "gradleparameters") { add("Gradle code in " + n.name, all(all, n), n.line, "Gradle runs it while the package for Android is made"); return; }
         if (l == "copyfile" || l == "copydir") if (auto *from = n.attr("src"), *to = n.attr("dst"); from && to) {
             const std::string t = lower(to->value), f = lower(from->value);
             if (t.find("gradlew") != std::string::npos || t.find("gradle-wrapper") != std::string::npos || endsWith(t, ".gradle") || endsWith(f, ".gradle") || endsWith(t, ".gradle.kts") ||

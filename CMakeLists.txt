@@ -3,7 +3,7 @@
 # Additional terms: see NOTICE
 
 cmake_minimum_required(VERSION 3.20)
-project(rsBuildRuns VERSION 0.17.0 LANGUAGES CXX)
+project(rsBuildRuns VERSION 0.18.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
@@ -24,6 +24,8 @@ add_library(buildruns STATIC
     src/swiftpackage.cpp
     src/text.cpp
     src/unreal.cpp
+    src/tasks.cpp
+    src/older.cpp
     src/vars.cpp
     src/xcode.cpp
     src/xml.cpp)
