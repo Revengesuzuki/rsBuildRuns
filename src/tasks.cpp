@@ -81,8 +81,14 @@ Extracted extractTasks(const std::string& text) {
         }
         if (at.size() > 2 && at[0] == "tasks") { which = (*nth)[skip + 1]; at.erase(at.begin(), at.begin() + 2); }
         else if (at.size() > 1 && at[0] == "tasks") return;
-        Task& t = tasks[which];
         if (at.empty()) return;
+        // ${env.X} in tasks.vs.json
+        if (at[0] == "environments" && at.size() == 3) {
+            out.vars.add("env." + at[2], v, line);
+            if (environmentSetting(at[2], v)) add("environment of every task, " + at[2], v, line);
+            return;
+        }
+        Task& t = tasks[which];
         if (!t.first) t.first = line;
         std::string system;
         if (at.size() > 1 && (at[0] == "windows" || at[0] == "osx" || at[0] == "linux")) { system = at[0]; at.erase(at.begin()); }
@@ -91,7 +97,8 @@ Extracted extractTasks(const std::string& text) {
         // "x" or {"value": "x", "quoting": "strong"}
         const bool plain = at.back() != "quoting";
         Way& w = t.ways[system];
-        if (f == "command" && plain) { more(w.command); if (!w.line) w.line = line; }
+        // Visual Studio has a list of them for another computer
+        if ((f == "command" || f == "commands") && plain) { more(w.command); if (!w.line) w.line = line; }
         else if (f == "args" && plain) { more(w.args); if (!w.line) w.line = line; }
         else if (f == "options" && at.size() == 2 && at[1] == "cwd") { w.folder = tidy(v); w.folderLine = line; }
         else if (f == "options" && at.size() > 2 && at[1] == "shell") more(w.shell);
@@ -204,12 +211,25 @@ bool startsScript(const std::string& w) {
     for (auto* o : {"command", "eval-command", "init-command", "init-eval-command", "early-init-command", "early-init-eval-command", "data-directory"}) if (n.size() > 1 && startsWith(o, n)) return true;
     return false;
 }
-// Does an option of "go build" start something else, or take other files?
+}  // namespace
+
 bool goStarts(const std::string& options) {
-    for (auto* o : {"-toolexec", "-overlay", "-modfile", "-extld", "-exec", "-pkgdir", "-compiler", "-C"}) for (auto& w : words(options)) if (startsWith(w, o) || startsWith(w, std::string("-") + o) || w.find(std::string("=") + o) != std::string::npos) return true;
+    std::string last;
+    // "-ldflags=-s -extld=x" is one word, with more of them inside
+    for (auto& all : words(options)) for (auto& w : words(all)) {
+        for (auto* o : {"-toolexec", "-overlay", "-modfile", "-extld", "-extar", "-exec", "-vettool", "-pkgdir", "-compiler", "-C"}) if (startsWith(w, o) || startsWith(w, std::string("-") + o) || w.find(std::string("=") + o) != std::string::npos) return true;
+        const std::string to = startsWith(w, "-o=") ? w.substr(3) : startsWith(w, "--o=") ? w.substr(4) : last == "-o" || last == "--o" ? w : "";
+        if (!to.empty() && (runsThere(to) || gitFolder(to))) return true;
+        last = w;
+    }
     return false;
 }
-}  // namespace
+
+bool ownScript(const std::string& name) {
+    if (name.empty() || name[0] == '-') return false;
+    for (auto* usual : {"interface/", "target/", "board/", "cpld/", "chip/"}) if (startsWith(name, usual) && name.find("..") == std::string::npos) return false;
+    return !startsWith(name, "/usr/share/openocd/");
+}
 
 void Debugger::read(const std::vector<std::string>& at, const std::string& v, int line) {
     if (at.empty()) return;
@@ -227,6 +247,20 @@ void Debugger::read(const std::vector<std::string>& at, const std::string& v, in
         if (!p.line) p.line = line;
     };
     if (first == "type") type = v;
+    // gdb hands it to "target remote", and there "| x" is a program to talk to
+    else if (first == "miDebuggerServerAddress" || first == "gdbTarget" || (first == "target" && at.size() == (own ? 2u : 1u))) { if (v.find('|') != std::string::npos) add("connection of the debugger", v, line, note); }
+    else if (first == "pipeTransport" && at.size() > 2 && at[at.size() - 2] == "pipeEnv") { if (environmentSetting(at.back(), v)) add("environment of the connection, " + at.back(), v, line, note); }
+    else if ((first == "debugAdapterEnv" || first == "environment") && type != "cppdbg" && type != "cppvsdbg" && at.size() > 1 && !at.back().empty()) { if (environmentSetting(at.back(), v)) add("environment of the debugger, " + at.back(), v, line, note); }
+    // {"target": {"server": "x", "serverParameters": []}} of the debugger for Eclipse
+    else if (first == "target" && f == "serverParameters") take(f);
+    else if (first == "target" && at.size() > 2 && at[at.size() - 2] == "environment") { if (environmentSetting(at.back(), v)) add("environment of the debugger, " + at.back(), v, line, note); }
+    else if (first == "debugAdapterArgs" || first == "cmakeArgs") take(first);
+    // code for JavaScript that the extension itself loads
+    else if (f == "decoder" && at.size() > 2 && at[at.size() - 3] == "decoders") add("code that the debugger loads", v, line, note);
+    // the build gets what stands in there as well
+    else if (first == "envFile") files.push_back({v, line});
+    else if (first == "launchBrowser" && f == "command") { if (v != "open" && v != "xdg-open" && v != "cmd.exe") add("program for the browser", v, line, note); }
+    else if (first == "ssh" && f == "bootstrap") add("commands on another computer in front of the debugger", v, line, note);
     else if (first == "command" && at.size() == (own ? 2u : 1u)) take("command");
     else if (first == "pipeTransport" && (f == "pipeProgram" || f == "pipeArgs")) take(f);
     else if (first == "cargo" && at.size() > (own ? 2u : 1u) && at[own ? 2 : 1] != "filter") {
@@ -236,7 +270,9 @@ void Debugger::read(const std::vector<std::string>& at, const std::string& v, in
     else if (first == "buildFlags" || first == "dlvFlags" || first == "debugServerArgs" || first == "miDebuggerArgs" || first == "debugger_args" || first == "serverArgs" || first == "debuggerArgs") take(first);
     else if (first == "configFiles" || first == "autorun") take(first);
     else if (first == "preDebugCommand") add("command in front of the debugger", v, line, note);
-    else if (f == "miDebuggerPath" || f == "debugServerPath" || f == "debuggerPath" || f == "gdbPath" || f == "gdbpath" || f == "serverpath" || f == "gdbserverPath" || f == "lldbmipath" || f == "dlvToolPath" || f == "openOCDPath" || f == "debugAdapterPython" || f == "debugLauncherPython") {
+    else if (f == "miDebuggerPath" || f == "debugServerPath" || f == "debuggerPath" || f == "gdbPath" || f == "gdbpath" || f == "serverpath" || f == "gdbserverPath" || f == "lldbmipath" || f == "dlvToolPath" || f == "openOCDPath" || f == "debugAdapterPython" || f == "debugLauncherPython"
+        || f == "debugAdapterExecutable" || f == "debugAdapterPath" || f == "armToolchainPath" || f == "toolchainPrefix" || f == "toolchainBinDir" || f == "objdumpPath" || f == "nmPath" || f == "stlinkPath" || f == "stm32cubeprogrammer" || f == "magomipath" || f == "bazelExecutablePath"
+        || first == "gdb" || first == "python" || first == "pythonPath" || (first == "target" && f == "server")) {
         if (ownProgram(v)) add("program of the debugger, " + f, v, line, note);
     }
     else if (first == "env" && at.size() == (own ? 3u : 2u)) environment.push_back({at.back(), {v, line}});
@@ -258,17 +294,33 @@ void Debugger::done() {
         else if (f == "buildFlags") { if (goStarts(p.text)) add("options for the build in front of the debugger", on + p.text, p.line, note); }
         else if (f == "configFiles") {
             // those that come with OpenOCD
-            for (auto& w : p.words) if (!startsWith(w, "interface/") && !startsWith(w, "target/") && !startsWith(w, "board/") && !startsWith(w, "cpld/")) { add("script for the server of the debugger", on + p.text, p.line, note); break; }
+            for (auto& w : p.words) if (ownScript(w)) { add("script for the server of the debugger", on + p.text, p.line, note); break; }
+        }
+        else if (f == "debugAdapterArgs") {
+            // lldb-dap --pre-init-command "platform shell x"
+            for (size_t i = 0; i < p.words.size(); ++i) if (const std::string& w = p.words[i]; startsWith(w, "--pre-init-command") && debuggerStarts(w.find('=') != std::string::npos ? w.substr(w.find('=') + 1) : i + 1 < p.words.size() ? p.words[i + 1] : "")) { add("arguments of the debugger", on + p.text, p.line, note); break; }
+        }
+        else if (f == "cmakeArgs") {
+            for (auto& w : p.words) if (w == "-C" || startsWith(w, "--toolchain") || (startsWith(w, "-D") && buildSetting(w.substr(2, std::min(w.find_first_of(":="), w.size()) - 2)))) { add("options for CMake in the debugger", on + p.text, p.line, note); break; }
         }
         else if (f == "autorun") { for (auto& w : p.words) if (debuggerStarts(w)) { add("command for the debugger in autorun", on + p.text, p.line, note); break; } }
-        else for (auto& all : p.words) {
+        else for (size_t k = 0; k < p.words.size(); ++k) {
+            const std::string& all = p.words[k];
+            bool script = false;
             // {"-ex", "shell x"} or "-ex 'shell x'"
             const auto each = words(all);
-            if (startsScript(all) || std::any_of(each.begin(), each.end(), startsScript)) { add("arguments of the debugger", on + p.text, p.line, note); break; }
+            for (size_t i = 0; i < each.size(); ++i) {
+                const std::string& next = i + 1 < each.size() ? each[i + 1] : k + 1 < p.words.size() ? p.words[k + 1] : "";
+                // a script for OpenOCD
+                script = script || ((each[i] == "-f" || each[i] == "--file") && ownScript(next)) || (startsWith(each[i], "--file=") && ownScript(each[i].substr(7)));
+            }
+            if (script || startsScript(all) || std::any_of(each.begin(), each.end(), startsScript)) { add("arguments of the debugger", on + p.text, p.line, note); break; }
         }
     }
     // the program that is debugged gets it, and for Go the build as well
-    if (type == "go") for (auto& [n, v] : environment) if (environmentSetting(n, v.first)) add("environment of the build in front of the debugger, " + n, v.first, v.second, note);
+    if (type != "go") return;
+    for (auto& [n, v] : environment) if (environmentSetting(n, v.first)) add("environment of the build in front of the debugger, " + n, v.first, v.second, note);
+    for (auto& [name, line] : files) add("file with the environment of the build in front of the debugger", name, line, note);
 }
 
 // launch.json, and launch.vs.json of Visual Studio. The program that is debugged is left out, but not what starts beside it.
@@ -289,6 +341,8 @@ Extracted extractLaunch(const std::string& text) {
     Json j{text, [&](const std::vector<std::string>& whole, const std::string& v, int line) {
         // {"launch": {"configurations": [...]}} in a workspace
         const size_t skip = !whole.empty() && whole[0] == "launch" ? 1 : 0;
+        // ${env.X} in launch.vs.json
+        if (whole.size() == 3 && whole[0] == "environments") out.vars.add("env." + whole[2], v, line);
         if (whole.size() < skip + 3) return;
         const int which = (*nth)[skip + 1];
         if (whole[skip] == "inputs") {

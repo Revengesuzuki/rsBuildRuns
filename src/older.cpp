@@ -177,10 +177,22 @@ struct Embedded {
         }
         if (n.is("MiscControls") || n.is("Misc")) options(n.text, lineOf(n));
         if (n.is("PathAndName")) project(n.text, lineOf(n));
+        // a library in the folder of Keil talks to the board, unless the project names another one
+        for (auto* dll : {"SimDllName", "SimDlgDll", "TargetDllName", "TargetDlgDll", "Driver", "Flash2", "pMon", "sDll", "sDlgDll", "tDll", "tDlgDll"}) if (n.is(dll) && n.kids.empty())
+            if (const std::string t = tidy(n.text); t.find("..") != std::string::npos || (!t.empty() && (t[0] == '\\' || t[0] == '/' || t[0] == '$' || t[0] == '.')) || t.find(':') == 1) add("library that Keil loads, " + n.name, t, lineOf(n));
+        // <Flash3>"program" ("arguments")</Flash3>, which starts when UseExternalTool is on
+        if (n.is("Utilities")) {
+            bool on = true;
+            for (auto& k : n.kids) if (k.is("Flash1")) for (auto& u : k.kids) if (u.is("UseExternalTool")) on = tidy(u.text) != "0";
+            for (auto& k : n.kids) if (k.is("Flash3")) if (std::string t = tidy(k.text); t.find_first_not_of("\"() ") != std::string::npos)
+                if (Command* c = add("program that writes to the board", t, lineOf(k)); c && !on) c->condition = "switched off";
+        }
     }
     void iar(const XmlNode& n) {
         for (auto* step : {"prebuild", "postbuild", "cmdline"}) if (n.is(step) && n.kids.empty()) add(n.name, n.text, lineOf(n));
         if (n.is("project")) for (auto& k : n.kids) if (k.is("path")) project(k.text, lineOf(k));
+        // a library for the debugger. Those of IAR lie in its own folder.
+        if (n.is("plugin")) for (auto& k : n.kids) if (const std::string t = tidy(k.text); k.is("file") && !t.empty() && ((!startsWith(t, "$TOOLKIT_DIR$") && !startsWith(t, "$EW_DIR$")) || t.find("..") != std::string::npos)) add("library that the debugger of IAR loads", t, lineOf(k));
         if (n.is("variable")) for (auto& name : n.kids) if (name.is("name")) for (auto& v : n.kids) if (v.is("value")) out.vars.add(tidy(name.text), v.text, lineOf(v));
     }
     // <configuration Name="Common" pre_build_command="x" macros="A=b;C=d"/>
@@ -366,7 +378,7 @@ static void macros(const std::string& text, Extracted& out) {
         const size_t from = i;
         while (i < text.size() && (std::isalnum(static_cast<unsigned char>(text[i])) || text[i] == '_')) ++i;
         const std::string name = text.substr(from, i - from);
-        if (name != "__system1" && name != "__system2" && name != "__system3" && name != "__registerMacroFile") continue;
+        if (name != "__system1" && name != "__system2" && name != "__system3" && name != "__registerMacroFile" && name != "__openFile") continue;
         Command c;
         c.line = line;
         std::string all;
@@ -381,6 +393,8 @@ static void macros(const std::string& text, Extracted& out) {
             ++i;
             if (!depth && all.back() == ')') break;
         }
+        // a file only counts where something else runs it
+        if (const auto file = words(all.substr(std::min(all.find('"'), all.size()))); name == "__openFile" && (file.empty() || !runsThere(file[0]))) continue;
         c.kind = "macro for the debugger of IAR";
         c.text = c.decides = name + tidy(all);
         c.notes.push_back("it runs when somebody starts the debugger");
@@ -433,14 +447,14 @@ Extracted extractOlder(const std::string& path, const std::string& text) {
     }
     if (endsWith(lower(path), ".prefs")) { preferences(text, out); return out; }
     if (endsWith(lower(path), ".mac")) {
-        out.other = text.find("__system") == std::string::npos && text.find("__registerMacroFile") == std::string::npos;
+        out.other = text.find("__system") == std::string::npos && text.find("__registerMacroFile") == std::string::npos && text.find("__openFile") == std::string::npos;
         if (!out.other) macros(text, out);
         return out;
     }
     const XmlResult x = parseXml(text);
     if (!endsWith(lower(path), ".vcproj") && !endsWith(lower(path), ".vsprops")) {
         const std::string l = lower(path);
-        out.vars = endsWith(l, ".ewp") || endsWith(l, ".custom_argvars") ? Vars(Vars::Style::iar) : endsWith(l, ".emproject") || endsWith(l, ".hzp") ? Vars(Vars::Style::msbuild) : endsWith(l, ".cbp") ? Vars(Vars::Style::xcode) : Vars();
+        out.vars = endsWith(l, ".ewp") || endsWith(l, ".ewd") || endsWith(l, ".custom_argvars") ? Vars(Vars::Style::iar) : endsWith(l, ".emproject") || endsWith(l, ".hzp") ? Vars(Vars::Style::msbuild) : endsWith(l, ".cbp") ? Vars(Vars::Style::xcode) : Vars();
         out.error = x.error;
         out.errorLine = x.errorLine;
         // other programs have a .workspace as well, and most of them are no XML

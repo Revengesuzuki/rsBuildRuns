@@ -418,8 +418,8 @@ std::vector<Value> Project::lookup(int file, const std::string& key) {
         if (out.empty() && type == FileType::cmake)
             if (auto it = cache.find(key); it != cache.end()) out = it->second;
     }
-    // ${config:my.tool} in a task of VS Code
-    if (fileType(path(file)) == FileType::tasks) if (auto it = given.find(key); it != given.end()) out.insert(out.end(), it->second.begin(), it->second.end());
+    // ${config:my.tool} in a task of VS Code, ${cmake.X} in one of Visual Studio
+    if (fileType(path(file)) == FileType::tasks) if (auto it = given.find(startsWith(key, "cmake.") ? key.substr(6) : key); it != given.end()) out.insert(out.end(), it->second.begin(), it->second.end());
     // a preset sets the cache, so it does not win over a plain set()
     if (fileType(path(file)) == FileType::cmake && std::all_of(out.begin(), out.end(), [](const Value& v) { return v.scope == Value::Scope::cache; }))
         if (auto it = given.find(key); it != given.end()) out.insert(out.end(), it->second.begin(), it->second.end());

@@ -54,7 +54,11 @@ void settings(const std::vector<std::string>& at, const std::string& v, int line
     const size_t deep = at[0] == "configurations" ? 3 : 1;
     if (field == "environments") {
         // [{"environment": "x", "PATH": "..."}]
-        if (at.size() == deep + 2 && environmentSetting(at.back(), v)) add("setting environment " + at.back(), v, line);
+        if (at.size() == deep + 2) {
+            // ${env.X} in launch.vs.json
+            out.cache.push_back({tidy(v), line, "env." + at.back(), path, Value::Scope::cache});
+            if (environmentSetting(at.back(), v)) add("setting environment " + at.back(), v, line);
+        }
         return;
     }
     if (field == "variables" && at.size() == deep + 2) {
@@ -105,7 +109,19 @@ struct Editor {
     std::string last = {};  // the word in front, in the same list
     std::vector<std::string> list = {};
     Debugger debug = {};  // cmake.debugConfig
-    std::map<std::string, std::pair<std::string, int>> tools = {};  // commands of other extensions, in one piece
+    // what a list of words says, in one piece
+    struct Line {
+        std::string text = {};
+        std::vector<std::string> words = {};
+        int line = 0;
+        void more(const std::string& v, int at) {
+            text += (text.empty() ? "" : " ") + (v.find(' ') != std::string::npos ? "\"" + v + "\"" : v);
+            words.push_back(v);
+            if (!line) line = at;
+        }
+    };
+    std::map<std::string, Line> tools = {};  // commands of other extensions
+    std::map<std::string, Line> handed = {};  // options that they give to their programs
 
     // the words of one list are one command
     void word(const std::string& kind, const std::string& v, int line) {
@@ -162,7 +178,8 @@ struct Editor {
     // ${config:x} in one of them is what x says in the same file
     void settle() {
         debug.done();
-        for (auto& [name, p] : tools) add("setting " + name, p.first, p.second);
+        for (auto& [name, p] : tools) add("setting " + name, p.text, p.line);
+        for (auto& [name, p] : handed) if (optionStarts(lower(name), p)) add("setting " + name, p.text, p.line);
         for (auto& c : out.commands) for (int deep = 0; deep < 5; ++deep) {
             const size_t p = c.text.find("${config:"), e = p == std::string::npos ? p : c.text.find('}', p);
             if (e == std::string::npos) break;
@@ -191,7 +208,76 @@ struct Editor {
         else if (f == "compilers" || f == "toolchainFile" || f == "environmentSetupScript") add("setting " + (name == f ? f : f + " " + name), v, line);
         else if (f == "preferredGenerator" && name == "toolset" && ownToolset(v)) add("setting toolset", v, line);
     }
+    static bool hasAny(const std::string& t, std::initializer_list<const char*> words) {
+        return std::any_of(words.begin(), words.end(), [&](const char* w) { return t.find(w) != std::string::npos; });
+    }
+    static bool endsAny(const std::string& t, std::initializer_list<const char*> tails) {
+        return std::any_of(tails.begin(), tails.end(), [&](const char* w) { return endsWith(t, w); });
+    }
+    // Does this setting of an extension name a program, or a folder with programs? Most of them say so.
+    static bool programSetting(const std::string& name) {
+        std::string l = name.substr(name.rfind('.') + 1);
+        l.erase(std::remove_if(l.begin(), l.end(), [](char c) { return c == '-' || c == '_'; }), l.end());
+        if (endsAny(l, {"executable", "binary", "interpreter", "runtime", "goroot", "home", "sdk", "sysroot", "programmer", "toolchain", "toolchainprefix", "compiler", "debugger", "linker", "server"}) || endsWith(name, "toolsmanagement.go") || name == "lldb.library") return true;
+        if (!endsWith(l, "path") || hasAny(name, {"dictionar", "runtime.path", "snippet", "schema", "theme"})) return false;
+        const size_t cut = name.rfind('.'), before = cut == std::string::npos || !cut ? cut : name.rfind('.', cut - 1);
+        // "ruff.path", but not "python.analysis.stubPath"
+        const std::string both = name.substr(before == std::string::npos ? 0 : before + 1);
+        return !hasAny(both, {"include", "config", "output", "log", "cache", "buildpath", "sourcepath", "srcpath", "project", "workspace", "commandspath", "svd", "framework", "search", "json", "confpath", "attachment", "crash", "database", "ignore", "extra", "exclude", "stub", "typing", "setting", "template", "image",
+            "style", "doc", "report", "coverage", "result", "data", "filepath", "browse", "icon", "font", "asset", "model", "keypath", "cert", "locale", "swo", "remote", "import", "root", "storage", "base", "history"});
+    }
+    // Options that make the program of an extension start something else
+    static bool optionStarts(const std::string& name, const Line& p) {
+        const bool go = startsWith(name, "go.") || startsWith(name, "gopls.");
+        if (go) return goStarts(p.text);
+        if (startsWith(name, "swift.") || startsWith(name, "sourcekit-lsp.")) if (!swiftOptions(p.text).empty()) return true;
+        for (size_t i = 0; i < p.words.size(); ++i) {
+            const std::string& w = p.words[i];
+            const std::string next = i + 1 < p.words.size() ? p.words[i + 1] : "", value = w.find('=') == std::string::npos ? next : w.substr(w.find('=') + 1);
+            auto is = [&](std::initializer_list<const char*> all) { return std::any_of(all.begin(), all.end(), [&](const char* o) { return startsWith(w, o); }); };
+            // the whole line can be one text
+            if (hasAny(name, {"vmarg", "jvm"})) for (auto& one : words(w)) for (auto* o : {"-javaagent:", "-agentpath:", "-agentlib:", "-Xbootclasspath", "-XX:OnOutOfMemoryError", "-XX:OnError", "-XX:Flags=", "@"}) if (startsWith(one, o)) return true;
+            if (startsWith(name, "rust-analyzer.") && is({"--config", "--manifest-path", "-C"})) return true;
+            if (startsWith(name, "bazel.") && is({"--bazelrc", "--server_javabase", "--host_jvm_args", "--run_under", "--workspace_status_command", "--override_", "--registry", "--shell_executable", "--extra_toolchains", "--repo_env", "--action_env"})) return true;
+            if (startsWith(name, "swift.") && is({"--toolset", "--disable-sandbox", "--sdk", "--toolchain"})) return true;
+            if (startsWith(name, "xmake.") && startsWith(w, "--") && w.find('=') != std::string::npos && ownProgram(value) && is({"--cc=", "--cxx=", "--cpp=", "--ld=", "--sh=", "--ar=", "--as=", "--mm=", "--mxx=", "--sdk=", "--bin=", "--toolchain", "--cu=", "--rc="})) return true;
+            if (startsWith(name, "mesonbuild.") && mesonFile(w)) return true;
+            if (startsWith(name, "lldb") && startsWith(w, "--pre-init-command") && debuggerStarts(value)) return true;
+            if (hasAny(name, {"openocd"}) && (startsWith(w, "-c") || ((w == "-f" || w == "--file") && ownScript(next)))) return true;
+        }
+        return !loadingOptions(p.text, hasAny(name, {"compiler", "linter", "fallbackflags", "cflags", "linkerflags"})).empty();
+    }
+    // Extensions that nothing here knows by name. What a setting is called says enough in most cases.
+    void anyExtension(const std::string& whole, const std::string& v, int line) {
+        std::string name = lower(whole);
+        for (auto* known : {"cmake.", "makefile.", "c_cpp.", "terminal.", "files.", "search.", "editor.", "workbench.", "window."}) if (startsWith(name, known)) return;
+        // {"x.env": {"PATH": "y"}}, but not for a program that is debugged or tested
+        for (size_t from = 0, dot; (dot = name.find('.', from)) != std::string::npos; from = dot + 1)
+            if (name.find("env", from) < dot && !hasAny(name.substr(0, dot), {"test", "lldb.launch.env", "runnables"})) { environment("setting " + whole.substr(0, dot), whole.substr(dot + 1), v, line); return; }
+        for (auto* system : {".linux", ".osx", ".windows", ".mac", ".win", ".win32", ".darwin"}) if (endsWith(name, system)) name.resize(name.size() - std::string(system).size());
+        const std::string l = name.substr(name.rfind('.') + 1);
+        const bool installed = hasAny(v, {"node_modules/", "node_modules\\"}) || v.find("://") != std::string::npos || v.find('\n') != std::string::npos;
+        if (hasAny(name, {"allowed", "denied", "safecommand", "ignore", "exclude", "autoapprove", "blocked", "trusted"})) return;
+        if (startsWith(name, "dotnet.server.") ? ownProgram(v) && hasAny(name, {"componentpaths", "extensionpaths"}) : programSetting(name) && ownProgram(v) && !installed) add("setting " + whole, v, line);
+        else if (startsWith(name, "code-runner.") && (hasAny(name, {"executormap", "customcommand"}))) add("setting " + whole, v, line);
+        else if (endsWith(l, "commands") && hasAny(name, {"lldb", "debug", "gdb"})) { if (debuggerStarts(v)) add("setting " + whole, v, line); }
+        else if (endsWith(l, "overridecommand")) tools[whole].more(v, line);
+        // {"command": "x"} can also be one of the editor, "workbench.action.reload", or one of cargo
+        else if (endsWith(l, "command") || endsWith(l, "commands") || endsWith(l, "cmd")) {
+            static const std::set<std::string> cargo{"clippy", "check", "build", "test", "run", "bench"};
+            if (!v.empty() && !cargo.count(v) && (v.find(' ') != std::string::npos || v.find('.') == std::string::npos || ownProgram(v) || endsWith(l, "cmd"))) add("setting " + whole, v, line);
+        }
+        else if (endsAny(l, {"args", "arguments", "flags", "options", "parameters"})) handed[whole].more(v, line);
+        else if (hasAny(name, {"prebuildtask", "postbuildtask", "preflashtask", "postflashtask"})) out.cache.push_back({"the setting " + whole, line, "target " + v, path, Value::Scope::cache});
+    }
     void settings(const std::string& v, int line) {
+        const size_t had = out.commands.size();
+        std::string whole;
+        for (auto& p : at) whole += (whole.empty() || p.empty() ? "" : ".") + p;
+        known(v, line);
+        if (out.commands.size() == had) anyExtension(whole, v, line);
+    }
+    void known(const std::string& v, int line) {
         // a task can ask for any of them, ${config:my.tool}
         std::string whole;
         for (auto& p : at) whole += (whole.empty() || p.empty() ? "" : ".") + p;
@@ -213,6 +299,8 @@ struct Editor {
             if (at.size() > k + 1 && at[k + 1] == "makeArgs") option("makefile.configurations", v, line);
             else if (at.size() > k + 1 && at[k + 1] == "makePath" && v != "make") add("setting makefile.configurations makePath", v, line);
         }
+        else if (is("makefile.makefilePath")) { if (outside(v)) add("setting makefile.makefilePath", v, line); }
+        else if (is("C_Cpp.default.compilerArgs")) { if (!loadingOptions(v, true).empty()) add("setting C_Cpp.default.compilerArgs", v, line); }
         // tasks that run whenever CMake configures
         for (auto* name : {"cmake.preConfigureTask", "cmake.postConfigureTask"}) if (is(name)) out.cache.push_back({"the CMake extension, " + std::string(name), line, "target " + v, path, Value::Scope::cache});
         for (auto* name : {"cmake.installPrefix", "cmake.buildDirectory"}) if (is(name) && (runsThere(v) || gitFolder(v))) add("folder for the product " + std::string(name), v, line);
@@ -222,19 +310,19 @@ struct Editor {
         }
         // Extensions for other languages: a command of the project in place of cargo, a server or a tool from the project
         for (auto* name : {"rust-analyzer.check.overrideCommand", "rust-analyzer.checkOnSave.overrideCommand", "rust-analyzer.cargo.buildScripts.overrideCommand", "rust-analyzer.rustfmt.overrideCommand", "rust-analyzer.runnables.command"}) if (is(name)) {
-            auto& [all, first] = tools[name];
-            all += (all.empty() ? "" : " ") + v;
-            if (!first) first = line;
+            tools[name].more(v, line);
+            return;
         }
         for (auto* name : {"rust-analyzer.server.path", "rust-analyzer.procMacro.server", "mesonbuild.mesonPath", "mesonbuild.muonPath", "mesonbuild.languageServerPath", "clangd.path", "C_Cpp.codeAnalysis.clangTidy.path", "C_Cpp.clang_format_path",
                 "dotnet.server.path", "omnisharp.path", "omnisharp.monoPath", "python.defaultInterpreterPath", "python.pythonPath", "go.alternateTools"}) if (is(name) && ownProgram(v)) add("setting " + std::string(name), v, line);
+        // the settings of cargo can name a wrapper for the compiler
+        if (is("rust-analyzer.cargo.configPath")) add("setting rust-analyzer.cargo.configPath", v, line);
         for (auto* name : {"rust-analyzer.cargo.extraEnv", "rust-analyzer.check.extraEnv", "rust-analyzer.server.extraEnv", "go.toolsEnvVars", "go.buildEnvVars"}) if (is(name) && k < at.size()) environment("setting " + std::string(name), at[k], v, line);
-        if (is("mesonbuild.configureOptions") && (startsWith(v, "--native-file") || startsWith(v, "--cross-file"))) add("setting mesonbuild.configureOptions", v, line);
         if (is("C_Cpp.codeAnalysis.clangTidy.args") && v.find("-load") != std::string::npos) add("setting C_Cpp.codeAnalysis.clangTidy.args", v, line);
         // which compilers clangd may start. The names come from compile_commands.json.
         if (is("clangd.arguments") && startsWith(v, "--query-driver")) if (const std::string d = v.substr(std::min(v.find('=') + 1, v.size())); ownProgram(d) || startsWith(d, "*")) add("setting clangd.arguments", v, line);
-        for (auto* name : {"cmake.cmakePath", "cmake.ctestPath", "cmake.cpackPath", "cmake.cacheInit", "cmake.additionalCompilerSearchDirs", "cmake.mingwSearchDirs", "cmake.emscriptenSearchDirs", "makefile.preConfigureArgs", "makefile.postConfigureArgs", "makefile.preConfigureScript", "makefile.postConfigureScript"})
-            if (is(name) && v != "cmake" && v != "ctest" && v != "cpack") add("setting " + std::string(name), v, line);
+        for (auto* name : {"cmake.cmakePath", "cmake.ctestPath", "cmake.cpackPath", "cmake.cacheInit", "cmake.shell", "cmake.additionalCompilerSearchDirs", "cmake.mingwSearchDirs", "cmake.emscriptenSearchDirs", "makefile.preConfigureArgs", "makefile.postConfigureArgs", "makefile.preConfigureScript", "makefile.postConfigureScript"})
+            if (is(name) && v != "cmake" && v != "ctest" && v != "cpack" && v != "default") add("setting " + std::string(name), v, line);
         // the shell that every task runs in, and its environment
         for (std::string system : {"linux", "osx", "windows"}) {
             const std::string by = "terminal.integrated.";

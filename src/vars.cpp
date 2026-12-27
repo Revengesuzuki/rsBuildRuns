@@ -48,7 +48,8 @@ std::vector<std::string> Vars::names(std::string_view t) const {
         return out;
     }
     if (style == Style::editor) {
-        for (size_t p = 0; (p = t.find("${config:", p)) != std::string_view::npos; p += 9)
+        // of VS Code, and two of Visual Studio
+        for (std::string_view way : {"${config:", "${env.", "${cmake."}) for (size_t p = 0; (p = t.find(way, p)) != std::string_view::npos; p += way.size())
             if (const size_t e = t.find('}', p); e != std::string_view::npos) out.emplace_back(t.substr(p + 2, e - p - 2));
         return out;
     }
