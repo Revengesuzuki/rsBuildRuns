@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.22.0, 27 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.23.0, 27 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -243,8 +243,20 @@ For whoever picks this up next. The README says what the program does, this says
 - `-MF ~/.bashrc -MT 'evil;'` writes a line that a shell runs, and so does `DEPENDENCIES_OUTPUT`. That is why files the compiler writes beside its output count in such a place.
 - 850 environment variables were given to the program, from the documents of git, CMake and make and from what else is known. Those in the first new list of `environmentSetting()` were tried with the real programs, as were `ANT_ARGS`, `GOWORK`, `CXX_MODULE_MAPPER`, `UV_PYTHON`, `COMPlus_GCPath`, `CARGO_ALIAS_x` and `PYTHONPLATLIBDIR`. Maven was seen to read the file of `MAVEN_ARGS`. Those in the second list, `CARGO_REGISTRIES_x`, `SWIFT_DRIVER_x_EXEC` and `BUNDLE_MIRROR__x` are from documents.
 - `DOTNET_JitName`, `RAKELIB`, `GETCONF_DIR` and `--sysroot` with a linker in it were tried and started nothing of ours, so they are not in the lists.
-- `.env` counts for whoever reads it: Python in VS Code, uv, docker compose. Files with another name are not read, because their name is only in a setting.
+- `.env` counts for whoever reads it: Python in VS Code, uv, docker compose. Files with another name are not read, because their name is only in a setting. That setting counts instead, for Python, Deno and Go, and the file is listed when it changes.
 - `CVS_EXECUTABLE` and `Java_JAVADOC_EXECUTABLE` were seen to run with `ExternalProject_Add` and `create_javadoc`. The modules of CMake 4.5, the SDK 10.0.116 and the scripts of vcpkg were gone through again for that.
+- `readAgain()` in `vars.cpp` reads a CMake or MSBuild file up to six times more, with what the file gives to its variables in their place. `file(${how} a DESTINATION b)`, `set(${name} x)` and `<Copy SourceFiles="$(P)">` are only understood like that. In the first turn just plain words are put in, then the first value of each variable, then the second. What it finds has `again` set, and a finding of the plain reading for the same line wins, since that one names the variable. For the 27 projects of 0.23.0 it brought eleven more findings, all of them right, such as a list with `COMMAND` in it.
+- `straight()` in `text.cpp` is the one place that makes `a/b` of `a/x/../b`, `a/./b` and `a//b`. Before 0.23.0 only the folders for hooks were looked at like that, so an `include(x/../a.cmake)` led nowhere and a variable in `a.cmake` could change unseen.
+- MSBuild takes `%65vil` for `evil` in every value and even in the name of a target. That was tried. `withoutEscapes()` puts letters, digits and what paths have back when a project is read. `%3B` and `%24` stay, they would mean something else.
+- `.env` is read the way python-dotenv, dotenv for Node and docker compose read it, all three were asked: a name in quotes, `NAME: value`, a value over several lines, `${OTHER}`.
+- `--dynamic-linker` names the program that the system starts in front of a finished one, and `--audit` a library that is loaded into it. Both were seen to run something of ours when a program linked like that was started, as a generator in a build is.
+- `git ls-tree` runs once now. `earlier()` in `check.cpp` makes the list of the version before from that and from the changes. `Git::take()` reads what `git cat-file` says in larger pieces, before it was one call of the system for each letter of a header.
+- `misses spell dot` and `up`, `two`, `escape`, `variable` try every way of the list once more with one path, letter or word in it written differently, and print what counts less then. That is how most of 0.23.0 was found: with `variable`, 765 of 3,377 places counted less before `readAgain()`. What it still prints are paths in files that have no paths there, values that are cut by letters, words handed to a function of the project, and older project files where `$(X)` is something else.
+- The rest of the texts in the sources was gone through for 0.23.0, those of CMake, MSBuild, Xcode, Swift and Unreal, again with nothing beside them. Every one is reached.
+- The lists of extensions for VS Code were made again with 52 more. Programs that are called script, shell, launcher or editor were not seen before.
+- Of the variables that were in the program from documents only, 19 were tried for 0.23.0 and work: `HGRCPATH`, `GEMRC`, `BUNDLE_APP_CONFIG`, `BUNDLE_USER_CONFIG`, `BUNDLE_MIRROR__x`, `PERL_CPANM_OPT`, `GUILE_LOAD_PATH`, `TEXMFCNF`, `ZIG_LIB_DIR`, `XMAKE_RCFILES`, `XMAKE_PROGRAM_DIR`, `HIP_CLANG_PATH`, `ESBUILD_BINARY_PATH`, `BUN_CONFIG_REGISTRY`, `DOCKER_CONFIG`, `UV_OVERRIDE`, `UV_CONSTRAINT`, `RUSTUP_UPDATE_ROOT` and `CARGO_REGISTRIES_x_INDEX`. `XMAKE_GLOBALDIR` did nothing in two tries and is still in the list.
+- What runs from `/etc` is a longer list since 0.23.0. It comes from the documents of the programs, nothing was put there to try it.
+- `"$<$<BOOL:x>:${CMAKE_COMMAND};-E;copy;a;b>"` is file work like the plain form.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -292,9 +304,11 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 - What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
 - `#:include` of a newer SDK can bring in another `.cs` file with lines of its own. It is not read.
 - Variables of a preset or a kit are not followed in `launch.json`, and neither is a `namespace` other than `env` in `launch.vs.json`.
-- `python.envFile` and `envFile` in `launch.json` can name another file than `.env`, which is not read then. For Go the name of the file counts.
-- The lists of extensions can be made again with newer ones, and with more than 26.
+- `envFile` in `launch.json` goes to the program that is debugged and is left out, except for Go.
+- The lists of extensions can be made again with newer ones, and with more than 78.
+- `eslint.config.js` and other settings that are programs count when a setting of VS Code names them, not when they just lie there.
+- The keyword in a call of a project's own function, `put(${zz} x)`, is not filled in.
 - `additional_shell_cmds_before` of Code::Blocks, the macros of IAR and `MSDeployPath` were not tried.
 - Nobody has opened a project with the new kinds in Xcode, Eclipse, Keil, IAR, Embedded Studio, MPLAB X, Code::Blocks, CodeLite or an old Visual Studio to see that the commands run.
 - A comment on the pull request is not planned, the annotations do the job without a token.
-- A project with some thousand CMake files still takes 0.8 seconds for each commit. A third of that is `git ls-tree` for both versions and the names of all files, a quarter is `commands()` for files that did not change, which is only needed to see whether they name a changed script.
+- A project with some thousand CMake files takes 0.7 seconds for each commit when many are compared, and a single comparison 1.3. A quarter is `commands()` for files that did not change, which is only needed to see whether they name a changed script. Leaving files out by the names in them would miss names that are put together, so it was not done.
