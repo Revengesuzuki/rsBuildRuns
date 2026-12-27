@@ -1257,6 +1257,37 @@ void otherEnvironments() {
     same(texts("global.json", "{// x\r\"msbuild-sdks\": {\"a\": \"1\"}\n}"), "1 SDK package: a/1|", "carriage return in global.json");
     check(!extract("global.json", "{'msbuild-sdks': {}}").error.empty(), "global.json with single quotes is not taken for something else");
 }
+// What everybody has in such files, and one line more in each of them
+static void usualSettings() {
+    auto texts = [](const std::string& path, const std::string& text) { const Report r = diff(path, "", text); return r.unread.empty() ? found(r) : r.unread[0].why; };
+    const std::string launch = R"({"version": "0.2.0", "configurations": [{"name": "a", "type": "cppdbg", "request": "launch", "program": "${command:cmake.launchTargetPath}", "MIMode": "gdb", "miDebuggerPath": "gdb", "env": {"PATH": "x"},
+        "setupCommands": [{"text": "-enable-pretty-printing", "ignoreFailures": true}, {"text": "-gdb-set disassembly-flavor intel"}, {"text": "thread apply all bt"}]},
+        {"type": "cortex-debug", "configFiles": ["interface/stlink.cfg", "target/stm32f4x.cfg"], "serverArgs": ["-s", "a"]}, {"type": "go", "buildFlags": "-tags=a -race", "mode": "debug"}], "inputs": [{"id": "a", "type": "promptString"}]})";
+    same(texts(".vscode/launch.json", launch), "", "usual settings of a debugger");
+    same(texts(".vs/launch.vs.json", R"({"version": "0.2.1", "defaults": {}, "configurations": [{"type": "default", "project": "CMakeLists.txt", "projectTarget": "a.exe", "name": "a.exe"}]})"), "", "what Visual Studio writes into launch.vs.json");
+    same(texts(".vs/launch.vs.json", "{\"configurations\": [{\"type\": \"cppgdb\",\n\"preDebugCommand\": \"a\"}]}"), "2 command in front of the debugger | a\n", "command in front of a debugger");
+    same(texts(".vscode/launch.json", "{\"configurations\": [{\"type\": \"cppdbg\", \"pipeTransport\": {\n\"pipeProgram\": \"ssh\", \"pipeArgs\": [\"-T\", \"a b\"], \"debuggerPath\": \"/usr/bin/gdb\"}}]}"), "2 connection of the debugger | ssh -T \"a b\"\n", "connection with its arguments");
+    same(texts(".cproject", "<cproject><option superClass='a.targetboard' value='10 || Debug || true || Executable || arm-none-eabi- || 0'/><option value='-Wall -DX=&quot;a&quot;'/><option value='&quot;${workspace_loc:/${ProjName}/inc}&quot;'/>"
+        "<runAction command='gcc' arguments='-E -P -v -dD ${plugin_state_location}/specs.c' useDefault='true'/><runAction command='${COMMAND}' arguments=''/>"
+        "<runAction command='sh' arguments=\"-c 'gcc -E -P -v -dD &quot;${plugin_state_location}/${specs_file}&quot;'\"/></cproject>"), "", "usual options of Eclipse");
+    same(texts("a/.settings/language.settings.xml", "<?xml version='1.0' encoding='UTF-8' standalone='no'?><project><configuration id='a' name='Debug'><extension point='org.eclipse.cdt.core.LanguageSettingsProvider'>"
+        "<provider class='org.eclipse.cdt.managedbuilder.language.settings.providers.GCCBuiltinSpecsDetector' console='false' env-hash='1' id='b' parameter='${COMMAND} ${FLAGS} -E -P -v -dD &quot;${INPUTS}&quot;' prefer-non-shared='true'/>"
+        "<provider class='org.eclipse.cdt.managedbuilder.language.settings.providers.GCCBuildCommandParser' parameter='(gcc)|([gc]\\+\\+)|(clang)'/></extension></configuration></project>"), "", "how Eclipse asks a compiler for its folders");
+    same(texts(".settings/org.eclipse.cdt.core.prefs", "eclipse.preferences.version=1\n# a\nenvironment/project/1/CPATH_X/delimiter=\\:\nenvironment/project/1/PATH/operation=append\nenvironment/project/1/PATH/value=C\\:\\\\a\n"), "5 environment of the build, PATH | C:\\a\n", "environment of a project");
+    same(texts("a.cbp", "<CodeBlocks_project_file><Project><Option makefile='a.mk'/><Option makefile_is_custom='0'/><MakeCommands><Build command='$make -f $makefile $target'/><CompileFile command='$make -f $makefile $file'/><Clean command='$make -f $makefile clean$target'/>"
+        "<AskRebuildNeeded command='$make -q -f $makefile $target'/><SilentBuild command='$make -s -f $makefile $target'/></MakeCommands></Project></CodeBlocks_project_file>"), "", "how Code::Blocks calls make");
+    check(extract("a.mac", "maxima: 1$\n").other && extract("a.mac", std::string("a\0b", 3)).other, "a .mac file of another program");
+    check(extract("a.workspace", "ACTIVE_WINDOW = 1\n").other, "a .workspace of another program");
+    same(texts("a.mac", "/* __system1(\"a\") */\nf()\n{\n  __message \"__system1(x)\";\n  __system2(\"a b\", // c\n    x);\n}\n"), "5 macro for the debugger of IAR | __system2(\"a b\", x)\n", "macro of IAR");
+    same(texts("nbproject/configurations.xml", "<configurationDescriptor><property key='a' value='-mcpu=a'/><property key='b' value='a;b'/><commandLine>-Wall -DA=1</commandLine></configurationDescriptor>"), "", "usual options of MPLAB X");
+    same(texts(".vscode/settings.json", R"({"cmake.debugConfig": {"stopAtEntry": true, "MIMode": "gdb"}, "clangd.path": "/usr/bin/clangd", "clangd.arguments": ["--query-driver=/usr/bin/arm-none-eabi-gcc", "-j=4"], "python.defaultInterpreterPath": "python3", "rust-analyzer.check.command": "clippy"})"), "", "usual settings of extensions");
+    // names that name each other, which kept 0.19.0 busy for ever
+    same(texts("Package.swift", "let a = a + b + [\"x\"]\nlet b = a + a + b\nlet package = Package(name: \"a\", targets: [.target(name: \"a\", plugins: a + b)])"), "1 Swift package plug-in | x\n", "plug-ins in names that name each other");
+    // CMake
+    same(texts("CMakeLists.txt", "find_program(GNUPLOT_EXECUTABLE gnuplot)\nset(COMMON -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_BUILD_TYPE=Release)\nmy_function(a -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE} -DB=1)\nset(PYTHON3 a)\nset(NINJA b)"), "", "the own compiler passed on");
+    same(texts("CMakeLists.txt", "my_function(a\n  -DCMAKE_TOOLCHAIN_FILE=b.cmake)"), "2 my_function() setting CMAKE_TOOLCHAIN_FILE | -DCMAKE_TOOLCHAIN_FILE=b.cmake\n", "toolchain handed to a function");
+}
+
 int main() {
     harmless();
     writtenByTheBuild();
@@ -1304,6 +1335,7 @@ int main() {
     packagesAndPlaces();
     valuesByOtherWays();
     otherEnvironments();
+    usualSettings();
     output();
     return done();
 }
