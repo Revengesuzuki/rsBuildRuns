@@ -240,7 +240,8 @@ std::vector<int> Project::target(int from, const std::string& raw) const {
     std::replace(t.begin(), t.end(), '\\', '/');
     // what follows the last variable is the part we can compare
     if (const size_t v = t.find_last_of("})"); v != std::string::npos) t = t.substr(v + 1);
-    while (startsWith(t, "/") || startsWith(t, "./") || startsWith(t, "../")) t = t.substr(t.find('/') + 1);
+    t = straight(t);
+    while (startsWith(t, "/") || startsWith(t, "../")) t = t.substr(t.find('/') + 1);
     if (t.empty() || t.find('*') != std::string::npos) return {};
     const bool cm = typeOf(from) == FileType::cmake;
     if (cm && lastPart(t).find('.') == std::string::npos) t += ".cmake";
@@ -282,7 +283,7 @@ int Project::below(int from, const std::string& raw) const {
         return best == hits.end() ? -1 : *best;
     }
     std::string dir = folder(files[static_cast<size_t>(from)].path);
-    while (startsWith(t, "./")) t = t.substr(2);
+    t = straight(t);
     while (startsWith(t, "../") && !dir.empty()) { t = t.substr(3); dir = folder(dir); }
     return find((dir.empty() ? "" : dir + "/") + t + "/CMakeLists.txt");
 }
@@ -309,7 +310,8 @@ void Project::connect() {
                 std::string t = l.target, dir = folder(files[i].path);
                 std::replace(t.begin(), t.end(), '\\', '/');
                 for (auto* here : {"$(msbuildthisfiledirectory)", "$(msbuildprojectdirectory)"}) if (startsWith(lower(t), here)) t = t.substr(t.find(')') + 1);
-                while (startsWith(t, "./") || startsWith(t, "/")) t = t.substr(t.find('/') + 1);
+                t = straight(t);
+                while (startsWith(t, "/")) t = t.substr(1);
                 while (startsWith(t, "../") && !dir.empty()) { t = t.substr(3); dir = folder(dir); }
                 if (const int to = find((dir.empty() ? "" : dir + "/") + t); to >= 0 && to != f) entries[static_cast<size_t>(to)].push_back({f, l.line, l.condition, l.targets});
                 continue;
@@ -324,11 +326,8 @@ void Project::connect() {
             }
             if (l.below && types[i] == FileType::unreal) {
                 // every plug-in in this folder
-                std::string dir = folder(files[i].path), t = l.target;
-                std::replace(t.begin(), t.end(), '\\', '/');
-                while (startsWith(t, "./")) t = t.substr(2);
+                std::string dir = folder(files[i].path), t = straight(l.target);
                 while (startsWith(t, "../") && !dir.empty()) { t = t.substr(3); dir = folder(dir); }
-                while (endsWith(t, "/")) t.pop_back();
                 const std::string in = (dir.empty() ? "" : dir + "/") + (t.empty() || t == "." ? "" : t + "/");
                 for (size_t k = 0; k < files.size(); ++k) if (endsWith(lower(files[k].path), ".uplugin") && startsWith(files[k].path, in)) entries[k].push_back({f, l.line, l.condition});
                 continue;
@@ -560,6 +559,7 @@ std::set<std::string> Project::libraryFiles(int file, const Command& c) {
             for (auto* here : {"${CMAKE_CURRENT_SOURCE_DIR}/", "${CMAKE_CURRENT_LIST_DIR}/", "./"}) if (startsWith(w, here)) w = w.substr(w.find('/') + 1);
             std::string dir = folder(v.file);
             for (auto* top : {"${CMAKE_SOURCE_DIR}/", "${PROJECT_SOURCE_DIR}/"}) if (startsWith(w, top)) { w = w.substr(w.find('/') + 1); dir.clear(); }
+            w = straight(w);
             while (startsWith(w, "../") && !dir.empty()) { w = w.substr(3); dir = folder(dir); }
             if (w.find('$') == std::string::npos) out.insert((dir.empty() ? "" : dir + "/") + w);
         }
@@ -808,7 +808,10 @@ Wrappers Project::wrappers() {
         const Extracted& e = *files[i].read;
         if (e.functions.empty()) continue;
         withFunctions.push_back(f);
+        std::set<std::pair<int, std::string>> plain;
+        for (auto& c : e.commands) if (!c.again) plain.emplace(c.line, c.kind);
         for (auto& c : e.commands) {
+            if (c.again && plain.count({c.line, c.kind})) continue;
             if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list || c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options || c.need == Command::Need::value || c.need == Command::Need::handed || c.need == Command::Need::place) continue;
             Wrapper w{path(f) + ":" + std::to_string(c.line), c.kind, c.cls, {}, {}, {}, {}, {}};
             // the arguments may only pick the name of a script that this function writes itself. What is in it is one more command here.
@@ -1061,12 +1064,13 @@ bool Project::unread(int file, const std::string& kind, const std::string& where
         const std::string l = lower(last);
         return (endsWith(kind, "include") || kind == "Import" || kind == "ProjectReference" || kind == "MSBuild" || kind == "project in a solution") && !endsWith(l, ".user") && unreadName(l) && !endsWith(l, "notfound");
     }
-    if (kind == "project in a solution") return t.find("..") == std::string::npos && others && std::binary_search(others->begin(), others->end(), (folder(path(file)).empty() ? "" : folder(path(file)) + "/") + t);
+    if (kind == "project in a solution") return others && std::binary_search(others->begin(), others->end(), straight(folder(path(file)) + "/" + t).substr(folder(path(file)).empty() ? 1 : 0));
     if (!endsWith(kind, "include") || !others || !target(file, t).empty()) return false;
     // include(notes) takes a file of that name when there is no module
     const size_t v = t.rfind('}');
     if (v != std::string::npos) t = t.substr(v + 1);
-    while (startsWith(t, "/") || startsWith(t, "./")) t = t.substr(t.find('/') + 1);
+    t = straight(t);
+    while (startsWith(t, "/")) t = t.substr(1);
     const std::string dir = folder(path(file));
     if (std::binary_search(others->begin(), others->end(), (dir.empty() ? "" : dir + "/") + t)) return true;
     return v != std::string::npos && t.find('/') != std::string::npos && std::any_of(others->begin(), others->end(), [&](const std::string& o) { return o == t || endsWith(o, "/" + t); });
@@ -1082,8 +1086,8 @@ std::string Project::programIn(const std::string& where) const {
         if (!startsWith(from, "${//") && !endsWith(from, "_SOURCE_DIR}") && from != "${CMAKE_CURRENT_LIST_DIR}") return "";
         t = t.substr(v + 1);
     }
-    while (startsWith(t, "/") || startsWith(t, "./")) t = t.substr(t.find('/') + 1);
-    while (endsWith(t, "/")) t.pop_back();
+    t = straight(t);
+    while (startsWith(t, "/")) t = t.substr(1);
     if (startsWith(where, "/") || startsWith(where, "$ENV") || t.find_first_of("$<") != std::string::npos) return "";
     for (auto& o : lookedAt) {
         if (t.empty() ? o.find('/') == std::string::npos && endsWith(o, ".pc") : endsWith(o, ".pc") && endsWith("/" + folder(o), "/" + t)) return o;
@@ -1226,7 +1230,7 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         // those that can be read in one piece are found where they are written
         std::set<std::string> known;
         for (auto& [n, vs] : c.values) for (auto& v : vs) if (const int f = find(v.file); f >= 0)
-            for (auto& k : read(f).commands) if (k.need == Command::Need::nothing && endsWith(k.kind, "compiler option")) known.insert(k.text);
+            for (auto& k : read(f).commands) if (k.need == Command::Need::nothing && !k.again && endsWith(k.kind, "compiler option")) known.insert(k.text);
         if (endsWith(c.kind, "nativeToolOptions") || endsWith(c.kind, "IlcArg")) {
             for (auto& t : filled(file, c.decides)) if (endsWith(c.kind, "IlcArg") ? compilerForNative(t) : nativeSetting(t)) {
                 c.need = Command::Need::nothing;
@@ -1488,6 +1492,12 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
         for (auto& [n, vs] : c.values)
             for (auto& v : vs) for (auto& x : words(v.text)) if (x == "COMMAND") return false;
         return true;
+    }), out.end());
+    // what was seen in the plain way says it better. Work on files only does for other work on files.
+    std::set<std::pair<int, std::string>> plain, copies, again;
+    for (auto& c : out) if (!c.again && (c.text + c.decides + c.folder).find('$') != std::string::npos) (c.cls == Command::Class::files ? copies : plain).emplace(c.line, c.kind);
+    out.erase(std::remove_if(out.begin(), out.end(), [&](const Command& c) {
+        return c.again && (plain.count({c.line, c.kind}) || (c.cls == Command::Class::files && copies.count({c.line, c.kind})) || !again.emplace(c.line, c.kind + '\x1f' + c.text).second);
     }), out.end());
     std::stable_sort(out.begin(), out.end(), [](const Command& a, const Command& b) { return a.line < b.line; });
     return out;

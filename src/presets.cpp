@@ -218,11 +218,15 @@ struct Editor {
     static bool programSetting(const std::string& name) {
         std::string l = name.substr(name.rfind('.') + 1);
         l.erase(std::remove_if(l.begin(), l.end(), [](char c) { return c == '-' || c == '_'; }), l.end());
-        if (endsAny(l, {"executable", "binary", "interpreter", "runtime", "goroot", "home", "sdk", "sysroot", "programmer", "toolchain", "toolchainprefix", "compiler", "debugger", "linker", "server"}) || endsWith(name, "toolsmanagement.go") || name == "lldb.library") return true;
+        if (endsAny(l, {"executable", "binary", "interpreter", "runtime", "goroot", "home", "sdk", "sysroot", "programmer", "toolchain", "toolchainprefix", "compiler", "debugger", "linker", "server", "shell", "launcher", "script", "rterm", "debugadapter", "gemfile"}) || endsWith(name, "toolsmanagement.go") || name == "lldb.library" || name == "julia.editor") return true;
+        if ((endsWith(l, "executables") && !hasAny(name, {"test"})) || name == "ansible.config.path" || startsWith(name, "godottools.editorpath.") || (startsWith(name, "haskell.plugin.") && endsWith(name, ".path"))) return true;
+        // a settings.xml says where Maven gets its plug-ins from
+        if (hasAny(name, {"maven."}) && endsAny(l, {"usersettings", "globalsettings"})) return true;
         if (!endsWith(l, "path") || hasAny(name, {"dictionar", "runtime.path", "snippet", "schema", "theme"})) return false;
         const size_t cut = name.rfind('.'), before = cut == std::string::npos || !cut ? cut : name.rfind('.', cut - 1);
         // "ruff.path", but not "python.analysis.stubPath"
-        const std::string both = name.substr(before == std::string::npos ? 0 : before + 1);
+        std::string both = name.substr(before == std::string::npos ? 0 : before + 1);
+        for (auto* program : {"docker.", "texdoc."}) if (startsWith(both, program)) both = both.substr(both.find('.') + 1);
         return !hasAny(both, {"include", "config", "output", "log", "cache", "buildpath", "sourcepath", "srcpath", "project", "workspace", "commandspath", "svd", "framework", "search", "json", "confpath", "attachment", "crash", "database", "ignore", "extra", "exclude", "stub", "typing", "setting", "template", "image",
             "style", "doc", "report", "coverage", "result", "data", "filepath", "browse", "icon", "font", "asset", "model", "keypath", "cert", "locale", "swo", "remote", "import", "root", "storage", "base", "history"});
     }
@@ -236,7 +240,7 @@ struct Editor {
             const std::string next = i + 1 < p.words.size() ? p.words[i + 1] : "", value = w.find('=') == std::string::npos ? next : w.substr(w.find('=') + 1);
             auto is = [&](std::initializer_list<const char*> all) { return std::any_of(all.begin(), all.end(), [&](const char* o) { return startsWith(w, o); }); };
             // the whole line can be one text
-            if (hasAny(name, {"vmarg", "jvm"})) for (auto& one : words(w)) for (auto* o : {"-javaagent:", "-agentpath:", "-agentlib:", "-Xbootclasspath", "-XX:OnOutOfMemoryError", "-XX:OnError", "-XX:Flags=", "@"}) if (startsWith(one, o)) return true;
+            if (hasAny(name, {"vmarg", "jvm", "java.opts", "metals.serverproperties"})) for (auto& one : words(w)) for (auto* o : {"-javaagent:", "-agentpath:", "-agentlib:", "-Xbootclasspath", "-XX:OnOutOfMemoryError", "-XX:OnError", "-XX:Flags=", "@"}) if (startsWith(one, o)) return true;
             if (startsWith(name, "rust-analyzer.") && is({"--config", "--manifest-path", "-C"})) return true;
             if (startsWith(name, "bazel.") && is({"--bazelrc", "--server_javabase", "--host_jvm_args", "--run_under", "--workspace_status_command", "--override_", "--registry", "--shell_executable", "--extra_toolchains", "--repo_env", "--action_env"})) return true;
             if (startsWith(name, "swift.") && is({"--toolset", "--disable-sandbox", "--sdk", "--toolchain"})) return true;
@@ -267,7 +271,11 @@ struct Editor {
             static const std::set<std::string> cargo{"clippy", "check", "build", "test", "run", "bench"};
             if (!v.empty() && !cargo.count(v) && (v.find(' ') != std::string::npos || v.find('.') == std::string::npos || ownProgram(v) || endsWith(l, "cmd"))) add("setting " + whole, v, line);
         }
-        else if (endsAny(l, {"args", "arguments", "flags", "options", "parameters"})) handed[whole].more(v, line);
+        // a file with settings that is a program itself, such as eslint.config.js
+        else if (hasAny(l, {"config", "script", "plugin", "module", "transformer", "hook"}) && !installed && scriptName(lower(v)) && v.find_first_of("*{") != 0) add("setting " + whole, v, line);
+        // those in .env are read there
+        else if (endsWith(l, "envfile") && !endsWith(v, "/.env") && v != ".env" && !v.empty()) add("file with environment variables in " + whole, v, line);
+        else if (endsAny(l, {"args", "arguments", "flags", "options", "parameters", "opts", "properties"})) handed[whole].more(v, line);
         else if (hasAny(name, {"prebuildtask", "postbuildtask", "preflashtask", "postflashtask"})) out.cache.push_back({"the setting " + whole, line, "target " + v, path, Value::Scope::cache});
     }
     void settings(const std::string& v, int line) {

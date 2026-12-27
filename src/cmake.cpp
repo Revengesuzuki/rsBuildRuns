@@ -214,14 +214,17 @@ bool projectWord(const std::string& t) { return projectWords.count(t) || startsW
 
 class Script {
 public:
-    Script(Extracted& out, bool port) : out(out), port(port) {}
+    // only: the statements to look at, when the others are read for their variables alone
+    Script(Extracted& out, bool port, const std::vector<bool>* only = nullptr) : out(out), port(port), only(only) {}
 
     void read(const std::vector<Statement>& all) {
+        int at = 0;
         for (auto c : all) {
             builtIn(c);
             define(c);
             filledIn();
-            if (!block(c)) look(c);
+            if (!block(c) && (!only || (*only)[static_cast<size_t>(at)])) look(c);
+            ++at;
         }
         spell();
         for (auto& m : made) if (!spoiled.count(m.second)) out.made.insert(m);
@@ -629,6 +632,20 @@ private:
 
     // cmake -E copy and its relatives, with nothing in them that could start something else
     static bool fileWork(const std::vector<Arg>& a, size_t from, size_t to) {
+        // "$<$<BOOL:${dlls}>:${CMAKE_COMMAND};-E;copy;${dlls};x>", with COMMAND_EXPAND_LISTS behind it
+        if (const std::string& t = a[from].t; to == from + 1 && startsWith(t, "$<") && t.back() == '>') {
+            const size_t cmake = t.find(":${CMAKE_COMMAND};-E;");
+            if (cmake == std::string::npos) return false;
+            std::vector<Arg> inner(1);
+            int depth = 0;
+            for (size_t i = cmake + 1; i + 1 < t.size(); ++i) {
+                depth += t.compare(i, 2, "$<") == 0 ? 1 : t[i] == '>' ? -1 : 0;
+                if (depth < 0) return false;
+                if (t[i] == ';' && !depth) inner.emplace_back();
+                else inner.back().t += t[i];
+            }
+            return fileWork(inner, 0, inner.size());
+        }
         if (to < from + 3 || (a[from].t != "${CMAKE_COMMAND}" && a[from].t != "@CMAKE_COMMAND@" && a[from].t != "cmake") || a[from + 1].t != "-E" || !(fileOperation(a[from + 2].t) || wholeVar(a[from + 2]))) return false;
         // the values of the variables are checked later, when all files are known
         for (size_t i = from + 3; i < to; ++i)
@@ -1439,6 +1456,7 @@ private:
 
     Extracted& out;
     bool port;  // vcpkg reads it: a portfile, a triplet or what a port brings for others
+    const std::vector<bool>* only;
     std::vector<std::pair<std::string, std::string>> ifs;
     std::string left[2];  // what holds once a return() was passed, in the file and in the function
     int function = -1;
@@ -1533,20 +1551,7 @@ bool pickedUp(const std::string& path) {
 // a//b, a/./b and a/x/../b are a/b
 static std::string shortest(std::string t) {
     std::replace(t.begin(), t.end(), '\\', '/');
-    if (t.find("//") == std::string::npos && t.find("/.") == std::string::npos) return t;
-    std::vector<std::string> parts;
-    for (size_t from = 0; from <= t.size();) {
-        const size_t e = std::min(t.find('/', from), t.size());
-        const std::string one = t.substr(from, e - from);
-        from = e + 1;
-        if ((one.empty() && !parts.empty()) || (one == "." && !parts.empty())) continue;
-        // nobody knows what is above ${X}
-        if (one == ".." && !parts.empty() && !parts.back().empty() && parts.back() != ".." && parts.back() != "." && parts.back().find_first_of("$%@)}") == std::string::npos) { parts.pop_back(); continue; }
-        parts.push_back(one);
-    }
-    std::string out;
-    for (size_t i = 0; i < parts.size(); ++i) out += (i ? "/" : "") + parts[i];
-    return out;
+    return t.find("//") == std::string::npos && t.find("/.") == std::string::npos ? t : straight(t);
 }
 
 // What $<...> can become where the build files are generated, for the kinds that say it. A condition is taken to hold.
@@ -1597,7 +1602,7 @@ static std::vector<std::string> withoutExpressions(const std::string& text) {
 // The names git gives to its hooks
 static bool hookName(const std::string& n) {
     static const Words ok{"applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push",
-        "pre-receive", "update", "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "post-index-change"};
+        "pre-receive", "update", "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "post-index-change", "p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit"};
     return ok.count(n) > 0;
 }
 
@@ -1630,11 +1635,13 @@ bool runsThere(const std::string& path) {
     if (startsWith(t, "/$env{")) t.erase(0, 1);
     for (auto* h : {"home", "userprofile", "appdata", "localappdata", "programdata", "allusersprofile", "homepath", "homedrive", "public", "xdg_config_home", "xdg_data_home", "zdotdir"})
         for (auto* open : {"$env{", "$("}) if (startsWith(t, open) && (open[1] == 'e' || std::string(h) != "public") && startsWith(t.substr(std::string(open).size()), h) && t.find_first_of("})") == std::string(open).size() + std::string(h).size()) return true;
-    for (auto* h : {"~", "$([system.environment]::getfolderpath(", "/home/", "/root/", "/users/", "c:/users/", "c:/programdata/", "/library/launch", "/var/spool/cron", "/usr/lib/systemd/", "/lib/systemd/", "/usr/lib/udev/", "/lib/udev/"}) if (startsWith(t, h)) return true;
+    for (auto* h : {"~", "$([system.environment]::getfolderpath(", "/home/", "/root/", "/users/", "c:/users/", "c:/programdata/", "/library/launch", "/var/spool/cron", "/usr/lib/systemd/", "/lib/systemd/", "/usr/lib/udev/", "/lib/udev/", "/usr/lib/tmpfiles.d", "/usr/lib/binfmt.d", "/usr/lib/modules-load.d", "/usr/lib/modprobe.d", "/usr/share/autostart"}) if (startsWith(t, h)) return true;
     // %HOME% in a response file of MSBuild
     for (auto* h : {"%home%", "%userprofile%", "%appdata%", "%localappdata%", "%programdata%"}) if (startsWith(t, h)) return true;
     // what a login or the start of the system runs
-    if (startsWith(t, "/etc/")) for (auto* e : {"profile", "cron", "init.d", "rc", "ld.so.preload", "bash", "zsh", "environment", "xdg/autostart", "sudoers", "systemd", "udev"}) if (startsWith(t.substr(5), e)) return true;
+    if (startsWith(t, "/etc/")) for (auto* e : {"profile", "cron", "init.d", "rc", "ld.so.preload", "bash", "zsh", "environment", "xdg/autostart", "sudoers", "systemd", "udev",
+        "csh", "fish", "gitconfig", "pam.d", "inittab", "init/", "x11/xsession", "x11/xinit", "ld.so.conf", "modules-load.d", "modprobe.d", "networkmanager/dispatcher.d", "network/if-", "apt/apt.conf", "update-motd.d", "logrotate.d",
+        "anacron", "skel", "kernel/", "acpi/", "dhcp/", "ppp/", "periodic/", "pacman.d/hooks", "tmpfiles.d", "binfmt.d"}) if (startsWith(t.substr(5) + "/", e)) return true;
     // what git copies into every new clone, and the folders that people name in core.hooksPath
     if (t.find("/git-core/templates/hooks") != std::string::npos || startsWith(t, ".husky/") || t.find("/.husky/") != std::string::npos || t.find(".githooks/") != std::string::npos) return true;
     // ${GIT_DIR}/hooks/pre-commit, when that is not a folder of the project itself
@@ -1906,7 +1913,11 @@ static bool linkerPlugin(const std::string& w, bool flags) {
         const size_t dash = std::min(one.find_first_not_of(one[0] == '/' ? "/" : "-"), one.size()), end = std::min(one.find_first_of("=:", dash), one.size());
         const std::string name = one.substr(dash, end - dash);
         if (dash && end < one.size() ? starts.count(name) > 0 || (writes.count(name) && runsThere(one.substr(end + 1))) : dash && (name == "plugin" || name == "lto_library" || (e < w.size() && starts.count(name)))) return true;
-        if (dash && end == one.size() && writes.count(name) && e < w.size() && runsThere(w.substr(e + 1, w.find(',', e + 1) - e - 1))) return true;
+        const std::string value = end < one.size() ? one.substr(end + 1) : e < w.size() ? w.substr(e + 1, w.find(',', e + 1) - e - 1) : "";
+        if (dash && end == one.size() && writes.count(name) && runsThere(value)) return true;
+        // what the system starts in front of a program that is linked like this, and what it loads into it. The build may start that program.
+        if (dash && (name == "dynamic-linker" || name == "audit" || name == "depaudit" || ((startsWith(w, "-Wl,") || startsWith(w, "LINKER:")) && (name == "I" || name == "P"))) && !value.empty() && !startsWith(value, "/lib") && !startsWith(value, "/system/") && ownProgram(value)) return true;
+        if (dash == 1 && startsWith(w, "-Wl,") && name.size() > 2 && (name[0] == 'I' || name[0] == 'P') && name.find('/') != std::string::npos && ownProgram(one.substr(2))) return true;
         if (one[0] == '@' && one.size() > 1 && !startsWith(one, "@rpath") && !startsWith(one, "@loader_path") && !startsWith(one, "@executable_path") && std::count(one.begin(), one.end(), '@') == 1) return true;
         from = e + 1;
     }
@@ -1923,22 +1934,24 @@ static bool compilerParts(const std::string& w) {
     // where the compiler of Intel finds another tool
     if (startsWith(w, "-Qlocation,") || startsWith(w, "/Qlocation,")) return true;
     for (auto* p : {"-specs=", "--specs="}) if (startsWith(w, p)) return !shipped.count(w.substr(w.find('=') + 1));
-    for (auto* p : {"--prefix=", "--gcc-toolchain=", "--gcc-install-dir=", "--config=", "--config-user-dir=", "--config-system-dir="}) if (startsWith(w, p)) return true;
+    for (auto* p : {"--prefix=", "--gcc-toolchain=", "--gcc-install-dir=", "--config=", "--config-user-dir=", "--config-system-dir=", "--dyld-prefix="}) if (startsWith(w, p)) return true;
     return false;
 }
 
 // Options of clang and nvcc for a program or a folder with programs, as "-ccbin x" or "-ccbin=x". What comes with the system does not count,
 // and neither does the compiler that CMake has found.
 static bool compilerProgram(const std::string& w, const std::string& next, bool& two) {
-    for (std::string o : {"-ccbin", "--compiler-bindir", "-optf", "--options-file", "-ccc-install-dir", "-resource-dir", "--ptxas-path", "--cuda-path", "--rocm-path", "--hip-path", "--nvptx-arch-tool", "--amdgpu-arch-tool", "--offload-arch-tool", "-fthinlto-distributor", "-fthinlto-remote-compiler", "--hipspv-pass-plugin"}) {
+    static constexpr std::string_view programs[] = {"-ccbin", "--compiler-bindir", "-optf", "--options-file", "-ccc-install-dir", "-resource-dir", "--ptxas-path", "--cuda-path", "--rocm-path", "--hip-path", "--nvptx-arch-tool", "--amdgpu-arch-tool", "--offload-arch-tool", "-fthinlto-distributor", "-fthinlto-remote-compiler", "--hipspv-pass-plugin"};
+    for (auto o : programs) {
         two = w == o;
-        if (!two && !startsWith(w, o + "=")) continue;
+        if (!two && (!startsWith(w, o) || w[o.size()] != '=')) continue;
         const std::string v = two ? next : w.substr(o.size() + 1);
         return !v.empty() && (o == "-optf" || o == "--options-file" || ownProgram(v)) && v.find("COMPILER}") == std::string::npos;
     }
     // a finished program among the hooks of git, or a list of files behind "evil;:" in the settings of a shell
     std::string to;
-    for (std::string o : {"-o", "--output", "-MF", "-MJ", "-aux-info", "-dumpdir", "--serialize-diagnostics", "/OUT:", "/Fe", "/Fo", "/Fd", "/Fa", "/Fm", "/FR"}) {
+    static constexpr std::string_view writes[] = {"-o", "--output", "-MF", "-MJ", "-aux-info", "-dumpdir", "--serialize-diagnostics", "/OUT:", "/Fe", "/Fo", "/Fd", "/Fa", "/Fm", "/FR"};
+    for (auto o : writes) {
         two = w == o;
         if (two || startsWith(w, o)) to = two ? next : w.substr(o.size() + (w[o.size()] == '=' || w[o.size()] == ':' ? 1 : 0));
         if (!to.empty()) break;
@@ -1976,7 +1989,8 @@ std::vector<std::string> loadingOptions(const std::string& text, bool flags) {
             w = w.substr(at + 1, w.find('>', at) - at - 1);
             break;
         }
-        if (w.empty()) continue;
+        // a word such as Release, or the name of a library
+        if (w.empty() || (std::isalnum(static_cast<unsigned char>(w[0])) && w.find_first_of(",=:") == std::string::npos)) continue;
         if ((linkerPlugin(w, flags)) || (flags && w == "-B")) { out.push_back(all[i] + ((w.back() == 'n' || w == "-B" || w == "-lto_library") && i + 1 < all.size() ? " " + all[i + 1] : "")); continue; }
         if (flags && compilerParts(w)) { out.push_back(all[i]); continue; }
         if (bool two = false; flags && compilerProgram(w, i + 1 < all.size() ? all[i + 1] : "", two)) { out.push_back(w + (two ? " " + all[i + 1] : "")); continue; }
@@ -2009,6 +2023,31 @@ Extracted extractCmake(const std::string& path, const std::string& text) {
         out.errorLine = lex.line;
         return out;
     }
-    Script(out, forPorts(path)).read(lex.calls);
+    const bool port = forPorts(path);
+    Script(out, port).read(lex.calls);
+    // file(${how} a DESTINATION b) and set(${name} x): CMake fills in the variables before it looks at a word, so it is read once more like that
+    readAgain(out, "${", "}", [&](KnownValues& known, Extracted& more) {
+        std::vector<Statement> all = lex.calls;
+        std::vector<bool> changed(all.size());
+        static const Words not_{"if", "elseif", "while", "function", "macro", "foreach", "endif", "endfunction", "endmacro", "endforeach", "endwhile", "else"};
+        bool any = false;
+        for (size_t i = 0; i < all.size(); ++i) if (!not_.count(all[i].name)) {
+            std::vector<Arg> args;
+            for (auto& a : all[i].a) {
+                if (a.bracket || a.t.find("${") == std::string::npos) { args.push_back(a); continue; }
+                Arg b = a;
+                const bool whole = !a.quoted && wholeVar(a);
+                if (!known.fill(b.t, whole)) { args.push_back(a); continue; }
+                changed[i] = any = true;
+                if (!whole) { args.push_back(b); continue; }
+                for (auto& w : words(b.t)) { args.push_back(b); args.back().t = w; }
+            }
+            if (changed[i]) all[i].a = std::move(args);
+        }
+        // a script can be written in two pieces
+        for (size_t i = 0; any && i < all.size(); ++i) changed[i] = changed[i] || all[i].name == "file";
+        if (any) Script(more, port, &changed).read(all);
+        return any;
+    });
     return out;
 }

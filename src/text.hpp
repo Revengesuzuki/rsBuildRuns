@@ -27,6 +27,9 @@ std::optional<std::string> decode(const std::string& raw);
 // Control characters, bidi marks and zero-width characters written out as \x1B or \u202E.
 std::string printable(std::string_view s, bool keepNewlines = false);
 
+// A path with a/./b, a//b and a/x/../b written the short way, with / in it. A folder that is a variable stays.
+std::string straight(std::string_view path);
+
 // %2E is a dot
 std::string unescaped(std::string_view s);
 

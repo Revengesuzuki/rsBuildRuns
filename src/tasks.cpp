@@ -3,8 +3,10 @@
 // Additional terms: see NOTICE
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <set>
+#include <string_view>
 
 #include "command.hpp"
 #include "json.hpp"
@@ -272,6 +274,7 @@ void Debugger::read(const std::vector<std::string>& at, const std::string& v, in
     else if (first == "preDebugCommand") add("command in front of the debugger", v, line, note);
     else if (f == "miDebuggerPath" || f == "debugServerPath" || f == "debuggerPath" || f == "gdbPath" || f == "gdbpath" || f == "serverpath" || f == "gdbserverPath" || f == "lldbmipath" || f == "dlvToolPath" || f == "openOCDPath" || f == "debugAdapterPython" || f == "debugLauncherPython"
         || f == "debugAdapterExecutable" || f == "debugAdapterPath" || f == "armToolchainPath" || f == "toolchainPrefix" || f == "toolchainBinDir" || f == "objdumpPath" || f == "nmPath" || f == "stlinkPath" || f == "stm32cubeprogrammer" || f == "magomipath" || f == "bazelExecutablePath"
+        || f == "firefoxExecutable" || f == "runtimeExecutable" || f == "editor_path" || f == "pathBash" || f == "pathBashdb" || f == "pathBashdbLib" || f == "pathCat" || f == "pathMkfifo" || f == "pathPkill"
         || first == "gdb" || first == "python" || first == "pythonPath" || (first == "target" && f == "server")) {
         if (ownProgram(v)) add("program of the debugger, " + f, v, line, note);
     }
@@ -374,26 +377,65 @@ Extracted extractLaunch(const std::string& text) {
     return out;
 }
 
-// .env, which extensions of VS Code, uv, docker compose and others give to what they start: NAME=value, one in a line
+// .env, which extensions of VS Code, uv, docker compose and others give to what they start: NAME=value, one in a line.
+// Each reader takes a little more than that, and here all of it counts: export in front, a name in quotes, a colon in place of
+// the =, a value in quotes over several lines, and ${NAME} for one that stands further up.
 Extracted extractEnvironment(const std::string& text) {
     Extracted out;
     out.vars = Vars(Vars::Style::editor);
+    std::map<std::string, std::string> known;
+    auto letter = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '-'; };
     int line = 1;
-    for (size_t from = 0; from < text.size(); ++line) {
-        const size_t e = std::min(text.find('\n', from), text.size());
-        std::string t = tidy(text.substr(from, e - from));
-        from = e + 1;
-        if (startsWith(t, "export ")) t = tidy(t.substr(7));
-        const size_t eq = t.find('=');
-        if (eq == std::string::npos || t[0] == '#') continue;
-        const std::string name = tidy(t.substr(0, eq));
-        std::string v = tidy(t.substr(eq + 1));
-        if (v.size() > 1 && (v[0] == '"' || v[0] == '\'') && v.back() == v[0]) v = v.substr(1, v.size() - 2);
+    for (size_t i = 0; i < text.size();) {
+        const size_t end = std::min(text.find_first_of("\r\n", i), text.size());
+        const int at = line;
+        auto next = [&](size_t from) {
+            const size_t e = std::min(text.find_first_of("\r\n", from), text.size());
+            i = e + (text.compare(e, 2, "\r\n") == 0 ? 2 : 1);
+            ++line;
+        };
+        size_t p = text.find_first_not_of(" \t", i);
+        if (p >= end || text[p] == '#') { next(i); continue; }
+        if (text.compare(p, 6, "export") == 0 && p + 6 < end && (text[p + 6] == ' ' || text[p + 6] == '\t')) p = text.find_first_not_of(" \t", p + 6);
+        const bool named = p < end && (text[p] == '\'' || text[p] == '"');
+        if (named) ++p;
+        const size_t from = p;
+        while (p < end && letter(text[p])) ++p;
+        const std::string name = text.substr(std::min(from, text.size()), p - from);
+        if (named && p < end) ++p;
+        while (p < end && (text[p] == ' ' || text[p] == '\t')) ++p;
+        if (name.empty() || p >= end || (text[p] != '=' && text[p] != ':')) { next(i); continue; }
+        do ++p; while (p < end && (text[p] == ' ' || text[p] == '\t'));
+        std::string v;
+        const char quote = p < end && std::string_view("\"'`").find(text[p]) != std::string_view::npos ? text[p] : '\0';
+        size_t close = quote ? p + 1 : std::string::npos;
+        while (quote && close < text.size() && text[close] != quote) close += text[close] == '\\' && quote == '"' ? 2 : 1;
+        if (quote && close < text.size()) {
+            v = text.substr(p + 1, close - p - 1);
+            line += static_cast<int>(std::count(v.begin(), v.end(), '\n'));
+            next(close);
+        } else {
+            v = text.substr(p, end - p);
+            if (const size_t note = v.find(" #"); note != std::string::npos) v.resize(note);
+            next(p);
+        }
+        if (quote != '\'') for (size_t d = 0, steps = 0; (d = v.find('$', d)) != std::string::npos && ++steps < 50; ++d) {
+            const bool open = d + 1 < v.size() && v[d + 1] == '{';
+            size_t e = d + 1 + open;
+            while (e < v.size() && letter(v[e])) ++e;
+            const auto it = known.find(v.substr(d + 1 + open, e - d - 1 - open));
+            const size_t stop = open ? v.find('}', e) : e;
+            if (stop == std::string::npos || e == d + 1 + open || (it == known.end() && v.compare(e, 2, ":-") != 0)) continue;
+            v.replace(d, stop + open - d, it != known.end() ? it->second : v.substr(e + 2, stop - e - 2));
+            if (v.size() > 4000) break;
+        }
+        v = tidy(v);
+        known[name] = v;
         if (v.empty() || !environmentSetting(name, v)) continue;
         Command c;
         c.kind = "environment in .env, " + name;
         c.text = c.decides = v;
-        c.line = line;
+        c.line = at;
         c.notes.push_back("it counts for whatever is started with this file");
         out.commands.push_back(std::move(c));
     }

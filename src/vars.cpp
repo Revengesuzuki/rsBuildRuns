@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
+#include "command.hpp"
 #include "vars.hpp"
 
 #include <algorithm>
@@ -109,4 +110,94 @@ bool Vars::nested(std::string_view t) const {
         else if (t[i] == '}' && depth) --depth;
     }
     return false;
+}
+
+const Value* KnownValues::choose(const std::string& name, const std::string& how) {
+    auto [it, fresh] = chosen.emplace(name, nullptr);
+    if (!fresh) return it->second;
+    auto* all = vars.find(name);
+    if (!all) return nullptr;
+    // a value that grows is more than its last piece
+    if (!turn && std::any_of(all->begin(), all->end(), [](const Value& v) { return v.more; })) return nullptr;
+    size_t left = turn ? turn : 1;
+    for (auto& v : *all) {
+        if (v.text.empty() || v.text.size() >= 500 || v.text == "\"\"" || v.text == "(unset)" || v.text.find(how) != std::string::npos || startsWith(v.text, "find_") || startsWith(v.text, "the output of ")) continue;
+        // of what a loop or another command gives to it, only a word such as CACHE
+        if (v.worked && v.text.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != std::string::npos) continue;
+        if (!turn && v.text.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_{}") != std::string::npos) continue;
+        // with fewer values than turns it is the last one
+        it->second = &v;
+        if (!--left) break;
+    }
+    return it->second;
+}
+
+bool KnownValues::fill(std::string& text, bool quotes) {
+    bool any = false;
+    for (int steps = 0; steps < 8; ++steps) {
+        bool done = true;
+        for (auto& n : vars.names(text)) {
+            const std::string how = open + n + close;
+            const size_t at = text.find(how);
+            const Value* v = at == std::string::npos ? nullptr : choose(n, how);
+            if (!v) continue;
+            std::string value = v->text;
+            if (!quotes && value[0] == '"') if (const auto w = words(value); w.size() == 1) value = w[0];
+            for (size_t p = at; (p = text.find(how, p)) != std::string::npos; p += value.size()) text.replace(p, how.size(), value);
+            done = false;
+            any = true;
+            break;
+        }
+        if (done || text.size() > 4000) break;
+    }
+    return any;
+}
+
+void readAgain(Extracted& out, const std::string& open, const std::string& close, const std::function<bool(KnownValues&, Extracted&)>& read) {
+    if (!out.error.empty() || out.other) return;
+    size_t most = 1;
+    for (auto& [n, vs] : out.vars.all()) if (n.find_first_of(" /") == std::string::npos) most = std::max(most, vs.size());
+    std::set<std::string> had;
+    auto key = [](const Command& c) { return std::to_string(c.line) + '\x1f' + c.kind + '\x1f' + c.text + '\x1f' + c.folder + (c.need == Command::Need::nothing ? "" : "?"); };
+    // these count whatever is in them
+    auto settled = [](const Command& c) { return c.need == Command::Need::nothing || c.need == Command::Need::program || c.need == Command::Need::address || c.need == Command::Need::source; };
+    std::map<std::pair<int, std::string>, bool> plain;
+    for (auto& c : out.commands) {
+        had.insert(key(c));
+        // one without a variable in it is something else on the same line
+        if ((c.text + c.decides + c.folder).find('$') == std::string::npos) continue;
+        bool& any = plain[{c.line, c.kind}];
+        any = any || (settled(c) && c.cls != Command::Class::files);
+    }
+    std::set<std::pair<int, std::string>> links, calls, values, packages;
+    std::set<std::string> named;
+    for (auto& l : out.links) links.emplace(l.line, l.target);
+    for (auto& c : out.calls) calls.emplace(c.line, c.name);
+    for (auto& [n, vs] : out.vars.all()) for (auto& v : vs) { values.emplace(v.line, n); values.emplace(v.line, n + '\x1f' + v.text); }
+    for (auto& p : out.packages) if (p.name.find('$') == std::string::npos) { packages.emplace(p.line, ""); named.insert(p.name); }
+    std::vector<std::pair<std::string, Value>> found;
+    const Vars known = out.vars;
+    for (size_t turn = 0; turn <= std::min<size_t>(most, 5); ++turn) {
+        Extracted more;
+        KnownValues in(known, turn, open, close);
+        if (!read(in, more)) { if (turn) break; continue; }
+        // the same functions, or their numbers would mean others
+        const bool same = more.functions.size() == out.functions.size();
+        for (auto& c : more.commands) if ((same || c.function < 0) && had.insert(key(c)).second) {
+            // an option that is still in a variable was looked for in the plain reading as well
+            if (c.need == Command::Need::options || c.need == Command::Need::value || c.need == Command::Need::handed) continue;
+            if (const auto it = plain.find({c.line, c.kind}); it != plain.end() && (it->second || c.need == Command::Need::outside)) continue;
+            c.again = true;
+            out.commands.push_back(std::move(c));
+        }
+        for (auto& l : more.links) if (links.emplace(l.line, l.target).second) out.links.push_back(std::move(l));
+        for (auto& c : more.calls) if ((same || c.function < 0) && calls.emplace(c.line, c.name).second) out.calls.push_back(std::move(c));
+        // what string(${how} X a b) gives to X, and names like "target x" and "SOURCES/x"
+        for (auto& [n, vs] : more.vars.all()) if (n.find('$') == std::string::npos) for (auto& v : vs)
+            if (!values.count({v.line, v.worked ? n + '\x1f' + v.text : n})) found.emplace_back(n, v);
+        for (auto& p : more.packages) if (p.name.find('$') == std::string::npos && !packages.count({p.line, ""}) && named.insert(p.name).second) out.packages.push_back(p);
+        out.sought.insert(more.sought.begin(), more.sought.end());
+    }
+    std::set<std::string> added;
+    for (auto& [n, v] : found) if (added.insert(n + '\x1f' + v.text + '\x1f' + std::to_string(v.line)).second) out.vars.add(n, v);
 }

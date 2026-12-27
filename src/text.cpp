@@ -4,6 +4,7 @@
 
 #include "text.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 
@@ -64,6 +65,23 @@ size_t longestPadding(std::string_view s) {
         run = 0;
     }
     return best;
+}
+
+std::string straight(std::string_view path) {
+    std::vector<std::string> parts;
+    std::string p(path);
+    std::replace(p.begin(), p.end(), '\\', '/');
+    for (size_t at = 0; at <= p.size();) {
+        const size_t e = std::min(p.find('/', at), p.size());
+        std::string part = p.substr(at, e - at);
+        at = e + 1;
+        if (part.empty() || part == ".") continue;
+        if (part == ".." && !parts.empty() && parts.back() != ".." && parts.back().find_first_of("$})%@") == std::string::npos) parts.pop_back();
+        else parts.push_back(std::move(part));
+    }
+    std::string out;
+    for (auto& part : parts) out += (out.empty() && p[0] != '/' ? "" : "/") + part;
+    return out;
 }
 
 std::string unescaped(std::string_view s) {

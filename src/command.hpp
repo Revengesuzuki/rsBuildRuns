@@ -60,6 +60,7 @@ struct Command {
     std::set<std::string> targets = {};  // those of Xcode that run it
     std::string from = {};     // what the file that is written is made from. Set when it counts as well under a name that build code has.
     std::string matters = {};  // for a call of a wrapper: the arguments that end up in the command
+    bool again = false;        // only seen when the variables of the file were filled in first, see readAgain()
 };
 
 // A CMake function or macro
@@ -147,6 +148,24 @@ Extracted extractUnrealXml(const std::string& path, const std::string& text);
 Extracted extractTasks(const std::string& text);
 Extracted extractLaunch(const std::string& text);
 Extracted extractEnvironment(const std::string& text);  // .env
+
+// What a file gives to its variables, one value of each. In the first turn only plain words, which can be one that a command looks for,
+// then the first value of each and so on.
+class KnownValues {
+public:
+    KnownValues(const Vars& vars, size_t turn, const std::string& open, const std::string& close) : vars(vars), turn(turn), open(open), close(close) {}
+    // Puts them in their place. False when there is none. A value in quotes loses them, unless they are needed to tell where it ends.
+    bool fill(std::string& text, bool quotes = false);
+
+private:
+    const Value* choose(const std::string& name, const std::string& how);
+    const Vars& vars;
+    size_t turn;
+    std::string open, close;  // ${ and }
+    std::map<std::string, const Value*> chosen = {};
+};
+// Reads a file a few times more with that done, and keeps what was not seen before. read gives false when it changed nothing.
+void readAgain(Extracted& out, const std::string& open, const std::string& close, const std::function<bool(KnownValues&, Extracted&)>& read);
 // One configuration for the debugger of VS Code or Visual Studio: what it starts apart from the program that is debugged
 struct Debugger {
     struct Part {

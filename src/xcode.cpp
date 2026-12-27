@@ -169,10 +169,10 @@ void path(Extracted& out, const char* kind, std::string t, int line, const std::
 bool startedFolder(const std::string& folder) {
     std::string t = tidy(folder);
     if (startsWith(t, "$HOME/")) t = "$(HOME)" + t.substr(5);
-    // $(HOME:standardizepath), and a//b or a/./b
+    // $(HOME:standardizepath)
     if (startsWith(t, "$(") || startsWith(t, "${")) if (const size_t e = t.find_first_of(":)}"); e != std::string::npos && t[e] == ':')
         if (const size_t to = t.find(t[1] == '(' ? ')' : '}', e); to != std::string::npos) t.erase(e, to - e);
-    for (auto* same : {"//", "/./"}) for (size_t at; (at = t.find(same)) != std::string::npos;) t.replace(at, std::string(same).size(), "/");
+    if (t.find('/') != std::string::npos) t = straight(t);
     // the disk of a Mac mostly does not tell capital letters from small ones
     t = lower(t);
     for (auto* h : {"~", "$(home)", "${home}", "$(user_library_dir)", "$(user_apps_dir)", "/users/", "/library/launch", "$(local_library_dir)/launch"}) if (startsWith(t, h)) return true;
@@ -219,7 +219,7 @@ static bool debuggerStarts(const std::string& command, int deep) {
     if (shortFor("breakpoint", 2) || shortFor("watchpoint", 2)) return has(" com") || has(" -c ") || has(" -p ") || has("script");
     if (shortFor("type", 2) || shortFor("thread", 2) || shortFor("frame", 2)) return has("script") || has("python") || has("recognizer");
     // a file that something else runs
-    if (first == "dump" || first == "append" || first == "save" || first == "tee" || (first == "set" && has("logging")) || shortFor("memory", 2)) for (auto& w : words(l)) if (runsThere(w)) return true;
+    for (auto& w : words(l)) if (runsThere(w)) return true;
     if (first == "set") return has("exec-wrapper") || has("run-args") || has("arg0") || has("load-script") || has("load-cwd") || has("exec-") || has(" env") || has("auto-load") || has("startup-with-shell") || has("environment") || has("solib-search-path") || has("sysroot");
     return false;
 }
