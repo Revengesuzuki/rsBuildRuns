@@ -19,7 +19,7 @@ static const struct {
     FileType type;
 } known[] = {{".vcxproj", FileType::msbuild}, {".csproj", FileType::msbuild}, {".vbproj", FileType::msbuild}, {".fsproj", FileType::msbuild}, {".proj", FileType::msbuild},
     {".props", FileType::msbuild}, {".targets", FileType::msbuild}, {".vcxitems", FileType::msbuild},
-    {".projitems", FileType::msbuild}, {"proj.user", FileType::msbuild}, {".vsprops", FileType::msbuild}, {".cproject", FileType::msbuild}, {".uvprojx", FileType::msbuild}, {".ewp", FileType::msbuild}, {".pubxml", FileType::msbuild}, {".sln", FileType::solution}, {".slnx", FileType::solution}, {".slnf", FileType::solution}, {"cmakesettings.json", FileType::presets}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
+    {".projitems", FileType::msbuild}, {"proj.user", FileType::msbuild}, {".vsprops", FileType::msbuild}, {".cproject", FileType::msbuild}, {".uvprojx", FileType::msbuild}, {".ewp", FileType::msbuild}, {".ewd", FileType::msbuild}, {".uvoptx", FileType::msbuild}, {".uvopt", FileType::msbuild}, {".pubxml", FileType::msbuild}, {".sln", FileType::solution}, {".slnx", FileType::solution}, {".slnf", FileType::solution}, {"cmakesettings.json", FileType::presets}, {"cmakelists.txt", FileType::cmake}, {"cmakelists.txt.in", FileType::cmake},
     {".cmake", FileType::cmake}, {".cmake.in", FileType::cmake}, {"packages.config", FileType::msbuild}, {"nuget.config", FileType::msbuild}, {"directory.build.rsp", FileType::msbuild}, {"msbuild.rsp", FileType::msbuild}, {"dotnet-tools.json", FileType::tools}, {".uproject", FileType::unreal}, {".uplugin", FileType::unreal},
     {".pbxproj", FileType::xcode}, {".xcconfig", FileType::xcode}, {".xcscheme", FileType::scheme}, {".xcbkptlist", FileType::scheme}, {".xcworkspacedata", FileType::scheme}, {"package.resolved", FileType::swiftpins}, {"configuration/mirrors.json", FileType::swiftsources}, {"configuration/registries.json", FileType::swiftsources},
     {"vcpkg.json", FileType::vcpkg}, {"vcpkg-configuration.json", FileType::vcpkg}, {"buildconfiguration.xml", FileType::unreal}, {"upl.xml", FileType::unreal}, {"apl.xml", FileType::unreal},
@@ -31,6 +31,8 @@ static const struct {
 
 FileType fileType(const std::string& path) {
     const std::string p = lower(path);
+    // only when it brings lines for a project, see projectInCode()
+    if (endsWith(p, ".cs")) return FileType::msbuild;
     for (auto& k : known)
         if (endsWith(p, k.tail)) return k.type;
     // "dotnet build" takes any ending with proj
@@ -49,9 +51,11 @@ FileType fileType(const std::string& path) {
     return FileType::none;
 }
 
+bool buildFile(const std::string& path) { return fileType(path) != FileType::none && !endsWith(lower(path), ".cs"); }
+
 bool olderProject(const std::string& path) {
     const std::string l = lower(path);
-    for (auto* tail : {".vcproj", ".vsprops", ".vdproj", ".cproject", ".uvproj", ".uvprojx", ".ewp", ".uvmpw", ".eww", ".custom_argvars", ".emproject", ".hzp", ".cbp", ".project", ".prefs", ".launch", ".mac", ".workspace", "language.settings.xml", "nbproject/configurations.xml"}) if (endsWith(l, tail)) return true;
+    for (auto* tail : {".vcproj", ".vsprops", ".vdproj", ".cproject", ".uvproj", ".uvprojx", ".uvoptx", ".uvopt", ".ewp", ".ewd", ".uvmpw", ".eww", ".custom_argvars", ".emproject", ".hzp", ".cbp", ".project", ".prefs", ".launch", ".mac", ".workspace", "language.settings.xml", "nbproject/configurations.xml"}) if (endsWith(l, tail)) return true;
     return false;
 }
 
@@ -105,6 +109,7 @@ Extracted extract(const std::string& path, const std::string& raw) {
     if (tidy(*text).empty()) return out;
     switch (fileType(path)) {
         case FileType::msbuild:
+            if (endsWith(lower(path), ".cs")) return extractCsharp(*text);
             if (olderProject(path)) return extractOlder(path, *text);
             // Delphi, Keil and others use such endings as well, and not all of them are XML
             if (endsWith(lower(path), "proj") && std::none_of(std::begin(known), std::end(known), [&](auto& k) { return endsWith(lower(path), k.tail); }) && !isProject(*text)) { out.other = true; return out; }
@@ -605,7 +610,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     for (int f = 0; f < static_cast<int>(now.size()); ++f) {
         const std::string& path = now.path(f);
         if (bad.count(path)) continue;
-        bool look = touched.count(f) > 0 || (preset && fileType(path) == FileType::cmake);
+        bool look = touched.count(f) > 0 || (preset && (fileType(path) == FileType::cmake || fileType(path) == FileType::tasks));
         const bool any = !now.read(f).commands.empty() || !now.read(f).calls.empty();
         if (!look && any && !changes.empty()) {
             const auto& s = now.seen(f);

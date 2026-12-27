@@ -1879,7 +1879,7 @@ static bool linkerPlugin(const std::string& w, bool flags) {
     for (size_t from = w.find(':') == 6 ? 7 : 0; from < w.size();) {
         const size_t e = std::min(w.find(',', from), w.size());
         const std::string one = w.substr(from, e - from);
-        if (one == "-plugin" || one == "--plugin" || one == "-lto_library" || startsWith(one, "-plugin=") || startsWith(one, "--plugin=") || startsWith(one, "--load-pass-plugin=")) return true;
+        if (one == "-plugin" || one == "--plugin" || one == "-lto_library" || startsWith(one, "-plugin=") || startsWith(one, "--plugin=") || startsWith(one, "--load-pass-plugin=") || startsWith(one, "--thinlto-distributor=") || startsWith(one, "--thinlto-remote-compiler=")) return true;
         if (one[0] == '@' && one.size() > 1 && !startsWith(one, "@rpath") && !startsWith(one, "@loader_path") && !startsWith(one, "@executable_path") && std::count(one.begin(), one.end(), '@') == 1) return true;
         from = e + 1;
     }
@@ -1893,15 +1893,33 @@ static bool compilerParts(const std::string& w) {
     if (w.size() > 3 && w[0] == '/' && w[1] == 'B' && (w[2] == '1' || w[2] == '2' || w[2] == 'x')) return true;
     if (w[0] == '@') return w.size() > 1 && !startsWith(w, "@rpath") && !startsWith(w, "@loader_path") && !startsWith(w, "@executable_path") && std::count(w.begin(), w.end(), '@') == 1;
     if (startsWith(w, "-B")) return !startsWith(w, "-Bstatic") && !startsWith(w, "-Bdynamic") && !startsWith(w, "-Bsymbolic") && !startsWith(w, "-Bgroup") && w != "-Brepro";
+    // where the compiler of Intel finds another tool
+    if (startsWith(w, "-Qlocation,") || startsWith(w, "/Qlocation,")) return true;
     for (auto* p : {"-specs=", "--specs="}) if (startsWith(w, p)) return !shipped.count(w.substr(w.find('=') + 1));
     for (auto* p : {"--prefix=", "--gcc-toolchain=", "--gcc-install-dir=", "--config=", "--config-user-dir=", "--config-system-dir="}) if (startsWith(w, p)) return true;
     return false;
 }
 
+// Options of clang and nvcc for a program or a folder with programs, as "-ccbin x" or "-ccbin=x". What comes with the system does not count,
+// and neither does the compiler that CMake has found.
+static bool compilerProgram(const std::string& w, const std::string& next, bool& two) {
+    for (std::string o : {"-ccbin", "--compiler-bindir", "-optf", "--options-file", "-ccc-install-dir", "-resource-dir", "--ptxas-path", "--cuda-path", "--rocm-path", "--hip-path", "--nvptx-arch-tool", "--amdgpu-arch-tool", "--offload-arch-tool", "-fthinlto-distributor", "-fthinlto-remote-compiler"}) {
+        two = w == o;
+        if (!two && !startsWith(w, o + "=")) continue;
+        const std::string v = two ? next : w.substr(o.size() + 1);
+        return !v.empty() && (o == "-optf" || o == "--options-file" || ownProgram(v)) && v.find("COMPILER}") == std::string::npos;
+    }
+    // a finished program among the hooks of git
+    two = w == "-o" || w == "/OUT:";
+    const std::string to = two ? next : startsWith(w, "-o") || startsWith(w, "/Fe") ? w.substr(startsWith(w, "-o") ? 2 : 3) : startsWith(w, "/OUT:") ? w.substr(5) : "";
+    return !to.empty() && runsThere(to);
+}
+
 std::vector<std::string> loadingOptions(const std::string& text, bool flags) {
     std::vector<std::string> out;
-    const bool any = text.find("-f") != std::string::npos || text.find("-load") != std::string::npos || text.find("plugin") != std::string::npos || text.find("-ld-path") != std::string::npos || text.find("-lto_library") != std::string::npos || text.find("-lto-library") != std::string::npos;
-    if (!any && !(flags && (text.find_first_of("@B") != std::string::npos || text.find("specs") != std::string::npos || text.find("--") != std::string::npos))) return out;
+    const bool any = text.find("-f") != std::string::npos || text.find("-wrapper") != std::string::npos || text.find("-load") != std::string::npos || text.find("plugin") != std::string::npos || text.find("-ld-path") != std::string::npos || text.find("-lto_library") != std::string::npos || text.find("-lto-library") != std::string::npos;
+    if (!any && !(flags && (text.find_first_of("@B") != std::string::npos || text.find("specs") != std::string::npos || text.find("--") != std::string::npos || text.find("-cc") != std::string::npos || text.find("-optf") != std::string::npos
+        || text.find("-resource-dir") != std::string::npos || text.find("hook") != std::string::npos || text.find("Qlocation") != std::string::npos))) return out;
     std::string line = text;
     if (flags) std::replace(line.begin(), line.end(), ';', ' ');
     for (size_t at; (at = line.find("SHELL:")) != std::string::npos;) line.erase(at, 6);
@@ -1916,6 +1934,7 @@ std::vector<std::string> loadingOptions(const std::string& text, bool flags) {
         if (w.empty()) continue;
         if ((linkerPlugin(w, flags) && !(i && all[i - 1] == "-Xlinker")) || (flags && w == "-B")) { out.push_back(all[i] + ((w.back() == 'n' || w == "-B" || w == "-lto_library") && i + 1 < all.size() ? " " + all[i + 1] : "")); continue; }
         if (flags && compilerParts(w)) { out.push_back(all[i]); continue; }
+        if (bool two = false; flags && compilerProgram(w, i + 1 < all.size() ? all[i + 1] : "", two)) { out.push_back(w + (two ? " " + all[i + 1] : "")); continue; }
         // "--config Release" belongs to cmake --build
         if (flags && (w == "--config" || w == "-specs" || w == "--specs") && i + 1 < all.size() && all[i + 1].find_first_of("./") != std::string::npos) { out.push_back(w + " " + all[i + 1]); continue; }
         if (endsWith(w, "analyze:plugin") || w == "-wrapper" || (flags && w == "-lto-library") || ((w == "-load" || w == "-plugin" || w == "-lto_library") && i && (all[i - 1] == "-Xclang" || all[i - 1] == "-Xlinker"))) {

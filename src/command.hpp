@@ -15,6 +15,8 @@
 
 enum class FileType { none, msbuild, solution, cmake, presets, globaljson, tools, unreal, xcode, scheme, swiftpins, swiftsources, swiftpackage, vcpkg, lock, tasks };
 FileType fileType(const std::string& path);
+// Is it read whatever stands in it? A .cs file is not, see projectInCode().
+bool buildFile(const std::string& path);
 // A project file of Eclipse, Keil and others, or an old one of Visual Studio, which shares its type with MSBuild but nothing else
 bool olderProject(const std::string& path);
 // The same names as git patterns
@@ -155,10 +157,14 @@ struct Debugger {
     std::string type = {};
     std::map<std::pair<std::string, std::string>, Part> parts = {};  // by the system and the name of the field
     std::vector<std::pair<std::string, std::pair<std::string, int>>> environment = {};
+    std::vector<std::pair<std::string, int>> files = {};  // with more of the environment
     // at: the way to the value inside of the configuration
     void read(const std::vector<std::string>& at, const std::string& v, int line);
     void done();
 };
+// The lines of a .cs file that is built without a project, "#:property X=y"
+bool projectInCode(const std::string& path, const std::string& raw);
+Extracted extractCsharp(const std::string& text);
 Extracted extractOlder(const std::string& path, const std::string& text);
 Extracted extractLock(const std::string& text);
 Extracted extractXcode(const std::string& text);
@@ -181,6 +187,10 @@ bool scriptName(const std::string& path);
 bool fileOperation(const std::string& word);
 // Is this program one of the project, or in another place where it does not come with the system or a tool?
 bool ownProgram(const std::string& path);
+// Does an option of "go build" or "go test" start something else, or take other files?
+bool goStarts(const std::string& options);
+// A script for OpenOCD that does not come with it
+bool ownScript(const std::string& name);
 // Does this command for lldb or gdb start a program, run a script or load code?
 bool debuggerStarts(const std::string& command);
 // Could this word start something, or reach outside the project, when a shell sees it?

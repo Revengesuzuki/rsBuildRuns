@@ -3,7 +3,7 @@
 # Additional terms: see NOTICE
 
 cmake_minimum_required(VERSION 3.20)
-project(rsBuildRuns VERSION 0.20.0 LANGUAGES CXX)
+project(rsBuildRuns VERSION 0.21.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
@@ -13,6 +13,7 @@ add_library(buildruns STATIC
     src/check.cpp
     src/cmake.cpp
     src/compare.cpp
+    src/csharp.cpp
     src/dotnettools.cpp
     src/git.cpp
     src/globaljson.cpp

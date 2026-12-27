@@ -214,11 +214,13 @@ static bool debuggerStarts(const std::string& command, int deep) {
         for (size_t at = l.find(' '); at != std::string::npos; at = l.find(' ', at + 1)) if (l.compare(at + 1, 3, "all") != 0 && debuggerStarts(l.substr(at + 1), deep + 1)) return true;
     if (shortFor("platform", 2)) return has(" sh") || has(" pr") || has(" put") || has(" get");
     if (shortFor("process", 3)) return has(" la") || has(" lo");
-    if (shortFor("settings", 3)) return has("run-args") || has("env") || has("arg0") || has("load-script") || has("load-cwd") || has("exec-");
+    if (first != "set" && shortFor("settings", 3)) return has("run-args") || has("env") || has("arg0") || has("load-script") || has("load-cwd") || has("exec-");
     if (shortFor("target", 2)) return has("stop-hook") || has("|") || has(" cr") || has("symbols add");
     if (shortFor("breakpoint", 2) || shortFor("watchpoint", 2)) return has(" com") || has(" -c ") || has(" -p ") || has("script");
     if (shortFor("type", 2) || shortFor("thread", 2) || shortFor("frame", 2)) return has("script") || has("python") || has("recognizer");
-    if (first == "set") return has("exec-wrapper") || has("auto-load") || has("startup-with-shell") || has("environment") || has("solib-search-path") || has("sysroot");
+    // a file that something else runs
+    if (first == "dump" || first == "append" || first == "save" || first == "tee" || (first == "set" && has("logging")) || shortFor("memory", 2)) for (auto& w : words(l)) if (runsThere(w)) return true;
+    if (first == "set") return has("exec-wrapper") || has("run-args") || has("arg0") || has("load-script") || has("load-cwd") || has("exec-") || has(" env") || has("auto-load") || has("startup-with-shell") || has("environment") || has("solib-search-path") || has("sysroot");
     return false;
 }
 bool debuggerStarts(const std::string& command) { return debuggerStarts(command, 0); }
@@ -470,7 +472,10 @@ bool xcodeTool(const std::string& n) {
         "SWIFT_LOAD_BINARY_MACROS", "COMPILATION_CACHE_PLUGIN_PATH", "IBC_PLUGINS", "IBC_PLUGIN_SEARCH_PATHS", "IBC_OVERRIDING_PLUGINS_AND_FRAMEWORKS_DIR",
         // a file that names the compiler and the linker for Swift, and an app that is only copied
         "SWIFT_SDK_TOOLSETS", "XCTRUNNER_PATH"};
-    return ok.count(n) > 0 || endsWith(n, "_EXEC") || endsWith(n, "PRODUCT_BINARY_SOURCE_PATH");
+    // LD_arm64 is the linker for one kind of processor
+    for (auto* linker : {"LD_", "LDPLUSPLUS_"}) if (startsWith(n, linker))
+        for (auto* arch : {"arm64", "arm64e", "arm64_32", "armv7", "armv7k", "armv7s", "x86_64", "x86_64h", "i386", "$(CURRENT_ARCH)"}) if (n.substr(std::string(linker).size()) == arch) return true;
+    return ok.count(n) > 0 || n == "PER_ARCH_LD" || n == "PER_ARCH_LDPLUSPLUS" || endsWith(n, "_EXEC") || endsWith(n, "PRODUCT_BINARY_SOURCE_PATH");
 }
 
 std::vector<std::string> swiftOptions(const std::string& text) {
