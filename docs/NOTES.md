@@ -4,12 +4,12 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.20.0, 27 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.21.0, 27 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
 1. `git.cpp` lists what changed and reads files as git objects. Nothing is checked out.
-2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp`, `unreal.cpp`, `xcode.cpp`, `swiftpackage.cpp`, `packages.cpp`, `tasks.cpp` and `older.cpp` (project files of Eclipse, Keil and others as well) read one file each and know nothing about other files.
+2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp`, `unreal.cpp`, `xcode.cpp`, `swiftpackage.cpp`, `packages.cpp`, `csharp.cpp`, `tasks.cpp` and `older.cpp` (project files of Eclipse, Keil and others as well) read one file each and know nothing about other files.
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
 
@@ -223,6 +223,18 @@ For whoever picks this up next. The README says what the program does, this says
 - A DOCTYPE that defines nothing is read over, since `.emProject` and `.xcsettings` start with one. Any other still makes a file unreadable.
 - `makefile.targets` is a makefile of Eclipse unless it starts with `<`.
 - What a file is replaced with, in `string(REPLACE)`, is kept by its place in `Got`, because the text of the file can have ` with ` and ` -> ` in it.
+- `csharp.cpp` turns the `#:` lines of a `.cs` file into a project with the same line numbers and hands it to `extractMsbuild()`. Which forms work was tried with the SDK 10.0.116: blanks behind `#:`, a line behind comments, in a `#region` or in an `#if` that does not hold, and a carriage return as the end of a line. `#:include` and `#:import` are errors there, and so is `#:Property`.
+- `fileType()` says msbuild for a `.cs` file, but `buildFile()` says no, because only `check.cpp` can tell which ones changed. It opens those with one `git cat-file`, and all others stay closed. In a partial clone without them the report says that they were not looked for.
+- Settings of extensions go by their name in `anyExtension()` in `presets.cpp`. The names came from the `package.json` of 26 extensions: each setting that can be a text, a list or an object was handed to the program with a value that should count. of 304 settings 0.20.0 saw 34 and this version 158. Another part counts with other values, such as options for Go. What is left are folders for output, lists for tests and names of files. The same was done with the fields of their debuggers.
+- A bare `command` counts when it has no dot in it, because commands of the editor do, `workbench.action.reload`.
+- Names with `allowed`, `trusted` or `ignore` in them are lists of what may run, and nothing runs because of them.
+- `miDebuggerServerAddress`, `gdbTarget` and `target` end up in `target remote` of gdb, where `| x` starts a program. That was tried with gdb 15.
+- `set auto-load safe-path /` and `set sysroot` were in the list since 0.19.0 but never reached: `set` is also the beginning of `settings`, and that line came first. `-wrapper` had the same fate since it was added, the quick look in front of `loadingOptions()` did not know it. A test with only one of these in it would have shown both, so new ways are written with nothing else beside them.
+- `-ccc-install-dir`, `--ptxas-path`, `--nvptx-arch-tool`, `--amdgpu-arch-tool` and `-wrapper` were seen to start a program of our own, with clang 18 and gcc 13. Those of nvcc, of ThinLTO in LLVM 21 and of Intel are from their documents. `-ccbin ${CMAKE_CXX_COMPILER}` is what everybody writes and does not count.
+- `-ldflags`, `-vettool`, `-exec` and a second `-o` for `go build` were tried with Go.
+- `LD_arm64` and `PER_ARCH_LD` are from the source of Apple's build system, which asks for them before `LD`.
+- A decoder of Cortex-Debug is JavaScript that the extension loads with `require`. That is in its source.
+- `Flash3` of Keil is the program behind "Use External Tool for Flash Programming". Nobody has tried it here.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -268,8 +280,11 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 - `/B1`, `/B2` and `/Bx` of the compiler of Visual Studio, and `cuda=` with a folder, were not tried either.
 - The settings of CPack for Android, new in CMake 4.5, and those for Inno Setup were not tried.
 - What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
-- `dotnet build a.cs` of the SDK 10 runs a build event from `#:property PreBuildEvent=x` in that file. Reading it means opening every changed `.cs` file, which is slow and needs all of them in a clone for measuring.
-- `${cmake.x}` and `${env.x}` in `launch.vs.json` are not followed, and neither are variables of a preset or a kit in `launch.json`. `${config:x}` is.
+- `#:include` of a newer SDK can bring in another `.cs` file with lines of its own. It is not read.
+- Variables of a preset or a kit are not followed in `launch.json`, and neither is a `namespace` other than `env` in `launch.vs.json`.
+- `.env` files that an extension reads (`python.envFile`, `envFile` in `launch.json`) are not read. For Go the name of the file counts.
+- The lists of extensions can be made again with newer ones, and with more than 26.
 - `additional_shell_cmds_before` of Code::Blocks, the macros of IAR and `MSDeployPath` were not tried.
 - Nobody has opened a project with the new kinds in Xcode, Eclipse, Keil, IAR, Embedded Studio, MPLAB X, Code::Blocks, CodeLite or an old Visual Studio to see that the commands run.
 - A comment on the pull request is not planned, the annotations do the job without a token.
+- A project with some thousand CMake files takes three seconds for each commit, nearly all of it for looking up variables again. Nobody has looked into that yet.
