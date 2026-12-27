@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <utility>
 
 #include "command.hpp"
 #include "text.hpp"
@@ -67,6 +68,14 @@ struct Embedded {
     }
     static int lineOf(const XmlNode& k) { return k.textLine ? k.textLine : k.line; }
     void options(const std::string& text, int line) { for (auto& o : loadingOptions(text, true)) add("compiler option", o, line); }
+    // the same for options that end up in a makefile or go through a shell
+    void shellOptions(const std::string& text, int line) {
+        options(text, line);
+        // STM32CubeIDE keeps a whole list in one of them, "10 || Debug || true"
+        const std::string t = tidy(text);
+        const bool plain = !t.empty() && std::string("-;&|").find(t[0]) != std::string::npos;
+        if (text.find('`') != std::string::npos || text.find("$(shell") != std::string::npos || (plain && shellInFlags(text))) add("command in an option", text, line);
+    }
     // a project that a workspace names
     void project(std::string path, int line) {
         path = tidy(path);
@@ -88,11 +97,25 @@ struct Embedded {
         // ${COMMAND} ${FLAGS} ${OUTPUT_FLAG} ${OUTPUT_PREFIX}${OUTPUT} ${INPUTS}, with options in between
         if (auto* a = n.is("tool") ? n.attr("commandLinePattern") : nullptr) {
             bool more = shellIn(a->value);
-            for (auto& w : words(a->value)) more = more || std::isalnum(static_cast<unsigned char>(w[0])) || w[0] == '/' || w[0] == '.';
+            const auto all = words(a->value);
+            for (auto& w : all) more = more || std::isalnum(static_cast<unsigned char>(w[0])) || w[0] == '/' || w[0] == '.';
+            // a variable of the project in front of the compiler
+            more = more || (!all.empty() && startsWith(all[0], "${") && !startsWith(lower(all[0]), "${command}"));
             if (more) add("command line of a tool", a->value, a->line);
             else options(a->value, a->line);
         }
-        if (n.is("option") || n.is("listOptionValue")) if (auto* a = n.attr("value")) options(a->value, a->line);
+        if (n.is("option") || n.is("listOptionValue")) if (auto* a = n.attr("value")) shellOptions(a->value, a->line);
+        // it asks the compiler for its folders, mostly gcc -E -P -v -dD
+        if (n.is("runAction")) if (auto* a = n.attr("command"); a && !tidy(a->value).empty()) {
+            auto* with = n.attr("arguments");
+            const std::string arguments = with ? with->value : "", program = lower(a->value);
+            bool usual = false;
+            for (auto* e : {"gcc", "g++", "cc", "c++", "clang", "clang++", "cpp", "}"}) usual = usual || endsWith(program, e) || endsWith(program, std::string(e) + ".exe");
+            const bool shell = program == "sh" && startsWith(arguments, "-c '") && arguments.find(" -E -P -v ") < arguments.size() && arguments.find('/') > arguments.find(' ', 4);
+            std::string rest = arguments;
+            for (char& c : rest) if (c == '\'' && shell) c = ' ';
+            if ((!usual && !shell) || (ownProgram(a->value) && a->value.find_first_of("/\\") != std::string::npos) || shellIn(rest)) add("program that asks for the folders of the compiler", a->value + " " + arguments, a->line);
+        }
         if (n.is("stringMacro")) if (auto *name = n.attr("name"), *v = n.attr("value"); name && v) out.vars.add(name->value, v->value, v->line);
         for (auto* folder : {"artifactName", "buildPath"}) if (auto* a = n.attr(folder); a && (runsThere(a->value) || gitFolder(a->value))) add(std::string("name of the product ") + folder, a->value, a->line);
         if (n.is("target")) {
@@ -174,30 +197,72 @@ struct Embedded {
         }
     }
     void netbeans(const XmlNode& n) {
+        if (n.is("commandLine") || n.is("linkerOptionItem")) shellOptions(n.text, lineOf(n));
+        // <property key="appendMe" value="-x"/>
+        if (n.is("property")) if (auto* a = n.attr("value"); a && a->value.find('-') != std::string::npos) shellOptions(a->value, a->line);
         for (auto& k : n.kids) for (auto* step : {"makeCustomizationPreStep", "makeCustomizationPostStep", "buildCommand", "cleanCommand", "preBuildCommand", "customToolCommandline"}) if (k.is(step)) {
             Command* c = add(step, k.text, lineOf(k));
             for (auto& on : n.kids) if (c && on.is(std::string(step) + "Enabled") && lower(tidy(on.text)) == "false") c->condition = "switched off";
         }
     }
+    static bool usualMake(const std::string& command) {
+        std::string t = tidy(command);
+        for (auto* nothing : {"> $(CMD_NULL)", ">$(CMD_NULL)"}) if (endsWith(t, nothing)) t.resize(t.size() - std::string(nothing).size());
+        const auto all = words(t);
+        if (all.empty()) return true;
+        for (size_t i = 0; i < all.size(); ++i) {
+            const std::string& w = all[i];
+            if (i ? w != "-f" && w != "-q" && w != "-s" && w != "-k" && w != "$makefile" && !startsWith(w, "-j") && w != "$file" && !endsWith(w, "$target") && w != "clean" && w != "all" : w != "$make") return false;
+        }
+        return !shellIn(t);
+    }
+    std::string makefile = {};
     void codeblocks(const XmlNode& n) {
+        if (n.is("Project")) for (auto& k : n.kids) if (auto* a = k.is("Option") ? k.attr("makefile") : nullptr) makefile = a->value;
+        if (n.is("Project")) if (auto* a = n.attr("filename")) project(a->value, a->line);
         if (n.is("Add")) for (auto* a : {n.attr("before"), n.attr("after")}) if (a) add("ExtraCommands " + a->name, a->value, a->line);
+        // $make -f $makefile $target is what everybody has
+        if (n.is("Option")) if (auto* a = n.attr("makefile_is_custom"); a && tidy(a->value) != "0") add("makefile of the project", makefile.empty() ? "Makefile" : makefile, a->line);
+        // what gdb gets before and after it has a connection, and what a shell gets
+        for (auto& a : n.attrs) if (startsWith(a.name, "additional_shell_cmds")) add("command around the debugger, " + a.name, a.value, a.line);
+            else if (startsWith(a.name, "additional_cmds")) for (size_t from = 0; from < a.value.size();) {
+                const size_t e = std::min(a.value.find('\n', from), a.value.size());
+                if (debuggerStarts(a.value.substr(from, e - from))) add("command for the debugger, " + a.name, a.value.substr(from, e - from), a.line);
+                from = e + 1;
+            }
         if (n.is("Add")) if (auto* a = n.attr("option")) {
             options(a->value, a->line);
             // it runs what stands there to get more options, `wx-config --cflags`
             if (a->value.find('`') != std::string::npos || a->value.find("$(shell") != std::string::npos) add("command in an option", a->value, a->line);
         }
         if (n.is("Variable")) if (auto *name = n.attr("name"), *v = n.attr("value"); name && v) out.vars.add(name->value, v->value, v->line);
-        if (n.is("MakeCommands")) for (auto& k : n.kids) if (auto* a = k.attr("command"); a && (!startsWith(tidy(a->value), "$make ") || shellIn(a->value))) add("MakeCommands " + k.name, a->value, a->line);
+        if (n.is("MakeCommands")) for (auto& k : n.kids) if (auto* a = k.attr("command"); a && !usualMake(a->value)) add("MakeCommands " + k.name, a->value, a->line);
         if (n.is("Option")) if (auto* a = n.attr("buildCommand")) add("buildCommand", a->value, a->line);
         if (n.is("Option")) if (auto* a = n.attr("output"); a && (runsThere(a->value) || gitFolder(a->value))) add("name of the product output", a->value, a->line);
         if (n.is("Script")) if (auto* a = n.attr("file")) add("script of the project", a->value, a->line);
+    }
+    // name and value of each line
+    static std::vector<std::pair<std::string, std::string>> lines(const std::string& text) {
+        std::vector<std::pair<std::string, std::string>> out;
+        for (size_t from = 0; from < text.size();) {
+            const size_t e = std::min(text.find_first_of("\r\n", from), text.size()), eq = std::min(text.find('=', from), e);
+            if (const std::string name = tidy(text.substr(from, eq - from)); !name.empty()) out.emplace_back(name, eq < e ? tidy(text.substr(eq + 1, e - eq - 1)) : "");
+            from = e + 1;
+        }
+        return out;
     }
     void codelite(const XmlNode& n, bool on) {
         auto step = [&](const std::string& kind, const XmlNode& k) { if (Command* c = add(kind, k.text, lineOf(k)); c && !on) c->condition = "switched off"; };
         if (auto* a = n.attr("Enabled")) on = on && lower(a->value) != "no";
         if (n.is("Command")) step("Command", n);
+        // commands under a name of their own
+        else if (n.is("CustomBuild")) { for (auto& k : n.kids) if (k.is("Target")) { if (Command* c = add("Target of a build of its own", k.text, lineOf(k)); c && !on) c->condition = "switched off"; } }
+        // PATH=x, one in a line
+        else if (n.is("Environment")) { for (auto& [name, v] : lines(n.text)) if (environmentSetting(name, v)) add("environment of the build, " + name, v, lineOf(n)); }
+        else if (n.is("PostConnectCommands") || n.is("StartupCommands")) { for (auto& [name, v] : lines(n.text)) if (const std::string whole = v.empty() ? name : name + "=" + v; debuggerStarts(whole)) add("command for the debugger in " + n.name, whole, lineOf(n)); }
         else if (n.is("CustomPreBuild") || n.is("CustomPostBuild") || (endsWith(n.name, "Command") && n.kids.empty())) step(n.name, n);
-        if (auto* a = n.attr("Options")) { std::string all = a->value; std::replace(all.begin(), all.end(), ';', ' '); options(all, a->line); }
+        if (auto* a = n.attr("Options")) { std::string all = a->value; std::replace(all.begin(), all.end(), ';', ' '); shellOptions(all, a->line); }
+        if (auto* a = n.attr("DebuggerPath"); a && ownProgram(a->value)) add("program of the debugger", a->value, a->line);
         for (auto& k : n.kids) codelite(k, on);
     }
     void walk(const XmlNode& n) {
@@ -215,32 +280,130 @@ struct Embedded {
             auto find = [&](auto&& self, const XmlNode& n) -> void { if (n.is("buildCommand")) builder(n); else for (auto& k : n.kids) self(self, k); };
             find(find, root);
         } else if (top == "launchConfiguration") launch(root);
-        else if (top == "CodeLite_Project") codelite(root, true);
+        else if (top == "CodeLite_Project" || top == "CodeLite_Workspace") {
+            for (auto& k : root.kids) for (auto& p : k.kids) if (auto* a = p.is("Project") ? p.attr("Path") : nullptr) project(a->value, a->line);
+            codelite(root, true);
+        }
         else walk(root);
     }
 };
 
-// .settings/org.eclipse.cdt.core.prefs: environment/project/<configuration>/PATH/value=x
+// The names and values of a .properties file, the way Java reads it: "a=b", "a:b", "a b", \ at the end of a line and \u0041
 static void preferences(const std::string& text, Extracted& out) {
-    int line = 0;
-    for (size_t from = 0; from < text.size();) {
-        const size_t end = std::min(text.find('\n', from), text.size());
-        const std::string l = tidy(text.substr(from, end - from));
-        from = end + 1;
+    int line = 1;
+    size_t i = 0;
+    auto blank = [&](char c) { return c == ' ' || c == '\t' || c == '\f'; };
+    auto end = [&](char c) { return c == '\n' || c == '\r'; };
+    auto skip = [&] {
+        // the end of a line, which can have two letters
+        if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') ++i;
+        ++i;
         ++line;
-        const size_t eq = l.find('=');
-        if (!startsWith(l, "environment/") || eq == std::string::npos || !endsWith(l.substr(0, eq), "/value")) continue;
-        const std::string way = l.substr(0, eq - 6), name = way.substr(way.rfind('/') + 1);
-        std::string v;
-        // a \ stands in front of a colon and the like
-        for (size_t i = eq + 1; i < l.size(); ++i) if (l[i] != '\\' || ++i < l.size()) v += l[i];
-        if (!environmentSetting(name, v)) continue;
+    };
+    while (i < text.size()) {
+        while (i < text.size() && (blank(text[i]) || end(text[i]))) { if (end(text[i])) skip(); else ++i; }
+        if (i >= text.size()) break;
+        if (text[i] == '#' || text[i] == '!') { while (i < text.size() && !end(text[i])) ++i; continue; }
+        const int first = line;
+        std::string part[2];
+        int which = 0;
+        while (i < text.size() && !end(text[i])) {
+            char c = text[i];
+            if (c == '\\') {
+                if (++i >= text.size()) break;
+                if (end(text[i])) { skip(); while (i < text.size() && blank(text[i])) ++i; continue; }
+                c = text[i++];
+                if (c == 'u') {
+                    unsigned long u = 0;
+                    size_t k = 0;
+                    for (; k < 4 && i < text.size() && std::isxdigit(static_cast<unsigned char>(text[i])); ++k, ++i) u = u * 16 + static_cast<unsigned long>(std::isdigit(static_cast<unsigned char>(text[i])) ? text[i] - '0' : std::tolower(static_cast<unsigned char>(text[i])) - 'a' + 10);
+                    appendUtf8(part[which], u);
+                } else part[which] += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c;
+                continue;
+            }
+            if (!which && (c == '=' || c == ':' || blank(c))) {
+                which = 1;
+                while (i < text.size() && blank(text[i])) ++i;
+                if (i < text.size() && (text[i] == '=' || text[i] == ':')) ++i;
+                while (i < text.size() && blank(text[i])) ++i;
+                continue;
+            }
+            part[which] += c;
+            ++i;
+        }
+        // environment/project/<configuration>/PATH/value=x
+        if (!startsWith(part[0], "environment/") || !endsWith(part[0], "/value")) continue;
+        const std::string way = part[0].substr(0, part[0].size() - 6), name = way.substr(way.rfind('/') + 1);
+        if (!environmentSetting(name, part[1])) continue;
         Command c;
         c.kind = "environment of the build, " + name;
-        c.text = c.decides = tidy(v);
-        c.line = line;
+        c.text = c.decides = tidy(part[1]);
+        c.line = first;
         if (!c.text.empty()) out.commands.push_back(std::move(c));
     }
+}
+
+// Macros for the debugger of IAR. __system1("x") and its relatives start a program, and another file can have more of them.
+static void macros(const std::string& text, Extracted& out) {
+    int line = 1;
+    auto comment = [&](size_t& i) {
+        if (i + 1 >= text.size() || text[i] != '/' || (text[i + 1] != '/' && text[i + 1] != '*')) return false;
+        const bool block = text[i + 1] == '*';
+        const size_t e = block ? text.find("*/", i + 2) : text.find('\n', i);
+        for (const size_t to = e == std::string::npos ? text.size() : block ? e + 2 : e; i < to; ++i) line += text[i] == '\n';
+        return true;
+    };
+    auto quoted = [&](size_t& i, std::string* to) {
+        const size_t from = i;
+        for (++i; i < text.size() && text[i] != '"' && text[i] != '\n'; ++i) if (text[i] == '\\' && i + 1 < text.size()) ++i;
+        i = std::min(i + 1, text.size());
+        if (to) *to += text.substr(from, i - from);
+    };
+    for (size_t i = 0; i < text.size();) {
+        if (comment(i)) continue;
+        if (text[i] == '"') { quoted(i, nullptr); continue; }
+        if (!std::isalpha(static_cast<unsigned char>(text[i])) && text[i] != '_') { line += text[i++] == '\n'; continue; }
+        const size_t from = i;
+        while (i < text.size() && (std::isalnum(static_cast<unsigned char>(text[i])) || text[i] == '_')) ++i;
+        const std::string name = text.substr(from, i - from);
+        if (name != "__system1" && name != "__system2" && name != "__system3" && name != "__registerMacroFile") continue;
+        Command c;
+        c.line = line;
+        std::string all;
+        int depth = 0;
+        while (i < text.size()) {
+            if (comment(i)) continue;
+            if (text[i] == '"') { quoted(i, &all); continue; }
+            if (!depth && text[i] != '(' && !std::isspace(static_cast<unsigned char>(text[i]))) break;
+            depth += text[i] == '(' ? 1 : text[i] == ')' ? -1 : 0;
+            line += text[i] == '\n';
+            all += text[i] == '\n' ? ' ' : text[i];
+            ++i;
+            if (!depth && all.back() == ')') break;
+        }
+        c.kind = "macro for the debugger of IAR";
+        c.text = c.decides = name + tidy(all);
+        c.notes.push_back("it runs when somebody starts the debugger");
+        if (!tidy(all).empty()) out.commands.push_back(std::move(c));
+    }
+}
+
+// .settings/language.settings.xml: what Eclipse starts to ask a compiler for its folders, as soon as the project is open
+static void detectors(const XmlNode& n, Extracted& out) {
+    if (n.is("provider")) if (auto *a = n.attr("parameter"), *by = n.attr("class"); a && by && by->value.find("Detector") != std::string::npos) {
+        std::string rest = a->value;
+        for (auto* usual : {"${COMMAND}", "${FLAGS}", "\"${INPUTS}\"", "${INPUTS}"}) if (const size_t p = rest.find(usual); p != std::string::npos) rest.erase(p, std::string(usual).size());
+        bool plain = startsWith(tidy(a->value), "${COMMAND}") && rest.find_first_of(";&|`<>$\n") == std::string::npos;
+        for (auto& w : words(rest)) plain = plain && startsWith(w, "-");
+        if (!plain || !loadingOptions(rest, true).empty()) {
+            Command c;
+            c.kind = "program that asks for the folders of the compiler";
+            c.text = c.decides = tidy(a->value);
+            c.line = a->line;
+            if (!c.text.empty()) out.commands.push_back(std::move(c));
+        }
+    }
+    for (auto& k : n.kids) detectors(k, out);
 }
 
 Extracted extractOlder(const std::string& path, const std::string& text) {
@@ -269,13 +432,24 @@ Extracted extractOlder(const std::string& path, const std::string& text) {
         return out;
     }
     if (endsWith(lower(path), ".prefs")) { preferences(text, out); return out; }
+    if (endsWith(lower(path), ".mac")) {
+        out.other = text.find("__system") == std::string::npos && text.find("__registerMacroFile") == std::string::npos;
+        if (!out.other) macros(text, out);
+        return out;
+    }
     const XmlResult x = parseXml(text);
     if (!endsWith(lower(path), ".vcproj") && !endsWith(lower(path), ".vsprops")) {
         const std::string l = lower(path);
         out.vars = endsWith(l, ".ewp") || endsWith(l, ".custom_argvars") ? Vars(Vars::Style::iar) : endsWith(l, ".emproject") || endsWith(l, ".hzp") ? Vars(Vars::Style::msbuild) : endsWith(l, ".cbp") ? Vars(Vars::Style::xcode) : Vars();
         out.error = x.error;
         out.errorLine = x.errorLine;
-        if (x.error.empty()) Embedded{out}.read(x.root);
+        // other programs have a .workspace as well, and most of them are no XML
+        if (endsWith(l, ".workspace")) {
+            bool own = false;
+            for (auto& k : x.root.kids) own = own || startsWith(k.name, "CodeLite_Workspace") || startsWith(k.name, "CodeBlocks_workspace");
+            if (!own && text.find("CodeLite_Workspace") == std::string::npos && text.find("CodeBlocks_workspace") == std::string::npos) { out = {}; out.other = true; return out; }
+        }
+        if (x.error.empty()) { if (endsWith(l, "language.settings.xml")) detectors(x.root, out); else Embedded{out}.read(x.root); }
         return out;
     }
     bool own = false;

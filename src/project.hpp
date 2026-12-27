@@ -137,6 +137,8 @@ private:
     };
     std::map<std::string, std::vector<Put>> putsFiles;
     void passOn();
+    std::set<std::string> getsCommand;  // functions that some call hands the word COMMAND
+    std::set<std::string> takesList;  // functions that put a list of their own where COMMAND could stand
     // where a call of such a function puts something, with its arguments filled in
     std::set<std::string> landings(int file, const Call& c);
     std::set<std::string> fill(int file, const std::string& text);

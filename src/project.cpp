@@ -78,6 +78,8 @@ Project::Project(const Snapshot& s) : files(s.files), others(s.others) {
             const Function& fn = files[i].read->functions[static_cast<size_t>(c.function)];
             putsFiles[fn.name].push_back({&fn, f, c.decides});
         }
+        for (auto& c : files[i].read->calls) if (std::find(c.args.begin(), c.args.end(), "COMMAND") != c.args.end()) getsCommand.insert(c.name);
+        for (auto& c : files[i].read->commands) if (c.function >= 0 && (c.need == Command::Need::list || (c.unknown && !c.notes.empty() && c.notes[0] == "the command itself is in a variable"))) takesList.insert(files[i].read->functions[static_cast<size_t>(c.function)].name);
         sought.insert(files[i].read->sought.begin(), files[i].read->sought.end());
         for (auto& [name, vs] : files[i].read->vars.all()) {
             if (type == FileType::cmake) for (auto& v : vs) if (startsWith(v.text, "find_program ")) for (auto& w : words(v.text)) asksFor.insert(lower(w));
@@ -331,8 +333,8 @@ void Project::connect() {
                 if (const int up = nearest(auto_, true); up >= 0) link(f, up);
         }
         // a task of VS Code, the settings it asks for and the debugger that starts it
-        if (endsWith(name, "tasks.json") || endsWith(name, ".code-workspace")) for (auto* beside : {"settings.json", "launch.json"})
-            if (const int to = find(folder(files[i].path) + (folder(files[i].path).empty() ? "" : "/") + beside); to >= 0) link(f, to);
+        if (endsWith(name, "tasks.json") || name == "launch.json" || endsWith(name, ".code-workspace")) for (auto* beside : {"settings.json", "launch.json"})
+            if (const int to = find(folder(files[i].path) + (folder(files[i].path).empty() ? "" : "/") + beside); to >= 0 && to != f) link(f, to);
         // the variables of a workspace of IAR
         if (endsWith(name, ".ewp")) for (size_t k = 0; k < files.size(); ++k) if (endsWith(lower(files[k].path), ".custom_argvars")) link(f, static_cast<int>(k));
         // the file of a triplet runs when its name is the one that vcpkg is given
@@ -1242,6 +1244,34 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         c.notes.insert(c.notes.begin(), why);
     };
     if (c.need == Command::Need::list) return;
+    if (c.need == Command::Need::handed && fileType(c.file) == FileType::cmake) {
+        // -DX=y in a list that another project gets. Only what is written there, the own compiler is mostly passed on.
+        std::string all;
+        for (auto& [n, vs] : c.values) for (auto& v : vs) {
+            std::string list = v.text;
+            std::replace(list.begin(), list.end(), ';', ' ');
+            const auto each = words(list);
+            auto take = [&](const std::string& w) { if ((" " + all + " ").find(" " + w + " ") == std::string::npos) all += (all.empty() ? "" : " ") + w; };
+            const bool make = startsWith(c.kind, "vcpkg_") && (c.kind.find("make") != std::string::npos || c.kind.find("msbuild") != std::string::npos) && c.kind.find("cmake") == std::string::npos, meson = startsWith(c.kind, "vcpkg_") && c.kind.find("meson") != std::string::npos;
+            for (size_t i = 0; i < each.size(); ++i) if (const std::string& w = each[i]; !startsWith(w, "-D")) {
+                if (make ? nativeSetting(w) && w.find('=') != std::string::npos : meson ? mesonFile(w) : startsWith(w, "--toolchain")) take(w + (w.find('=') == std::string::npos && i + 1 < each.size() ? " " + each[i + 1] : ""));
+                else if (!make && !meson && w == "-C" && i + 1 < each.size()) take("-C " + each[i + 1]);
+            } else {
+                const size_t e = std::min(w.find_first_of(":="), w.size());
+                const std::string name = w.substr(2, e - 2), value = w.substr(std::min(w.find('=') == std::string::npos ? w.size() : w.find('=') + 1, w.size()));
+                // a folder for packages counts when it is outside for sure
+                const bool outside = searchFolder(name) && (startsWith(value, "/") || startsWith(value, "~")) && !startsWith(value, "/usr") && !startsWith(value, "/opt/homebrew") && !startsWith(value, "/opt/local");
+                if ((buildSetting(name) || uncheckedSetting(name, value) || outside || !loadingOptions(w, rawFlags(name)).empty()) && w.find("${" + name + "}") == std::string::npos) take(w);
+            }
+        }
+        if (all.empty()) return;
+        c.need = Command::Need::nothing;
+        c.notes.push_back("in " + c.text);
+        c.text = c.decides = all;
+        c.values.clear();
+        for (auto& [n, vs] : behind(file, c.text)) c.values.emplace(n, vs);
+        return;
+    }
     if (c.need == Command::Need::handed) {
         std::set<std::string> all = filled(file, c.decides);
         for (auto& [n, vs] : c.values) if (n[0] == '@') for (auto& v : vs) all.merge(filled(file, v.text));
@@ -1342,7 +1372,7 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
             continue;
         }
         // f(CMAKE_C_COMPILER_LAUNCHER), when f() gives a value to what it is named
-        for (auto& a : c.args) if (buildSetting(a)) if (auto to = returned[static_cast<size_t>(file)].find(a); to != returned[static_cast<size_t>(file)].end()) {
+        for (auto& a : c.args) if (buildSetting(a) || moduleProgram(a) || (portProgram(a) && forPorts(path(file)))) if (auto to = returned[static_cast<size_t>(file)].find(a); to != returned[static_cast<size_t>(file)].end()) {
             Command k;
             k.kind = "tool setting " + a;
             k.text = c.name;
@@ -1356,8 +1386,31 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
             out.push_back(std::move(k));
             break;
         }
+        // f(OUTPUT a COMMANDS COMMAND x y), when f() puts its own list where the command stands and nobody can follow it there
+        auto listed = [&] {
+            if (!takesList.count(c.name)) return;
+            auto keyword = [](const std::string& a) { return a.size() > 3 && a.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == std::string::npos; };
+            for (size_t i = 0; i + 1 < c.args.size(); ++i) {
+                if (c.args[i] != "COMMAND") continue;
+                Command k;
+                size_t p = i + 1;
+                // the first word can be a condition
+                std::vector<std::string> line;
+                for (; p < c.args.size() && !keyword(c.args[p]); ++p) { k.text += (k.text.empty() ? "" : " ") + c.args[p]; if (!line.empty() || !startsWith(c.args[p], "$<")) line.push_back(c.args[p]); }
+                i = p - 1;
+                if (line.empty()) continue;
+                for (size_t q = 0; q + 1 < line.size(); ++q) if (line[q] == "-E") { if (fileOperation(line[q + 1]) && std::none_of(line.begin() + static_cast<long>(q) + 2, line.end(), shellWord)) k.cls = Command::Class::files; break; }
+                k.kind = c.name + "()";
+                k.line = c.line;
+                k.function = c.function;
+                k.condition = c.condition;
+                k.decides = k.text;
+                k.notes.push_back("a function of this project that makes a command of what is behind COMMAND");
+                out.push_back(std::move(k));
+            }
+        };
         auto it = w.find(c.name);
-        if (it == w.end()) continue;
+        if (it == w.end()) { listed(); continue; }
         // the first one that says something is enough, the text is the same for all
         const Wrapper* best = nullptr;
         std::string matters;
@@ -1372,7 +1425,7 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
             std::string t = relevant(file, c, x, x.text, true);
             if (!best || t.size() > matters.size()) { best = &x; matters = std::move(t); }
         }
-        if (!best) continue;
+        if (!best) { listed(); continue; }
         if (best->cls == Command::Class::download && (best->text.all || !best->text.names.empty())) {
             // named arguments, but none of them looks like an address
             std::string t = matters;
@@ -1393,10 +1446,12 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
         out.push_back(std::move(k));
     }
     for (auto& c : out) judge(file, c, w);
-    out.erase(std::remove_if(out.begin(), out.end(), [](const Command& c) {
+    out.erase(std::remove_if(out.begin(), out.end(), [&](const Command& c) {
         if (c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options || c.need == Command::Need::handed || c.need == Command::Need::place) return true;
         if (c.need == Command::Need::value) return c.values.empty();
         if (c.need != Command::Need::list) return false;
+        // the word comes from a call
+        if (c.function >= 0 && c.function < static_cast<int>(e.functions.size()) && getsCommand.count(e.functions[static_cast<size_t>(c.function)].name)) return false;
         for (auto& [n, vs] : c.values)
             for (auto& v : vs) for (auto& x : words(v.text)) if (x == "COMMAND") return false;
         return true;

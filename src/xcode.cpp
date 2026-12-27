@@ -184,19 +184,34 @@ bool sdkFolder(const std::string& text) {
     return text.find("..") != std::string::npos || (!startsWith(text, "$(DEVELOPER") && !startsWith(text, "/Applications/Xcode"));
 }
 
-bool debuggerStarts(const std::string& command) {
+static bool debuggerStarts(const std::string& command, int deep) {
     std::string l = lower(tidy(command));
+    if (deep > 8) return true;
     // how VS Code hands a command to gdb as it is
-    for (auto* before : {"-interpreter-exec console \"", "-exec "}) if (startsWith(l, before)) l = l.substr(std::string(before).size());
+    for (auto [before, plain] : {std::pair{"-gdb-set ", "set "}, {"-target-select ", "target "}, {"-exec ", ""}}) if (startsWith(l, before)) l = plain + l.substr(std::string(before).size());
+    // -interpreter-exec console "x" and -break-commands 1 "x" "y"
+    if (startsWith(l, "-interpreter-exec ") || startsWith(l, "-break-commands ")) {
+        const auto all = words(l);
+        for (size_t i = 2; i < all.size(); ++i) if (debuggerStarts(all[i], deep + 1)) return true;
+        // the quotes are not in order, so the whole rest is looked at
+        const size_t rest = l.find('"');
+        l = rest == std::string::npos ? l : l.substr(rest + 1);
+    }
     std::string close;
     for (char c : l) if (c != ' ') close += c;
-    for (auto* call : {"system(", "popen(", "dlopen(", "dlsym(", "fork(", "execl", "execv", "posix_spawn", "nstask", "os.system", "subprocess", "nscreateobjectfile", "nsapplescript"}) if (close.find(call) != std::string::npos) return true;
+    for (auto* call : {"system(", "popen(", "dlopen(", "dlsym(", "fork(", "execl", "execv", "posix_spawn", "nstask", "os.system", "subprocess", "nscreateobjectfile", "nsapplescript", "_shell("}) if (close.find(call) != std::string::npos) return true;
     const std::string first = l.substr(0, l.find(' '));
     auto has = [&](const char* word) { return l.find(word) != std::string::npos; };
     if (l.empty() || l[0] == '!' || l[0] == '|') return !l.empty();
     // both take the beginning of a name for the whole
     auto shortFor = [&](const char* name, size_t least) { return first.size() >= least && startsWith(name, first); };
     for (auto [name, least] : {std::pair{"shell", size_t(2)}, {"script", 2}, {"command", 3}, {"plugin", 2}, {"source", 2}, {"python", 2}, {"python-interactive", 2}, {"guile", 2}, {"pipe", 3}, {"make", 3}, {"compile", 5}, {"add-auto-load-safe-path", 5}}) if (shortFor(name, least)) return true;
+    // gdb: "with print pretty -- x", "thread apply all -q x", "eval "x %s", "y"" and a second name for one of these
+    if (shortFor("eval", 2)) return true;
+    if (first == "with" || first == "w") if (const size_t at = l.find(" -- "); at != std::string::npos) return debuggerStarts(l.substr(at + 4), deep + 1);
+    if (shortFor("alias", 3)) if (const size_t at = l.find('='); at != std::string::npos) return debuggerStarts(l.substr(at + 1), deep + 1);
+    if (first == "faas" || first == "taas" || first == "tfaas" || (l.find(" apply ") != std::string::npos && (shortFor("thread", 1) || shortFor("frame", 1))))
+        for (size_t at = l.find(' '); at != std::string::npos; at = l.find(' ', at + 1)) if (l.compare(at + 1, 3, "all") != 0 && debuggerStarts(l.substr(at + 1), deep + 1)) return true;
     if (shortFor("platform", 2)) return has(" sh") || has(" pr") || has(" put") || has(" get");
     if (shortFor("process", 3)) return has(" la") || has(" lo");
     if (shortFor("settings", 3)) return has("run-args") || has("env") || has("arg0") || has("load-script") || has("load-cwd") || has("exec-");
@@ -206,6 +221,7 @@ bool debuggerStarts(const std::string& command) {
     if (first == "set") return has("exec-wrapper") || has("auto-load") || has("startup-with-shell") || has("environment") || has("solib-search-path") || has("sysroot");
     return false;
 }
+bool debuggerStarts(const std::string& command) { return debuggerStarts(command, 0); }
 
 namespace {
 // Is it one of those once its variables are filled in?
@@ -451,8 +467,10 @@ bool xcodeTool(const std::string& n) {
         "ALTERNATE_LINKER", "CLANG_ALTERNATE_LINKER", "SWIFTC_ALTERNATE_LINKER", "TOOLCHAINS", "TOOLCHAIN_DIR", "DT_TOOLCHAIN_DIR", "SWIFT_DEVELOPMENT_TOOLCHAIN", "SWIFT_TOOLS_DIR",
         "SWIFT_STDLIB_TOOL", "CHOWN", "CHMOD", "DIFF", "ALTERNATE_LINKER_PATH", "DEVELOPER_DIR", "CLANG_RESOURCE_DIR", "PRELINK_TOOL", "STRIP", "INSTRUMENTS_PACKAGE_BUILDER", "CLANG_EXPLICIT_MODULES_LIBCLANG_PATH", "COMPILATION_CACHE_REMOTE_SERVICE_PATH", "PBXCP_BITCODE_STRIP_TOOL", "RUN_SWIFT_ABI_CHECKER_TOOL", "RUN_SWIFT_ABI_GENERATION_TOOL", "DEVELOPER_BIN_DIR",
         // what the compilers and ibtool load
-        "SWIFT_LOAD_BINARY_MACROS", "COMPILATION_CACHE_PLUGIN_PATH", "IBC_PLUGINS", "IBC_PLUGIN_SEARCH_PATHS", "IBC_OVERRIDING_PLUGINS_AND_FRAMEWORKS_DIR"};
-    return ok.count(n) > 0 || endsWith(n, "_EXEC");
+        "SWIFT_LOAD_BINARY_MACROS", "COMPILATION_CACHE_PLUGIN_PATH", "IBC_PLUGINS", "IBC_PLUGIN_SEARCH_PATHS", "IBC_OVERRIDING_PLUGINS_AND_FRAMEWORKS_DIR",
+        // a file that names the compiler and the linker for Swift, and an app that is only copied
+        "SWIFT_SDK_TOOLSETS", "XCTRUNNER_PATH"};
+    return ok.count(n) > 0 || endsWith(n, "_EXEC") || endsWith(n, "PRODUCT_BINARY_SOURCE_PATH");
 }
 
 std::vector<std::string> swiftOptions(const std::string& text) {

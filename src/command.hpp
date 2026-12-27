@@ -4,6 +4,8 @@
 
 #pragma once
 #include <climits>
+#include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -142,6 +144,21 @@ Extracted extractUnreal(const std::string& text);
 Extracted extractUnrealXml(const std::string& path, const std::string& text);
 Extracted extractTasks(const std::string& text);
 Extracted extractLaunch(const std::string& text);
+// One configuration for the debugger of VS Code or Visual Studio: what it starts apart from the program that is debugged
+struct Debugger {
+    struct Part {
+        std::string text;
+        std::vector<std::string> words = {};
+        int line = 0;
+    };
+    std::function<void(const std::string& kind, const std::string& what, int line, const char* note)> add = {};
+    std::string type = {};
+    std::map<std::pair<std::string, std::string>, Part> parts = {};  // by the system and the name of the field
+    std::vector<std::pair<std::string, std::pair<std::string, int>>> environment = {};
+    // at: the way to the value inside of the configuration
+    void read(const std::vector<std::string>& at, const std::string& v, int line);
+    void done();
+};
 Extracted extractOlder(const std::string& path, const std::string& text);
 Extracted extractLock(const std::string& text);
 Extracted extractXcode(const std::string& text);
@@ -189,6 +206,12 @@ bool propertyFunctions(std::string& value, const std::string& calls);
 bool compilerForNative(const std::string& option);
 // Does this option of MSBuild write a log or a result to where something else runs it?
 bool logsThere(const std::string& option);
+// Is this a file for vcpkg: a portfile, a triplet or what a port brings for others?
+bool forPorts(const std::string& path);
+// vcpkg_find_acquire_program(PYTHON3) takes what is in the variable already, and the helpers for a port start it
+bool portProgram(const std::string& variable);
+// Does this option of Meson name a file that can pick other programs?
+bool mesonFile(const std::string& option);
 // Files that MSBuild and make look for by themselves
 bool pickedUp(const std::string& path);
 // The folder .git itself, which counts when something is put into it

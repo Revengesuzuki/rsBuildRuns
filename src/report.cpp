@@ -17,6 +17,7 @@ static std::string called(const std::string& name) {
     if (startsWith(name, "GLOBAL/")) return printable("global property " + name.substr(s + 1));
     if (startsWith(name, "SOURCES/")) return printable("sources of " + name.substr(s + 1));
     if (startsWith(name, "WRITTEN/")) return printable("what is written to " + name.substr(s + 1));
+    if (startsWith(name, "target preset ")) return printable(name.substr(7));
     return printable(name);
 }
 namespace {

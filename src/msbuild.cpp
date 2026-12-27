@@ -870,7 +870,7 @@ bool logsThere(const std::string& option) {
 const char* const withoutBuild = " without its build files";
 
 bool packageSource(const std::string& l) {
-    static const std::set<std::string> ok{"restoresources", "restoreadditionalprojectsources", "restorefallbackfolders", "restoreadditionalprojectfallbackfolders", "restorepackagespath", "restoreconfigfile", "restorerootconfigdirectory"};
+    static const std::set<std::string> ok{"restoresources", "restoreadditionalprojectsources", "restorefallbackfolders", "restoreadditionalprojectfallbackfolders", "restorepackagespath", "restoreconfigfile", "restorerootconfigdirectory", "_workloadlibrarypacksfolder", "_fsharpcorelibrarypacksfolder"};
     return ok.count(l) > 0;
 }
 
@@ -919,9 +919,19 @@ bool toolProperty(const std::string& l) {
         "userrootdir", "vctoolsinstalldir", "vcinstalldir", "windowssdkdir", "commonexecutablepath", "cudatoolkitcustomdir", "wixtoolpath", "wixtargetspath", "wixtaskspath", "wixtooldir", "wixextdir", "androidsdkdirectory", "androidndkdirectory", "javasdkdirectory",
         // publishing with a compiler for native code, and the tools that cut out unused code
         "ilctoolspath", "ilcbuildtaskspath", "cpplinker", "cppcompilerandlinker", "cppcompilerandlinkeralternative", "cpplibcreator", "objcopyname", "objcopynamealternative", "linkerflavor", "xcrun", "_commandprobe", "illinktasksassembly", "emscriptensdktoolspath",
-        "vcpkgroot", "_zvcpkgroot", "_zvcpkgexecutable"};
+        "vcpkgroot", "_zvcpkgroot", "_zvcpkgexecutable",
+        // more parts of the SDK 10 that are taken from here when somebody names another file or folder
+        "razorsdkcurrentversionprops", "razorsdkcurrentversiontargets", "staticwebassetssdkcurrentversionprops", "staticwebassetssdkcurrentversiontargets", "razordesigntimetargets",
+        "_webassemblypropsfile", "_webassemblytargetsfile", "_blazorwebassemblypropsfile", "_blazorwebassemblytargetsfile", "netcoresdkbundledversionsprops", "ilcompilertargetspath",
+        "fsharppropsshim", "fsharptargetsshim", "fsharpoverridestargetsshim", "dotnetfsccompilerpath", "msappxpackagetargets",
+        "razorsdkdirectoryroot", "razorsdkbuildtasksdirectoryroot", "staticwebassetssdkdirectoryroot", "staticwebassetssdkbuildtasksdirectoryroot", "blazorwebassemblysdkdirectoryroot", "_buildtasksdirectory",
+        // the analyzers beside the reference assemblies
+        "netcoreroot", "netcoretargetingpackroot",
+        "_publishtargetsdir", "_publishtasksdir", "_publishprofilesdir", "_publishprofilerootfolder", "publishprofilefullpath", "msdeploypath",
+        // which packages, and which analyzers of them
+        "projectassetsfile"};
     return endsWith(l, "toolexe") || endsWith(l, "toolpath") || l == "executablepath" || l == "compilerresponsefile" || imports.count(l) || startsWith(l, "custombefore") ||
-        startsWith(l, "customafter") || startsWith(l, "forceimport") || startsWith(l, "vc_executablepath") || startsWith(l, "windowssdk_executablepath") || startsWith(l, "directorybuild");
+        startsWith(l, "customafter") || startsWith(l, "forceimport") || startsWith(l, "vc_executablepath") || startsWith(l, "windowssdk_executablepath") || startsWith(l, "directorybuild") || startsWith(l, "_directorybuild") || startsWith(l, "_directorypackagesprops");
 }
 
 // <Microsoft.Build.Tasks.Exec/> and <Tasks.Exec/> are Exec
