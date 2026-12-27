@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.19.0, 27 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.20.0, 27 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -201,6 +201,23 @@ For whoever picks this up next. The README says what the program does, this says
 - Project files of other environments have the type `msbuild`, and `olderProject()` tells them apart. CodeLite and Eclipse share the ending `.project`, the outermost element decides.
 - Eclipse prints the text that announces a step with `echo '...'`, so a quote in it ends the text and a command can follow.
 - Code::Blocks runs what stands in backticks in an option to get more options.
+- For 0.20.0 the lists were made by looking instead of by thinking: every variable that a module of CMake 4.5 uses as a program, and every property of the SDK 10 that stands in an `Import`, a `UsingTask` or a tool and is only set when it is empty, was handed to the program, and what it did not know was tried for real. About 25 programs and 30 properties came out of that. It is quick and worth doing again with a new CMake or SDK.
+- `ProjectAssetsFile` counts because the restored packages, their targets and their analyzers are taken from it.
+- `NetCoreRoot` and `NetCoreTargetingPackRoot` were seen to bring the analyzers of another folder into the compiler.
+- `RPMBUILD_EXECUTABLE` and the like do nothing in a CMakeLists.txt, since CPack only gets variables that start with `CPACK_`. They work in a preset for a package and in `CPACK_PROJECT_CONFIG_FILE`. They count everywhere, because the file does not say what it is for.
+- `PYTHON3`, `NINJA` and the other names in `portProgram()` only count in files for vcpkg, `forPorts()`. Elsewhere they are ordinary variables.
+- `Need::handed` for CMake is a list that goes to another project. Only what is written in the list or a list inside of it counts, because the own compiler is mostly passed on, and the text of the finding is the setting itself. So another setting in the same list is no news.
+- `vcpkg_list` is turned into `list` or `set` before anything looks at it.
+- A command in a hidden preset belongs to a target called `preset <name>`, and `inherits` names it. That is how a preset that takes it up later gets listed.
+- `Debugger` in `tasks.cpp` reads one configuration of `launch.json`, `launch.vs.json` or `cmake.debugConfig`. The connection counts whatever its program is, since `bash -c` is as good as a program of the project.
+- gdb takes one dash for two and the beginning of an option for the whole, and `with`, `eval`, `alias`, `thread apply`, `faas` and `$_shell()` start a shell as well. All of that was tried with gdb 15.
+- Names like `interface/stlink.cfg` come with OpenOCD and do not count.
+- An option of Eclipse can hold a list such as `10 || Debug || true`, so `|` and `;` are only looked at when the text starts like an option.
+- Cutting the texts in `misses.cpp` to pieces found one more thing in this version: a name in `Package.swift` that stands in its own value twice was followed 2^50 times. Each name is followed once now. Older versions hang on such a file.
+- A call with `COMMAND` in it counts when the function puts a list of its own where the command could stand. Projects that were turned into CMake by a converter have such a function, `add_custom_command_if`, and up to 0.19.0 nothing in its calls was seen.
+- `.prefs` is read the way Java reads it, with `:` or a blank in place of `=`, `\` at the end of a line and `\u0041`.
+- A `.mac` or `.workspace` file is left alone unless it has something of IAR, CodeLite or Code::Blocks in it, even when it is no text.
+- The debug commands that Keil documents for its `.ini` files start no program, so those are not read.
 - `PlatformToolset` and `ApplicationType` are parts of a path that Visual Studio imports from. They count with `..` in them.
 - In a response file, `-p:A="b;c"` is one property and `"-p:A=b;C=d"` are two. That was tried. Until 0.18.0 the part behind the `;` was lost.
 - A DOCTYPE that defines nothing is read over, since `.emProject` and `.xcsettings` start with one. Any other still makes a file unreadable.
@@ -251,9 +268,8 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 - `/B1`, `/B2` and `/Bx` of the compiler of Visual Studio, and `cuda=` with a folder, were not tried either.
 - The settings of CPack for Android, new in CMake 4.5, and those for Inno Setup were not tried.
 - What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
-- `launch.vs.json` of Visual Studio folders is not read.
-- The files of IAR and Keil for the debugger (`.ini`, `.mac`) can start programs, and are not read.
-- The settings of the VS Code extensions for C#, Python, Meson and Rust are not read.
-- Variables of a preset or a kit in `launch.json` are not followed.
+- `dotnet build a.cs` of the SDK 10 runs a build event from `#:property PreBuildEvent=x` in that file. Reading it means opening every changed `.cs` file, which is slow and needs all of them in a clone for measuring.
+- `${cmake.x}` and `${env.x}` in `launch.vs.json` are not followed, and neither are variables of a preset or a kit in `launch.json`. `${config:x}` is.
+- `additional_shell_cmds_before` of Code::Blocks, the macros of IAR and `MSDeployPath` were not tried.
 - Nobody has opened a project with the new kinds in Xcode, Eclipse, Keil, IAR, Embedded Studio, MPLAB X, Code::Blocks, CodeLite or an old Visual Studio to see that the commands run.
 - A comment on the pull request is not planned, the annotations do the job without a token.

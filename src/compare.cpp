@@ -24,10 +24,10 @@ static const struct {
     {".pbxproj", FileType::xcode}, {".xcconfig", FileType::xcode}, {".xcscheme", FileType::scheme}, {".xcbkptlist", FileType::scheme}, {".xcworkspacedata", FileType::scheme}, {"package.resolved", FileType::swiftpins}, {"configuration/mirrors.json", FileType::swiftsources}, {"configuration/registries.json", FileType::swiftsources},
     {"vcpkg.json", FileType::vcpkg}, {"vcpkg-configuration.json", FileType::vcpkg}, {"buildconfiguration.xml", FileType::unreal}, {"upl.xml", FileType::unreal}, {"apl.xml", FileType::unreal},
     {".vscode/tasks.json", FileType::tasks}, {".code-workspace", FileType::tasks}, {"tasks.vs.json", FileType::tasks}, {".vscode/settings.json", FileType::presets}, {".vscode/cmake-kits.json", FileType::presets},
-    {".vscode/launch.json", FileType::tasks}, {".vscode/c_cpp_properties.json", FileType::presets}, {"cmake-variants.yaml", FileType::presets}, {"cmake-variants.yml", FileType::presets}, {"cmake-variants.json", FileType::presets},
+    {".vscode/launch.json", FileType::tasks}, {"launch.vs.json", FileType::tasks}, {".vscode/c_cpp_properties.json", FileType::presets}, {"cmake-variants.yaml", FileType::presets}, {"cmake-variants.yml", FileType::presets}, {"cmake-variants.json", FileType::presets},
     // project files of other environments, see older.cpp
     {".uvmpw", FileType::msbuild}, {".eww", FileType::msbuild}, {".custom_argvars", FileType::msbuild}, {".emproject", FileType::msbuild}, {".hzp", FileType::msbuild}, {".cbp", FileType::msbuild}, {".project", FileType::msbuild}, {".settings/org.eclipse.cdt.core.prefs", FileType::msbuild},
-    {"nbproject/configurations.xml", FileType::msbuild}, {".xcsettings", FileType::scheme}};
+    {"nbproject/configurations.xml", FileType::msbuild}, {".settings/language.settings.xml", FileType::msbuild}, {".mac", FileType::msbuild}, {".workspace", FileType::msbuild}, {".xcsettings", FileType::scheme}};
 
 FileType fileType(const std::string& path) {
     const std::string p = lower(path);
@@ -51,7 +51,7 @@ FileType fileType(const std::string& path) {
 
 bool olderProject(const std::string& path) {
     const std::string l = lower(path);
-    for (auto* tail : {".vcproj", ".vsprops", ".vdproj", ".cproject", ".uvproj", ".uvprojx", ".ewp", ".uvmpw", ".eww", ".custom_argvars", ".emproject", ".hzp", ".cbp", ".project", ".prefs", ".launch", "nbproject/configurations.xml"}) if (endsWith(l, tail)) return true;
+    for (auto* tail : {".vcproj", ".vsprops", ".vdproj", ".cproject", ".uvproj", ".uvprojx", ".ewp", ".uvmpw", ".eww", ".custom_argvars", ".emproject", ".hzp", ".cbp", ".project", ".prefs", ".launch", ".mac", ".workspace", "language.settings.xml", "nbproject/configurations.xml"}) if (endsWith(l, tail)) return true;
     return false;
 }
 
@@ -99,6 +99,8 @@ Extracted extract(const std::string& path, const std::string& raw) {
     Extracted out;
     if (raw.size() > 16u * 1024 * 1024) { out.error = "larger than 16 MB"; return out; }
     auto text = decode(raw);
+    // other programs have files with this ending as well, and not all of them are text
+    if (!text && endsWith(lower(path), ".mac")) { out.other = true; return out; }
     if (!text) { out.error = "not a text file"; return out; }
     if (tidy(*text).empty()) return out;
     switch (fileType(path)) {
@@ -134,7 +136,7 @@ Extracted extract(const std::string& path, const std::string& raw) {
         case FileType::swiftsources: return extractSwiftSources(*text);
         case FileType::vcpkg: return extractVcpkg(path, *text);
         case FileType::tasks: {
-            if (endsWith(lower(path), "launch.json")) return extractLaunch(*text);
+            if (endsWith(lower(path), "launch.json") || endsWith(lower(path), "launch.vs.json")) return extractLaunch(*text);
             out = extractTasks(*text);
             if (!endsWith(lower(path), ".code-workspace") || !out.error.empty()) return out;
             Extracted start = extractLaunch(*text);

@@ -193,12 +193,90 @@ Extracted extractTasks(const std::string& text) {
     return out;
 }
 
-// launch.json. The program that is debugged is left out, but not what starts beside it.
+namespace {
+// Does this option of gdb or of a server for it name a command, a script or a folder with scripts?
+bool startsScript(const std::string& w) {
+    if (w.size() < 2 || w[0] != '-') return false;
+    // gdb takes one dash for two, and the beginning of a name for the whole
+    const std::string n = w.substr(w[1] == '-' ? 2 : 1, w.find('=') == std::string::npos ? std::string::npos : w.find('=') - (w[1] == '-' ? 2 : 1));
+    if (n.empty()) return false;
+    for (auto* o : {"x", "ex", "ix", "iex", "eix", "eiex", "c", "D"}) if (startsWith(n, o)) return true;
+    for (auto* o : {"command", "eval-command", "init-command", "init-eval-command", "early-init-command", "early-init-eval-command", "data-directory"}) if (n.size() > 1 && startsWith(o, n)) return true;
+    return false;
+}
+// Does an option of "go build" start something else, or take other files?
+bool goStarts(const std::string& options) {
+    for (auto* o : {"-toolexec", "-overlay", "-modfile", "-extld", "-exec", "-pkgdir", "-compiler", "-C"}) for (auto& w : words(options)) if (startsWith(w, o) || startsWith(w, std::string("-") + o) || w.find(std::string("=") + o) != std::string::npos) return true;
+    return false;
+}
+}  // namespace
+
+void Debugger::read(const std::vector<std::string>& at, const std::string& v, int line) {
+    if (at.empty()) return;
+    // {"linux": {"miDebuggerPath": "x"}}
+    const bool own = at.size() > 1 && (at[0] == "linux" || at[0] == "osx" || at[0] == "windows");
+    const std::string system = own ? at[0] : "";
+    const std::string& first = at[own ? 1 : 0];
+    std::string f;
+    for (auto& p : at) if (!p.empty()) f = p;
+    const char* const note = "it runs when somebody starts the debugger";
+    auto take = [&](const std::string& what) {
+        Part& p = parts[{system, what}];
+        p.text += (p.text.empty() ? "" : " ") + (at.back().empty() && v.find_first_of(" \"") != std::string::npos ? "\"" + v + "\"" : v);
+        p.words.push_back(v);
+        if (!p.line) p.line = line;
+    };
+    if (first == "type") type = v;
+    else if (first == "command" && at.size() == (own ? 2u : 1u)) take("command");
+    else if (first == "pipeTransport" && (f == "pipeProgram" || f == "pipeArgs")) take(f);
+    else if (first == "cargo" && at.size() > (own ? 2u : 1u) && at[own ? 2 : 1] != "filter") {
+        if (at[own ? 2 : 1] == "args") take("cargo");
+        else if (at[own ? 2 : 1] == "env") { if (environmentSetting(at.back(), v)) add("environment of cargo in front of the debugger, " + at.back(), v, line, note); }
+    }
+    else if (first == "buildFlags" || first == "dlvFlags" || first == "debugServerArgs" || first == "miDebuggerArgs" || first == "debugger_args" || first == "serverArgs" || first == "debuggerArgs") take(first);
+    else if (first == "configFiles" || first == "autorun") take(first);
+    else if (first == "preDebugCommand") add("command in front of the debugger", v, line, note);
+    else if (f == "miDebuggerPath" || f == "debugServerPath" || f == "debuggerPath" || f == "gdbPath" || f == "gdbpath" || f == "serverpath" || f == "gdbserverPath" || f == "lldbmipath" || f == "dlvToolPath" || f == "openOCDPath" || f == "debugAdapterPython" || f == "debugLauncherPython") {
+        if (ownProgram(v)) add("program of the debugger, " + f, v, line, note);
+    }
+    else if (first == "env" && at.size() == (own ? 3u : 2u)) environment.push_back({at.back(), {v, line}});
+    else if ((endsWith(f, "Commands") || endsWith(first, "Commands")) && debuggerStarts(v)) add("command for the debugger in " + first, v, line, note);
+}
+
+void Debugger::done() {
+    const char* const note = "it runs when somebody starts the debugger";
+    for (auto& [key, p] : parts) {
+        const std::string& f = key.second;
+        const std::string on = key.first.empty() ? "" : key.first == "osx" ? "macOS: " : key.first == "linux" ? "Linux: " : "Windows: ";
+        if (f == "command") { if (type == "node-terminal") add("command in the terminal of the debugger", on + p.text, p.line, note); }
+        else if (f == "pipeProgram" || f == "pipeArgs") {
+            // one of them can be said for all systems
+            const auto more = [&](const char* what) { const auto it = parts.find({key.first, what}), all = parts.find({"", what}); return it != parts.end() ? it->second.text : all != parts.end() ? all->second.text : std::string(); };
+            if (f == "pipeProgram" || !parts.count({key.first, "pipeProgram"})) add("connection of the debugger", on + more("pipeProgram") + " " + more("pipeArgs"), p.line, note);
+        }
+        else if (f == "cargo") add("cargo in front of the debugger", on + "cargo " + p.text, p.line, note);
+        else if (f == "buildFlags") { if (goStarts(p.text)) add("options for the build in front of the debugger", on + p.text, p.line, note); }
+        else if (f == "configFiles") {
+            // those that come with OpenOCD
+            for (auto& w : p.words) if (!startsWith(w, "interface/") && !startsWith(w, "target/") && !startsWith(w, "board/") && !startsWith(w, "cpld/")) { add("script for the server of the debugger", on + p.text, p.line, note); break; }
+        }
+        else if (f == "autorun") { for (auto& w : p.words) if (debuggerStarts(w)) { add("command for the debugger in autorun", on + p.text, p.line, note); break; } }
+        else for (auto& all : p.words) {
+            // {"-ex", "shell x"} or "-ex 'shell x'"
+            const auto each = words(all);
+            if (startsScript(all) || std::any_of(each.begin(), each.end(), startsScript)) { add("arguments of the debugger", on + p.text, p.line, note); break; }
+        }
+    }
+    // the program that is debugged gets it, and for Go the build as well
+    if (type == "go") for (auto& [n, v] : environment) if (environmentSetting(n, v.first)) add("environment of the build in front of the debugger, " + n, v.first, v.second, note);
+}
+
+// launch.json, and launch.vs.json of Visual Studio. The program that is debugged is left out, but not what starts beside it.
 Extracted extractLaunch(const std::string& text) {
     Extracted out;
     out.vars = Vars(Vars::Style::editor);
-    std::map<int, std::string> types, commands;
-    std::map<int, int> lines;
+    std::map<int, Debugger> all;
+    std::map<int, Input> inputs;
     auto add = [&](const std::string& kind, const std::string& what, int line, const char* note) {
         Command c;
         c.kind = kind;
@@ -207,26 +285,26 @@ Extracted extractLaunch(const std::string& text) {
         c.notes.push_back(note);
         if (!c.text.empty()) out.commands.push_back(std::move(c));
     };
-    static const char* const scripts[] = {"-x", "-ex", "-iex", "-ix", "-c", "--command", "--eval", "--init"};
     const std::vector<int>* nth = nullptr;
     Json j{text, [&](const std::vector<std::string>& whole, const std::string& v, int line) {
         // {"launch": {"configurations": [...]}} in a workspace
         const size_t skip = !whole.empty() && whole[0] == "launch" ? 1 : 0;
-        if (whole.size() < skip + 3 || (whole[skip] != "configurations" && whole[skip] != "compounds")) return;
+        if (whole.size() < skip + 3) return;
         const int which = (*nth)[skip + 1];
-        std::string f;
-        for (size_t k = skip + 2; k < whole.size(); ++k) if (!whole[k].empty()) f = whole[k];
-        // {"linux": {"preLaunchTask": "x"}}
+        if (whole[skip] == "inputs") {
+            Input& in = inputs[which];
+            if (whole[skip + 2] == "type") in.type = v;
+            else if (whole[skip + 2] == "command" || whole[skip + 2] == "args") { in.command += (in.command.empty() ? "" : " ") + v; if (!in.line) in.line = line; }
+            return;
+        }
+        if (whole[skip] != "configurations" && whole[skip] != "compounds") return;
         const bool system = whole.size() > skip + 3 && (whole[skip + 2] == "linux" || whole[skip + 2] == "osx" || whole[skip + 2] == "windows");
         const std::string& first = whole[skip + (system ? 3 : 2)];
-        if (first == "preLaunchTask" || first == "postDebugTask") out.vars.add("target " + v, first == "preLaunchTask" ? "in front of the debugger" : "behind the debugger", line);
-        else if (first == "type") types[which] = v;
-        else if (first == "command" && whole.size() == skip + 3) { commands[which] = v; lines[which] = line; }
-        else if (f == "miDebuggerPath" || f == "debugServerPath" || f == "pipeProgram" || f == "debuggerPath" || f == "gdbPath" || f == "gdbpath" || f == "serverpath") {
-            if (ownProgram(v)) add("program of the debugger, " + f, v, line, "it runs when somebody starts the debugger");
-        } else if (f == "miDebuggerArgs" || f == "debugServerArgs") {
-            for (auto& w : words(v)) if (std::any_of(std::begin(scripts), std::end(scripts), [&](const char* o) { return startsWith(w, o); })) { add("arguments of the debugger", v, line, "it runs when somebody starts the debugger"); break; }
-        } else if ((endsWith(f, "Commands") || endsWith(first, "Commands")) && debuggerStarts(v)) add("command for the debugger in " + first, v, line, "it runs when somebody starts the debugger");
+        if (first == "preLaunchTask" || first == "postDebugTask") { out.vars.add("target " + v, first == "preLaunchTask" ? "in front of the debugger" : "behind the debugger", line); return; }
+        if (whole[skip] == "compounds") return;
+        Debugger& d = all[which];
+        if (!d.add) d.add = add;
+        d.read({whole.begin() + static_cast<long>(skip) + 2, whole.end()}, v, line);
     }};
     nth = &j.nth;
     j.comments = true;
@@ -236,6 +314,8 @@ Extracted extractLaunch(const std::string& text) {
         out.errorLine = j.line;
         return out;
     }
-    for (auto& [n, c] : commands) if (types[n] == "node-terminal") add("command in the terminal of the debugger", c, lines[n], "it runs when somebody starts the debugger");
+    for (auto& [n, d] : all) d.done();
+    // the answer comes from a command of the editor or of an extension, which can do anything
+    for (auto& [n, in] : inputs) if (in.type == "command") add("input of the debugger", in.command, in.line, "it runs when somebody starts the debugger");
     return out;
 }

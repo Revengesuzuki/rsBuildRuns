@@ -19,6 +19,8 @@ bool nativeSetting(const std::string& option) {
     for (auto* n : {"--eval", "--file=", "--makefile=", "--directory=", "--include-dir=", "cc=", "cxx=", "shell=", "make=", "cmake_command=", "makefiles=", "ld=", "ar=", "cpp=", "qmake_cc=", "qmake_cxx=", "qmake_link=", "qmakespec=", "-logger:", "/logger:", "-l:", "/l:", "-dl:", "/dl:", "-distributedlogger:", "/distributedlogger:", "@"}) if (startsWith(l, n)) return true;
     // -Cfolder, but not a -C that waits for the next one
     if (option.size() > 2 && (startsWith(option, "-C") || startsWith(option, "-I"))) return true;
+    // -ffile, which is no option of MSBuild for a log
+    if (option.size() > 2 && startsWith(option, "-f") && option.find_first_of("./") != std::string::npos && option.find_first_of(":=;") == std::string::npos) return true;
     // CXX_FLAGS=-fplugin=x wins over what CMake wrote into the makefile
     if (const size_t eq = option.find('='); eq != std::string::npos && option[0] != '-' && option[0] != '/' && (!loadingOptions(option.substr(eq + 1), true).empty() || xcodeTool(option.substr(0, eq)))) return true;
     for (auto* n : {"-p:", "/p:", "-property:", "/property:", "-rp:", "/rp:", "-restoreproperty:", "/restoreproperty:"}) if (startsWith(l, n)) {
@@ -102,6 +104,8 @@ struct Editor {
     std::function<void(const std::string&, const std::string&, const std::string&, int)> variable;
     std::string last = {};  // the word in front, in the same list
     std::vector<std::string> list = {};
+    Debugger debug = {};  // cmake.debugConfig
+    std::map<std::string, std::pair<std::string, int>> tools = {};  // commands of other extensions, in one piece
 
     // the words of one list are one command
     void word(const std::string& kind, const std::string& v, int line) {
@@ -157,6 +161,8 @@ struct Editor {
     }
     // ${config:x} in one of them is what x says in the same file
     void settle() {
+        debug.done();
+        for (auto& [name, p] : tools) add("setting " + name, p.first, p.second);
         for (auto& c : out.commands) for (int deep = 0; deep < 5; ++deep) {
             const size_t p = c.text.find("${config:"), e = p == std::string::npos ? p : c.text.find('}', p);
             if (e == std::string::npos) break;
@@ -210,6 +216,23 @@ struct Editor {
         // tasks that run whenever CMake configures
         for (auto* name : {"cmake.preConfigureTask", "cmake.postConfigureTask"}) if (is(name)) out.cache.push_back({"the CMake extension, " + std::string(name), line, "target " + v, path, Value::Scope::cache});
         for (auto* name : {"cmake.installPrefix", "cmake.buildDirectory"}) if (is(name) && (runsThere(v) || gitFolder(v))) add("folder for the product " + std::string(name), v, line);
+        if (is("cmake.debugConfig")) {
+            if (!debug.add) debug.add = [this](const std::string& kind, const std::string& what, int at, const char*) { add(kind, what, at); };
+            debug.read({at.begin() + static_cast<long>(k), at.end()}, v, line);
+        }
+        // Extensions for other languages: a command of the project in place of cargo, a server or a tool from the project
+        for (auto* name : {"rust-analyzer.check.overrideCommand", "rust-analyzer.checkOnSave.overrideCommand", "rust-analyzer.cargo.buildScripts.overrideCommand", "rust-analyzer.rustfmt.overrideCommand", "rust-analyzer.runnables.command"}) if (is(name)) {
+            auto& [all, first] = tools[name];
+            all += (all.empty() ? "" : " ") + v;
+            if (!first) first = line;
+        }
+        for (auto* name : {"rust-analyzer.server.path", "rust-analyzer.procMacro.server", "mesonbuild.mesonPath", "mesonbuild.muonPath", "mesonbuild.languageServerPath", "clangd.path", "C_Cpp.codeAnalysis.clangTidy.path", "C_Cpp.clang_format_path",
+                "dotnet.server.path", "omnisharp.path", "omnisharp.monoPath", "python.defaultInterpreterPath", "python.pythonPath", "go.alternateTools"}) if (is(name) && ownProgram(v)) add("setting " + std::string(name), v, line);
+        for (auto* name : {"rust-analyzer.cargo.extraEnv", "rust-analyzer.check.extraEnv", "rust-analyzer.server.extraEnv", "go.toolsEnvVars", "go.buildEnvVars"}) if (is(name) && k < at.size()) environment("setting " + std::string(name), at[k], v, line);
+        if (is("mesonbuild.configureOptions") && (startsWith(v, "--native-file") || startsWith(v, "--cross-file"))) add("setting mesonbuild.configureOptions", v, line);
+        if (is("C_Cpp.codeAnalysis.clangTidy.args") && v.find("-load") != std::string::npos) add("setting C_Cpp.codeAnalysis.clangTidy.args", v, line);
+        // which compilers clangd may start. The names come from compile_commands.json.
+        if (is("clangd.arguments") && startsWith(v, "--query-driver")) if (const std::string d = v.substr(std::min(v.find('=') + 1, v.size())); ownProgram(d) || startsWith(d, "*")) add("setting clangd.arguments", v, line);
         for (auto* name : {"cmake.cmakePath", "cmake.ctestPath", "cmake.cpackPath", "cmake.cacheInit", "cmake.additionalCompilerSearchDirs", "cmake.mingwSearchDirs", "cmake.emscriptenSearchDirs", "makefile.preConfigureArgs", "makefile.postConfigureArgs", "makefile.preConfigureScript", "makefile.postConfigureScript"})
             if (is(name) && v != "cmake" && v != "ctest" && v != "cpack") add("setting " + std::string(name), v, line);
         // the shell that every task runs in, and its environment
@@ -280,6 +303,11 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
     using Place = std::pair<std::string, int>;
     std::map<Place, std::string> waits;
     std::vector<Place> of;
+    // the presets that only others take up, with their names
+    std::map<Place, std::string> names;
+    std::set<Place> hidden;
+    std::vector<std::pair<std::string, std::pair<Place, int>>> uses;
+    Place now;
     auto condition = [&](const std::vector<std::string>& at, const std::string& v, const Place& place) {
         std::string& all = waits[place];
         all += (all.empty() ? "" : " ") + (at.size() > 3 && !at.back().empty() ? at.back() + " " : "") + v;
@@ -298,12 +326,15 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
             }
             return;
         }
+        // what the tests print, when it goes where something else runs it
+        if (at.size() == 4 && at[0] == "testPresets" && at[2] == "output" && startsWith(at[3], "output")) lands("preset " + at[3], v, line, false);
         // tests are left out here as well
         if (at.size() < 3 || !endsWith(at[0], "Presets") || at[0] == "testPresets") return;
         // the words of one preset have nothing to do with those of the next
         if (at != list) { last.clear(); list = at; }
         const std::string& field = at[2];
-        if (field == "name" && at.size() == 3) out.vars.add("presetName", v, line);
+        if (field == "name" && at.size() == 3) { out.vars.add("presetName", v, line); names[now] = v; }
+        else if (field == "inherits") uses.push_back({v, {now, line}});
         else if (field == "vendor" && at.size() > 4) {
             // what Visual Studio reads
             const std::string& f = at.back().empty() ? at[at.size() - 2] : at.back();
@@ -350,11 +381,12 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
     Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
         const Place place{at.empty() ? "" : at[0], at.size() > 1 ? (*nth)[1] : 0};
         if (at.size() > 2 && at[2] == "condition" && endsWith(at[0], "Presets")) condition(at, v, place);
-        else read(at, v, line);
+        else { now = place; read(at, v, line); }
         of.resize(out.commands.size(), place);
     }};
     nth = &j.nth;
     j.onOther = [&](const std::vector<std::string>& at, const std::string& v, int) {
+        if (at.size() == 3 && at[2] == "hidden" && v == "true" && endsWith(at[0], "Presets")) hidden.insert({at[0], (*nth)[1]});
         if (at.size() > 2 && at[2] == "condition" && endsWith(at[0], "Presets")) condition(at, v, {at[0], (*nth)[1]});
     };
     j.comments = editor;
@@ -362,6 +394,8 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
     const bool ok = yaml ? y.file() : j.file();
     if (editor && ok) code.settle();
     for (size_t i = 0; i < std::min(of.size(), out.commands.size()); ++i) if (const auto w = waits.find(of[i]); w != waits.end() && w->second != "true") out.commands[i].condition = w->second == "false" ? "switched off" : "with the condition " + w->second;
+    for (size_t i = 0; i < std::min(of.size(), out.commands.size()); ++i) if (hidden.count(of[i])) out.commands[i].target = "preset " + names[of[i]];
+    for (auto& [name, by] : uses) out.vars.add("target preset " + name, hidden.count(by.first) ? "the hidden preset " + names[by.first] : "the preset " + names[by.first], by.second);
     // only these names are fixed, any other .json file has to look like one
     // the settings of the editor are left alone when they are broken and hold nothing for a build
     bool presets = own || (editor && ((ok && !out.commands.empty()) || text.find("cmake") != std::string::npos || text.find("terminal.integrated.") != std::string::npos || text.find("makefile.") != std::string::npos)) || name == "cmakesettings.json" || name == "cmakepresets.json" || name == "cmakeuserpresets.json";

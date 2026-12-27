@@ -195,7 +195,7 @@ const Words customCommandWords{"OUTPUT", "COMMAND", "MAIN_DEPENDENCY", "DEPENDS"
     "TARGET", "PRE_BUILD", "PRE_LINK", "POST_BUILD"};
 const Words customTargetWords{"COMMAND", "DEPENDS", "BYPRODUCTS", "WORKING_DIRECTORY", "COMMENT", "JOB_POOL", "JOB_SERVER_AWARE", "VERBATIM",
     "USES_TERMINAL", "COMMAND_EXPAND_LISTS", "SOURCES"};
-const Words portWords{"COMMAND", "WORKING_DIRECTORY", "LOGNAME", "LOGFILE_ROOT", "COUNT", "ALLOW_IN_DOWNLOAD_MODE", "NO_PARALLEL_COMMAND", "SAVE_LOG_FILES", "TARGET_BYPRODUCTS", "TIMEOUT", "OUTPUT_VARIABLE", "ERROR_VARIABLE", "RESULT_VARIABLE", "OUTPUT_STRIP_TRAILING_WHITESPACE", "ERROR_STRIP_TRAILING_WHITESPACE"};
+const Words portWords{"COMMAND", "SHELL", "WORKING_DIRECTORY", "LOGNAME", "LOGFILE_ROOT", "COUNT", "ALLOW_IN_DOWNLOAD_MODE", "NO_PARALLEL_COMMAND", "SAVE_LOG_FILES", "TARGET_BYPRODUCTS", "TIMEOUT", "OUTPUT_VARIABLE", "ERROR_VARIABLE", "RESULT_VARIABLE", "OUTPUT_STRIP_TRAILING_WHITESPACE", "ERROR_STRIP_TRAILING_WHITESPACE"};
 const Words stepWords{"COMMAND", "COMMENT", "DEPENDEES", "DEPENDERS", "DEPENDS", "INDEPENDENT", "BYPRODUCTS", "ALWAYS", "EXCLUDE_FROM_MAIN",
     "WORKING_DIRECTORY", "LOG", "USES_TERMINAL", "JOB_SERVER_AWARE"};
 const Words projectWords{"PREFIX", "TMP_DIR", "STAMP_DIR", "LOG_DIR", "DOWNLOAD_DIR", "SOURCE_DIR", "BINARY_DIR", "INSTALL_DIR", "DOWNLOAD_COMMAND",
@@ -214,7 +214,7 @@ bool projectWord(const std::string& t) { return projectWords.count(t) || startsW
 
 class Script {
 public:
-    explicit Script(Extracted& out) : out(out) {}
+    Script(Extracted& out, bool port) : out(out), port(port) {}
 
     void read(const std::vector<Statement>& all) {
         for (auto c : all) {
@@ -263,6 +263,11 @@ private:
         if (c.name == "vcpkg_host_path_list" && c.a.size() > 2 && startsWith(c.a[1].t, "ENV{")) {
             c.name = "set";
             c.a.erase(c.a.begin());
+        }
+        // vcpkg_list(APPEND x y) is list(APPEND x y)
+        if (c.name == "vcpkg_list" && c.a.size() > 1) {
+            c.name = c.a[0].t == "SET" ? "set" : "list";
+            if (c.name == "set") c.a.erase(c.a.begin());
         }
         // the two macros of CMakeForceCompiler
         if (startsWith(c.name, "cmake_force_") && endsWith(c.name, "_compiler") && !c.a.empty()) {
@@ -345,6 +350,8 @@ private:
         got.back().with = value.size();
         got.back().to = value.size() + 6 + old.size();
     }
+    // A module of CMake, or a helper for the ports of vcpkg, starts what this variable names
+    bool startsProgram(const std::string& n) const { return moduleProgram(n) || (port && portProgram(n)); }
     // The same settings that assigned() looks for. string(JOIN "" CMAKE_C_COMPILER_LAUNCHER a b) is as good as set().
     void filledIn() {
         const auto all = std::move(got);
@@ -366,7 +373,7 @@ private:
             for (size_t at; (at = rest.find(own)) != std::string::npos;) rest.erase(at, own.size());
             if (rest.find_first_not_of(" ;\"") == std::string::npos && to == std::string::npos && v.find(" with TRANSFORM ") == std::string::npos) continue;
             const bool whole = v.find_first_of(" ") == std::string::npos && startsWith(v, "${") && v.find('}') == v.size() - 1;
-            if (buildSetting(n) || uncheckedSetting(n, v) || (moduleProgram(n) && !whole && !looked)) { if (Command* c = add("tool setting " + n, v, line)) c->decides = c->text; }
+            if (buildSetting(n) || uncheckedSetting(n, v) || ((moduleProgram(n) || (port && portProgram(n))) && !whole && !looked)) { if (Command* c = add("tool setting " + n, v, line)) c->decides = c->text; }
             else if (looked || asked) continue;
             else if (rawFlags(n)) shell(n, v.find(" with TRANSFORM ") != std::string::npos ? v.substr(with + 6) : to != std::string::npos && with != std::string::npos ? v.substr(to + 4) : v.substr(0, with), v, line);
             else if (searchFolder(n)) search("search folder " + n, n, v, v, line, "", n.find("PKG_CONFIG") == std::string::npos && n != "VCPKG_INSTALLED_DIR");
@@ -552,7 +559,10 @@ private:
         const std::string& what = a[0].t;
         if (what == "WRITE" || what == "APPEND") return {a[1].t, text(2, n), true, what == "APPEND", a[2].line};
         if (what == "COPY_FILE" || what == "RENAME" || what == "CREATE_LINK") return {a[2].t, a[1].t};
-        if (what == "COPY" || what == "INSTALL") if (const size_t to = behind("DESTINATION"); to < n) return {a[to].t, a[1].t == "FILES" && n > 2 ? a[2].t : a[1].t};
+        if (what == "COPY" || what == "INSTALL") if (const size_t to = behind("DESTINATION"); to < n) {
+            const size_t name = behind("RENAME");
+            return {a[to].t + (name < n ? "/" + a[name].t : ""), a[1].t == "FILES" && n > 2 ? a[2].t : a[1].t};
+        }
         if (what == "GENERATE" || what == "CONFIGURE") if (const size_t to = behind("OUTPUT"); to < n) {
             if (const size_t in = behind("CONTENT"); in < n) return {a[to].t, unescape(a[in]), true, false, a[in].line};
             if (const size_t in = behind("INPUT"); in < n) return {a[to].t, a[in].t};
@@ -590,7 +600,7 @@ private:
             out.vars.add(name, v.text, v.line, v.scope, v.more);
             // set(${n} ccache) when n is CMAKE_C_COMPILER_LAUNCHER
             const bool env = startsWith(name, "ENV{") && endsWith(name, "}");
-            if (v.text.empty() || v.text == "\"\"" || buildSetting(v.name) || !(env ? environmentSetting(name.substr(4, name.size() - 5), v.text) : buildSetting(name))) continue;
+            if (v.text.empty() || v.text == "\"\"" || buildSetting(v.name) || !(env ? environmentSetting(name.substr(4, name.size() - 5), v.text) : buildSetting(name) || startsProgram(name))) continue;
             Command c;
             c.kind = "tool setting " + name;
             c.text = c.decides = v.text;
@@ -619,7 +629,7 @@ private:
 
     // cmake -E copy and its relatives, with nothing in them that could start something else
     static bool fileWork(const std::vector<Arg>& a, size_t from, size_t to) {
-        if (to < from + 3 || (a[from].t != "${CMAKE_COMMAND}" && a[from].t != "cmake") || a[from + 1].t != "-E" || !(fileOperation(a[from + 2].t) || wholeVar(a[from + 2]))) return false;
+        if (to < from + 3 || (a[from].t != "${CMAKE_COMMAND}" && a[from].t != "@CMAKE_COMMAND@" && a[from].t != "cmake") || a[from + 1].t != "-E" || !(fileOperation(a[from + 2].t) || wholeVar(a[from + 2]))) return false;
         // the values of the variables are checked later, when all files are known
         for (size_t i = from + 3; i < to; ++i)
             // $ENV{DESTDIR} stands in front of everything that is installed
@@ -786,8 +796,14 @@ private:
     }
 
     // -DCMAKE_C_COMPILER=x or "CMAKE_C_COMPILER x" for a project that is fetched
-    void handed(const std::vector<Arg>& a, size_t from, size_t to, const std::string& kind) {
+    void handed(const std::vector<Arg>& a, size_t from, size_t to, const std::string& kind, bool lists = true) {
         for (size_t i = from; i < to; ++i) {
+            // a file that fills the cache, and the toolchain in its own form
+            if (lists && (a[i].t == "-C" || a[i].t == "--toolchain") && i + 1 < to) { if (Command* c = add(kind + " setting " + a[i].t, a[i].t + " " + a[i + 1].t, a[i].line)) c->decides = c->text; ++i; continue; }
+            if (lists && startsWith(a[i].t, "--toolchain=")) { if (Command* c = add(kind + " setting --toolchain", a[i].t, a[i].line)) c->decides = c->text; continue; }
+            if (!lists && !startsWith(a[i].t, "-D")) continue;
+            // a list of them, known once all values are
+            if (lists && wholeVar(a[i])) { if (Command* c = add(kind + " settings", a[i].t, a[i].line)) c->need = Command::Need::handed; continue; }
             std::string n = startsWith(a[i].t, "-D") ? a[i].t.substr(2) : a[i].t;
             if (n.empty()) continue;
             const std::string value = n.substr(std::min(n.find_first_of("= "), n.size() - 1) + 1);
@@ -929,9 +945,10 @@ private:
         std::string raw;
         for (; e < a.size() && a[e].t != "CACHE" && a[e].t != "PARENT_SCOPE"; ++e) raw += (raw.empty() ? "" : ";") + a[e].t;
         const std::string v = join(a, from, e);
-        if (env ? environmentSetting(bare, v) : buildSetting(n) || uncheckedSetting(n, v)) { setting(n, a, from); return; }
+        if (env ? environmentSetting(bare, v) : buildSetting(n) || uncheckedSetting(n, v) || (port && portProgram(n))) { setting(n, a, from); return; }
         // what a triplet hands to every package
         if (startsWith(n, "VCPKG_CMAKE_CONFIGURE_OPTIONS")) handed(a, from, a.size(), n);
+        if (startsWith(n, "VCPKG_MESON_CONFIGURE_OPTIONS")) for (size_t i = from; i < e; ++i) if (mesonFile(a[i].t)) { setting(n, a, from); break; }
         if (startsWith(n, "VCPKG_MAKE_CONFIGURE_OPTIONS")) for (size_t i = from; i < e; ++i) if (nativeSetting(a[i].t) && a[i].t.find('=') != std::string::npos) { setting(n, a, from); break; }
         if (n == "VCPKG_INSTALL_OPTIONS" && vcpkgOptions(v)) setting(n, a, from);
         if (searchFolder(bare)) search("search folder " + n, bare, v, v, a[from].line, "", bare.find("PKG_CONFIG") == std::string::npos && bare != "VCPKG_INSTALLED_DIR");
@@ -1020,17 +1037,24 @@ private:
         // the first words for the shell in front of configure
         if (startsWith(n, "vcpkg_")) for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i].t == "PRERUN_SHELL") if (Command* k = add(n + " PRERUN_SHELL", a[i + 1].t, a[i].line)) k->decides = k->text;
         // options for Meson and GN that name programs
-        if (startsWith(n, "vcpkg_") && (n.find("meson") != std::string::npos || n.find("gn_") != std::string::npos)) for (size_t i = 0; i < a.size(); ++i)
+        if (startsWith(n, "vcpkg_") && (n.find("meson") != std::string::npos || n.find("gn_") != std::string::npos || endsWith(n, "_gn"))) for (size_t i = 0; i < a.size(); ++i)
             for (auto* o : {"--native-file", "--cross-file", "--script-executable", "cc_wrapper", "clang_base_path", "custom_toolchain", "host_toolchain"}) if (o[0] == '-' ? startsWith(a[i].t, o) : a[i].t.find(std::string(o) + "=") != std::string::npos || a[i].t.find(std::string(o) + " =") != std::string::npos) {
                 if (Command* k = add(n + " option", a[i].t + (a[i].t == o && i + 1 < a.size() ? " " + a[i + 1].t : ""), a[i].line)) k->decides = k->text;
                 break;
             }
+        if (startsWith(n, "vcpkg_") && n.find("meson") != std::string::npos) for (auto& x : a) if (wholeVar(x)) if (Command* k = add(n + " settings", x.t, x.line)) k->need = Command::Need::handed;
         // [binaries] of the file that Meson reads
         if (startsWith(n, "vcpkg_")) for (size_t i = 0; i < a.size(); ++i) if (a[i].t.find(" = [") != std::string::npos && i && std::any_of(a.begin(), a.begin() + static_cast<long>(i), [](const Arg& x) { return x.t == "ADDITIONAL_BINARIES"; }))
             if (Command* k = add(n + " ADDITIONAL_BINARIES", a[i].t, a[i].line)) k->decides = k->text;
         if (startsWith(n, "vcpkg_") && (n.find("make") != std::string::npos || n.find("msbuild") != std::string::npos)) {
             // CC=x or /p:CLToolExe=x among the options, and another makefile
+            for (auto& x : a) if (wholeVar(x)) if (Command* k = add(n + " settings", x.t, x.line)) k->need = Command::Need::handed;
             for (auto& x : a) if (nativeSetting(x.t) && x.t.find('=') != std::string::npos) if (Command* k = add(n + " option", x.t, x.line)) k->decides = k->text;
+            // a function that the port has itself
+            for (size_t i = 0; i < a.size(); ++i) if (a[i].t == "PRE_CONFIGURE_CMAKE_COMMANDS") for (size_t k = i + 1; k < a.size() && a[k].t.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != std::string::npos; ++k) {
+                use("function " + lower(a[k].t), "PRE_CONFIGURE_CMAKE_COMMANDS", a[k].line);
+                out.calls.push_back({lower(a[k].t), {}, a[k].line + shift, function, condition()});
+            }
             for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i].t == "MAKEFILE") if (Command* k = add(n, "MAKEFILE " + shown(a[i + 1]), a[i].line)) k->decides = k->text;
         }
         if (n == "vcpkg_apply_patches" || startsWith(n, "vcpkg_extract_source_archive")) for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i].t == "PATCHES") {
@@ -1075,7 +1099,12 @@ private:
         }
         else if (n == "site_name") asked(n, "HOSTNAME", c.line);
         else if (n == "externalproject_add_step") commands(c, stepWords, 0);
-        else if (n == "vcpkg_execute_required_process" || n == "vcpkg_execute_build_process" || n == "vcpkg_execute_required_process_repeat" || n == "vcpkg_execute_in_download_mode") commands(c, portWords, 0);
+        else if (n == "vcpkg_execute_required_process" || n == "vcpkg_execute_build_process" || n == "vcpkg_execute_required_process_repeat" || n == "vcpkg_execute_in_download_mode" || n == "vcpkg_run_shell" || n == "vcpkg_run_shell_as_build") {
+            commands(c, portWords, 0);
+            for (size_t i = 0; i + 1 < a.size(); ++i) if (a[i].t == "SHELL" && a[i + 1].t.find("${") == std::string::npos) command(n + " SHELL", a, i + 1, i + 2, a[i].line);
+                else if (a[i].t == "SHELL" && wholeVar(a[i + 1])) { if (Command* k = add(n + " SHELL", a[i + 1].t, a[i].line)) k->need = Command::Need::value; }
+        }
+        else if (n == "vcpkg_run_autoreconf" && !a.empty() && a[0].t.find("${") == std::string::npos) command(n, a, 0, 1, a[0].line);
         else if (n == "vcpkg_from_github" || n == "vcpkg_from_gitlab" || n == "vcpkg_from_bitbucket" || n == "vcpkg_from_sourceforge" || n == "vcpkg_from_git" || n == "vcpkg_download_distfile") portSource(c);
         else if (n == "vcpkg_cmake_configure" || n == "vcpkg_configure_cmake") handed(a, 0, a.size(), n);
         else if (n == "vcpkg_add_to_path") { if (!a.empty()) path(n, a.back().t, a.back().line, true); }
@@ -1133,6 +1162,8 @@ private:
         }
         else if (n == "find_program" && a.size() > 1) {
             if (buildSetting(a[0].t)) setting(a[0].t, a, 1);
+            // the program for a module, looked for in a folder of the project
+            else if (startsProgram(a[0].t) && std::any_of(a.begin() + 1, a.end(), [](const Arg& x) { return x.t.find("SOURCE_DIR}") != std::string::npos || x.t.find("LIST_DIR}") != std::string::npos || x.t.find("BINARY_DIR}") != std::string::npos || startsWith(x.t, "./") || startsWith(x.t, "../"); })) setting(a[0].t, a, 1);
             for (size_t i = 1; i + 1 < a.size(); ++i) if (a[i].t == "VALIDATOR") use("function " + lower(a[i + 1].t), "find_program", a[i].line);
         }
         else if (n == "load_cache" && !a.empty() && (a.size() < 2 || a[1].t != "READ_WITH_PREFIX")) {
@@ -1228,6 +1259,8 @@ private:
             ::Call call{n, {}, c.line + shift, function, condition()};
             for (auto& x : a) call.args.push_back(shown(x));
             out.calls.push_back(std::move(call));
+            // a function of the project that hands them on
+            handed(a, 0, a.size(), n + "()", false);
         }
     }
 
@@ -1351,7 +1384,7 @@ private:
             Function f{lower(c.a[0].t), {}, {}, c.line + shift, INT_MAX, n == "macro"};
             for (size_t i = 1; i < c.a.size(); ++i) {
                 f.params.push_back(c.a[i].t);
-                if (n == "function" && buildSetting(c.a[i].t)) if (Command* k = add("tool setting " + c.a[i].t, "what " + f.name + "() is given", c.line)) k->decides = k->text;
+                if (n == "function" && (buildSetting(c.a[i].t) || startsProgram(c.a[i].t))) if (Command* k = add("tool setting " + c.a[i].t, "what " + f.name + "() is given", c.line)) k->decides = k->text;
             }
             function = static_cast<int>(out.functions.size());
             left[1].clear();
@@ -1405,6 +1438,7 @@ private:
     std::set<std::string> spoiled;               // written in another way as well
 
     Extracted& out;
+    bool port;  // vcpkg reads it: a portfile, a triplet or what a port brings for others
     std::vector<std::pair<std::string, std::string>> ifs;
     std::string left[2];  // what holds once a return() was passed, in the file and in the function
     int function = -1;
@@ -1424,7 +1458,7 @@ bool interpreter(const std::string& p) {
 
 bool fileOperation(const std::string& word) {
     static const Words ops{"copy", "copy_if_different", "copy_if_newer", "copy_directory", "copy_directory_if_different", "copy_directory_if_newer",
-        "make_directory", "echo", "echo_append", "touch", "touch_nocreate", "rm", "remove", "remove_directory", "rename", "create_symlink",
+        "make_directory", "echo", "echo_append", "cmake_echo_color", "touch", "touch_nocreate", "rm", "remove", "remove_directory", "rename", "create_symlink",
         "create_hardlink", "compare_files", "cat", "sleep", "true", "false", "tar", "md5sum", "sha256sum"};
     return ops.count(word) > 0;
 }
@@ -1477,6 +1511,19 @@ bool toolName(const std::string& n) {
     if (endsWith(n, "_CREATE_PREPROCESSED_SOURCE") || endsWith(n, "_CREATE_ASSEMBLY_SOURCE")) return true;
     return n.size() > 15 && endsWith(n, "_COMPILER");
 }
+
+bool forPorts(const std::string& path) {
+    const std::string p = "/" + lower(path);
+    return p.find("/ports/") != std::string::npos || p.find("triplets/") != std::string::npos || endsWith(p, "/portfile.cmake") || endsWith(p, "/vcpkg-port-config.cmake");
+}
+
+bool portProgram(const std::string& n) {
+    static const Words ok{"7Z", "BAZEL", "BISON", "CLANG", "DARK", "DOXYGEN", "FASTBUILD", "FLEX", "GASPREPROCESSOR", "GIT", "GN", "GO", "GPERF", "JOM", "MESON", "NASM", "NINJA", "NMAKE", "NUGET", "PATCHELF",
+        "PERL", "PKGCONFIG", "PWSH", "PYTHON2", "PYTHON3", "RUBY", "SCONS", "SWIG", "YASM"};
+    return ok.count(n) > 0;
+}
+
+bool mesonFile(const std::string& option) { return startsWith(option, "--native-file") || startsWith(option, "--cross-file"); }
 
 bool pickedUp(const std::string& path) {
     const std::string n = lower(path.substr(path.find_last_of("/}") + 1));
@@ -1613,7 +1660,7 @@ bool buildSetting(const std::string& n) {
         // the modules of CMake itself, and the folders with a whole toolchain
         "CMAKE_ROOT", "CMAKE_COMMAND", "CMAKE_GET_OS_RELEASE_FALLBACK_SCRIPTS", "CMAKE_ANDROID_NDK", "CMAKE_ANDROID_STANDALONE_TOOLCHAIN", "EMSCRIPTEN_ROOT_PATH", "QT_HOST_PATH", "GHS_TOOLSET_ROOT", "VCPKG_VISUAL_STUDIO_PATH",
         // the folder with the program vcpkg, and the shell it starts for every program that is linked
-        "Z_VCPKG_ROOT_DIR", "Z_VCPKG_PWSH_PATH", "Z_VCPKG_BUILTIN_POWERSHELL_PATH",
+        "Z_VCPKG_ROOT_DIR", "Z_VCPKG_PWSH_PATH", "Z_VCPKG_BUILTIN_POWERSHELL_PATH", "Z_VCPKG_POWERSHELL_PATH", "Z_VCPKG_POWERSHELL_CORE", "Z_VCPKG_EXECUTABLE",
         // what a script for ctest -S starts instead of CMake and make
         "CTEST_CUSTOM_PRE_TEST", "CTEST_CUSTOM_POST_TEST", "CTEST_CUSTOM_PRE_MEMCHECK", "CTEST_CUSTOM_POST_MEMCHECK", "MEMORYCHECK_COMMAND", "COVERAGE_COMMAND", "CTEST_MEMORYCHECK_COMMAND", "CTEST_COVERAGE_COMMAND",
         "CTEST_GIT_COMMAND", "CTEST_SVN_COMMAND", "CTEST_CVS_COMMAND", "CTEST_HG_COMMAND", "CTEST_BZR_COMMAND", "CTEST_P4_COMMAND", "CTEST_CONFIGURE_COMMAND", "CTEST_BUILD_COMMAND", "CTEST_UPDATE_COMMAND", "CTEST_CHECKOUT_COMMAND", "CTEST_GIT_UPDATE_CUSTOM",
@@ -1655,6 +1702,9 @@ static bool rpmMacro(const std::string& v) {
 bool packageCommand(const std::string& n, const std::string& v) {
     // ctest_build() hands these to make
     if (n == "CTEST_BUILD_FLAGS") return makeOptions(v);
+    // what CPack starts for a package, when a preset or its own settings file names another one
+    static const Words started{"RPMBUILD_EXECUTABLE", "RPM_EXECUTABLE", "DEBUGEDIT_EXECUTABLE", "LSB_RELEASE_EXECUTABLE", "DPKG_EXECUTABLE", "SHLIBDEPS_EXECUTABLE", "FILE_EXECUTABLE", "NUGET_EXECUTABLE"};
+    if (started.count(n)) return true;
     if (!startsWith(n, "CPACK_")) return false;
     // rpmbuild fills these in wherever they stand
     if (v.find("%(") != std::string::npos || v.find("%{lua:") != std::string::npos || v.find("%include") != std::string::npos || v.find("%{load:") != std::string::npos) return true;
@@ -1696,7 +1746,7 @@ bool uncheckedSetting(const std::string& n, const std::string& v) {
 }
 
 bool environmentSetting(const std::string& n, const std::string& v) {
-    static const Words ok{"CC", "CXX", "OBJC", "OBJCXX", "FC", "RC", "ASM", "ASM_NASM", "CUDACXX", "HIPCXX", "ISPC", "CSC", "SWIFTC", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES",
+    static const Words ok{"CC", "CXX", "OBJC", "OBJCXX", "FC", "RC", "ASM", "ASM_NASM", "CUDACXX", "HIPCXX", "CUDAHOSTCXX", "HIPHOSTCXX", "SYCLCXX", "JAVA_COMPILER", "WX_CONFIG", "MY_RUBY_HOME", "ISPC", "CSC", "SWIFTC", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES",
         // what a compiler, a shell, an interpreter or git loads or starts on its own
         "LD_LIBRARY_PATH", "LD_AUDIT", "DYLD_LIBRARY_PATH", "GCC_EXEC_PREFIX", "COMPILER_PATH", "CCACHE_COMPILER", "CCACHE_PREFIX", "RUSTC", "RUSTC_WRAPPER",
         "BASH_ENV", "PYTHONPATH", "PYTHONHOME", "PERL5OPT", "PERL5LIB", "RUBYOPT", "RUBYLIB", "NODE_OPTIONS", "NODE_PATH", "JAVA_TOOL_OPTIONS", "DOTNET_STARTUP_HOOKS",
@@ -1710,14 +1760,14 @@ bool environmentSetting(const std::string& n, const std::string& v) {
         // where find_package(Python3) and find_package(Java) look first, and then start what they find
         "VIRTUAL_ENV", "CONDA_PREFIX", "JAVA_HOME",
         // the same for CUDA and Android
-        "CUDA_PATH", "ANDROID_NDK", "ANDROID_NDK_ROOT", "ANDROID_NDK_HOME",
+        "CUDA_PATH", "CUDA_BIN_PATH", "CUDA_TOOLKIT_ROOT", "ANDROID_NDK", "ANDROID_NDK_ROOT", "ANDROID_NDK_HOME",
         // read by every zsh, Lua, PHP, Java, Ruby or .NET program
         "ZDOTDIR", "PHPRC", "PHP_INI_SCAN_DIR", "CLASSPATH", "GEM_PATH", "GEM_HOME",
         // where packages and finished object files come from
         "UV_INDEX_URL", "UV_DEFAULT_INDEX", "UV_EXTRA_INDEX_URL", "UV_INDEX", "UV_CONFIG_FILE", "COREPACK_NPM_REGISTRY", "YARN_REGISTRY", "NUGET_PACKAGES", "CCACHE_REMOTE_STORAGE", "CCACHE_SECONDARY_STORAGE",
         "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS", "PIP_CONFIG_FILE", "GOPROXY", "RUSTUP_DIST_SERVER",
         // a program that vcpkg fetches with, and where it takes finished packages from
-        "X_VCPKG_ASSET_SOURCES", "VCPKG_BINARY_SOURCES", "VCPKG_DEFAULT_BINARY_CACHE", "VCPKG_NUGET_REPOSITORY", "X_VCPKG_REGISTRIES_CACHE", "VCPKG_DOWNLOADS", "VCPKG_ROOT",
+        "X_VCPKG_ASSET_SOURCES", "VCPKG_BINARY_SOURCES", "VCPKG_DEFAULT_BINARY_CACHE", "VCPKG_NUGET_REPOSITORY", "X_VCPKG_REGISTRIES_CACHE", "VCPKG_DOWNLOADS", "VCPKG_ROOT", "VCPKG_COMMAND",
         // who is believed when a server shows its certificate
         "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "PIP_CERT", "NODE_EXTRA_CA_CERTS", "CARGO_HTTP_CAINFO",
         "PIP_TRUSTED_HOST", "UV_INSECURE_HOST", "GOINSECURE",
@@ -1759,8 +1809,12 @@ bool moduleProgram(const std::string& n) {
     static const Words ok{"PKG_CONFIG_EXECUTABLE", "DOXYGEN_EXECUTABLE", "BISON_EXECUTABLE", "FLEX_EXECUTABLE", "SWIG_EXECUTABLE", "PERL_EXECUTABLE", "PYTHON_EXECUTABLE", "Python_EXECUTABLE",
         "Python2_EXECUTABLE", "Python3_EXECUTABLE", "Ruby_EXECUTABLE", "RUBY_EXECUTABLE", "HG_EXECUTABLE", "Subversion_SVN_EXECUTABLE", "Java_JAVA_EXECUTABLE", "Java_JAVAC_EXECUTABLE",
         "Java_JAR_EXECUTABLE", "GETTEXT_MSGFMT_EXECUTABLE", "GETTEXT_MSGMERGE_EXECUTABLE", "Protobuf_PROTOC_EXECUTABLE", "PROTOBUF_PROTOC_EXECUTABLE", "QT_MOC_EXECUTABLE", "QT_UIC_EXECUTABLE",
-        "QT_RCC_EXECUTABLE", "QT_QMAKE_EXECUTABLE", "CUDA_NVCC_EXECUTABLE", "CUDAToolkit_NVCC_EXECUTABLE", "CURL_CONFIG_EXECUTABLE", "GSL_CONFIG_EXECUTABLE", "CONAN_COMMAND", "KDE4_KDECONFIG_EXECUTABLE"};
-    return ok.count(n) > 0;
+        "QT_RCC_EXECUTABLE", "QT_QMAKE_EXECUTABLE", "CUDA_NVCC_EXECUTABLE", "CUDAToolkit_NVCC_EXECUTABLE", "CURL_CONFIG_EXECUTABLE", "GSL_CONFIG_EXECUTABLE", "CONAN_COMMAND", "KDE4_KDECONFIG_EXECUTABLE",
+        // each of these was seen to run with CMake 4.5
+        "CMAKE_UNAME", "wxWidgets_CONFIG_EXECUTABLE", "CMAKE_WXWINDOWS_WXCONFIG_EXECUTABLE", "FLTK_CONFIG_SCRIPT", "GDAL_CONFIG", "ODBC_CONFIG", "XMLRPC_C_CONFIG", "TCL_TCLSH", "GNUPLOT_EXECUTABLE", "ICOTOOL_EXECUTABLE",
+        "ASPELL_EXECUTABLE", "Ice_SLICE2CPP_EXECUTABLE", "Ruby_RBENV_EXECUTABLE", "CXXTEST_PYTHON_TESTGEN_EXECUTABLE", "Matlab_MAIN_PROGRAM", "Matlab_MEXEXTENSIONS_PROG", "EnvModules_COMMAND", "_CUDA_NVCC_EXECUTABLE",
+        "CUDA_TOOLKIT_ROOT_DIR_NVCC", "KDECONFIG_EXECUTABLE", "KDE_UIC_EXECUTABLE", "SQUISH_CLIENT_EXECUTABLE"};
+    return ok.count(n) > 0 || startsWith(n, "ProcessorCount_cmd_");
 }
 
 bool searchFolder(const std::string& n) {
@@ -1891,6 +1945,6 @@ Extracted extractCmake(const std::string& path, const std::string& text) {
         out.errorLine = lex.line;
         return out;
     }
-    Script(out).read(lex.calls);
+    Script(out, forPorts(path)).read(lex.calls);
     return out;
 }

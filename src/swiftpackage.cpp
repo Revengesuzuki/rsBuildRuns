@@ -242,13 +242,18 @@ struct Manifest {
     }
 
     // Plug-ins that are named by their text alone
-    void plugins(size_t from, size_t to, int depth = 0) {
+    void plugins(size_t from, size_t to) {
+        std::set<std::string> seen;
+        plugins(from, to, seen, 0);
+    }
+    // seen: each name is followed once, since two that name each other would never come to an end
+    void plugins(size_t from, size_t to, std::set<std::string>& seen, int depth) {
         if (depth > 50) return;
         for (size_t i = from; i < to; ++i) {
-            if (is(i, "[")) { plugins(i + 1, std::min(close[i], t.size()), depth + 1); i = close[i]; }
+            if (is(i, "[")) { plugins(i + 1, std::min(close[i], t.size()), seen, depth + 1); i = close[i]; }
             else if (close[i] > i) i = close[i];
             else if (t[i].kind == Token::string) push("Swift package plug-in", t[i].text, t[i].line, "the build runs it");
-            else if (const auto it = given.find(t[i].text); t[i].kind == Token::name && it != given.end() && !(i && is(i - 1, "."))) for (auto& r : it->second) plugins(r.from, r.to, depth + 1);
+            else if (const auto it = given.find(t[i].text); t[i].kind == Token::name && it != given.end() && !(i && is(i - 1, ".")) && seen.insert(t[i].text).second) for (auto& r : it->second) plugins(r.from, r.to, seen, depth + 1);
         }
     }
     bool declares(const std::string& plugin) const {
