@@ -373,3 +373,29 @@ Extracted extractLaunch(const std::string& text) {
     for (auto& [n, in] : inputs) if (in.type == "command") add("input of the debugger", in.command, in.line, "it runs when somebody starts the debugger");
     return out;
 }
+
+// .env, which extensions of VS Code, uv, docker compose and others give to what they start: NAME=value, one in a line
+Extracted extractEnvironment(const std::string& text) {
+    Extracted out;
+    out.vars = Vars(Vars::Style::editor);
+    int line = 1;
+    for (size_t from = 0; from < text.size(); ++line) {
+        const size_t e = std::min(text.find('\n', from), text.size());
+        std::string t = tidy(text.substr(from, e - from));
+        from = e + 1;
+        if (startsWith(t, "export ")) t = tidy(t.substr(7));
+        const size_t eq = t.find('=');
+        if (eq == std::string::npos || t[0] == '#') continue;
+        const std::string name = tidy(t.substr(0, eq));
+        std::string v = tidy(t.substr(eq + 1));
+        if (v.size() > 1 && (v[0] == '"' || v[0] == '\'') && v.back() == v[0]) v = v.substr(1, v.size() - 2);
+        if (v.empty() || !environmentSetting(name, v)) continue;
+        Command c;
+        c.kind = "environment in .env, " + name;
+        c.text = c.decides = v;
+        c.line = line;
+        c.notes.push_back("it counts for whatever is started with this file");
+        out.commands.push_back(std::move(c));
+    }
+    return out;
+}

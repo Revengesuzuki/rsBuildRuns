@@ -313,11 +313,9 @@ struct Editor {
             tools[name].more(v, line);
             return;
         }
-        for (auto* name : {"rust-analyzer.server.path", "rust-analyzer.procMacro.server", "mesonbuild.mesonPath", "mesonbuild.muonPath", "mesonbuild.languageServerPath", "clangd.path", "C_Cpp.codeAnalysis.clangTidy.path", "C_Cpp.clang_format_path",
-                "dotnet.server.path", "omnisharp.path", "omnisharp.monoPath", "python.defaultInterpreterPath", "python.pythonPath", "go.alternateTools"}) if (is(name) && ownProgram(v)) add("setting " + std::string(name), v, line);
+        for (auto* name : {"C_Cpp.codeAnalysis.clangTidy.path", "C_Cpp.clang_format_path", "dotnet.server.path", "go.alternateTools"}) if (is(name) && ownProgram(v)) add("setting " + std::string(name), v, line);
         // the settings of cargo can name a wrapper for the compiler
         if (is("rust-analyzer.cargo.configPath")) add("setting rust-analyzer.cargo.configPath", v, line);
-        for (auto* name : {"rust-analyzer.cargo.extraEnv", "rust-analyzer.check.extraEnv", "rust-analyzer.server.extraEnv", "go.toolsEnvVars", "go.buildEnvVars"}) if (is(name) && k < at.size()) environment("setting " + std::string(name), at[k], v, line);
         if (is("C_Cpp.codeAnalysis.clangTidy.args") && v.find("-load") != std::string::npos) add("setting C_Cpp.codeAnalysis.clangTidy.args", v, line);
         // which compilers clangd may start. The names come from compile_commands.json.
         if (is("clangd.arguments") && startsWith(v, "--query-driver")) if (const std::string d = v.substr(std::min(v.find('=') + 1, v.size())); ownProgram(d) || startsWith(d, "*")) add("setting clangd.arguments", v, line);

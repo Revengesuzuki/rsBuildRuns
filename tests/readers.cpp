@@ -1312,7 +1312,14 @@ static void codeWithoutProject() {
     check(x && x->size() == 1 && (*x)[0].text == "a & \"b\"", "its property");
 }
 
+// Found by damaging texts at random, 0.22.0 did not come to an end here before it was finished
+void brokenLinkerOption() {
+    check(loadingOptions("-Xlinkerx --plugin=x", true).size() == 1, "a word that only starts like -Xlinker");
+    check(loadingOptions("-Xlinker", true).empty(), "-Xlinker with nothing behind it");
+}
+
 int main() {
+    brokenLinkerOption();
     harmless();
     writtenByTheBuild();
     quietAgain();

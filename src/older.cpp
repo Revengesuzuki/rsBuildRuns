@@ -117,7 +117,11 @@ struct Embedded {
             if ((!usual && !shell) || (ownProgram(a->value) && a->value.find_first_of("/\\") != std::string::npos) || shellIn(rest)) add("program that asks for the folders of the compiler", a->value + " " + arguments, a->line);
         }
         if (n.is("stringMacro")) if (auto *name = n.attr("name"), *v = n.attr("value"); name && v) out.vars.add(name->value, v->value, v->line);
-        for (auto* folder : {"artifactName", "buildPath"}) if (auto* a = n.attr(folder); a && (runsThere(a->value) || gitFolder(a->value))) add(std::string("name of the product ") + folder, a->value, a->line);
+        for (auto* folder : {"artifactName", "buildPath"}) if (auto* a = n.attr(folder)) {
+            std::string to = a->value;
+            if (startsWith(to, "${HOME}") || startsWith(to, "${env_var:HOME}")) to = "~" + to.substr(to.find('}') + 1);
+            if (runsThere(to) || gitFolder(to)) add(std::string("name of the product ") + folder, a->value, a->line);
+        }
         if (n.is("target")) {
             std::string all;
             int line = 0;

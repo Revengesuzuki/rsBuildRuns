@@ -1782,7 +1782,15 @@ bool environmentSetting(const std::string& n, const std::string& v) {
         "AUTOCONF", "AUTOHEADER", "AUTOMAKE", "ACLOCAL", "AUTOM4TE", "LIBTOOLIZE", "AUTOPOINT", "ACLOCAL_PATH", "AR", "AS", "LD", "NM", "RANLIB", "STRIP", "CPP", "YACC", "LEX", "GVBINDIR",
         // other parts for Swift and Xcode
         "SWIFT_EXEC", "SWIFT_EXEC_MANIFEST", "SWIFT_DRIVER_SWIFT_FRONTEND_EXEC", "XCODE_XCCONFIG_FILE",
-        "NUGET_FALLBACK_PACKAGES", "JAVACMD", "MVNW_REPOURL", "YARN_RC_FILENAME", "YARN_YARN_PATH", "YARN_NPM_REGISTRY_SERVER", "CONDARC", "PIP_PYTHON", "UV_FIND_LINKS", "SCCACHE_CONF", "SCCACHE_BUCKET", "CARGO_HTTP_PROXY", "QMAKEPATH"};
+        "NUGET_FALLBACK_PACKAGES", "JAVACMD", "MVNW_REPOURL", "YARN_RC_FILENAME", "YARN_YARN_PATH", "YARN_NPM_REGISTRY_SERVER", "CONDARC", "PIP_PYTHON", "UV_FIND_LINKS", "SCCACHE_CONF", "SCCACHE_BUCKET", "CARGO_HTTP_PROXY", "QMAKEPATH",
+        // variables that make takes from the environment, and more that were seen to start a program or load code
+        "MAKE", "RM", "CO", "GET", "MAKEINFO", "ANT_HOME", "RAKEOPT", "M4PATH", "RSYNC_CONNECT_PROG", "SYSTEM_WGETRC", "TCLLIBPATH", "R_PROFILE", "R_PROFILE_USER", "R_ENVIRON", "R_ENVIRON_USER",
+        "CCACHE_PATH", "CCACHE_CC", "PIP_REQUIREMENT", "UV_ENV_FILE", "CARGO_REGISTRY_CREDENTIAL_PROVIDER", "CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS",
+        // these are from the documents of the program they are for
+        "HGRCPATH", "GEMRC", "BUNDLE_APP_CONFIG", "BUNDLE_USER_CONFIG", "PERL5SHELL", "PERL_CPANM_OPT", "GUILE_LOAD_PATH", "JULIA_LOAD_PATH", "JULIA_DEPOT_PATH", "TEXMFCNF", "ZIG_LIB_DIR",
+        "BAZEL_SH", "BAZELISK_BASE_URL", "BAZELISK_FORMAT_URL", "XMAKE_RCFILES", "XMAKE_PROGRAM_DIR", "XMAKE_GLOBALDIR", "BUILDCACHE_LUA_PATH", "HIP_CLANG_PATH", "NVCC_CCBIN", "ICPXCFG", "ICXCFG", "IFXCFG",
+        "ESBUILD_BINARY_PATH", "ELECTRON_MIRROR", "PLAYWRIGHT_DOWNLOAD_HOST", "BUN_CONFIG_REGISTRY", "DOCKER_CONFIG", "UV_OVERRIDE", "UV_CONSTRAINT", "UV_PYTHON_INSTALL_MIRROR", "RUSTUP_UPDATE_ROOT",
+        "SWIFTPM_CUSTOM_BIN_DIR", "SWIFTPM_CUSTOM_LIBS_DIR"};
     // ext::sh -c x is an address then
     if (n == "GIT_ALLOW_PROTOCOL") return v.find("ext") != std::string::npos;
     if (uncheckedSetting(n, v)) return true;
@@ -1791,15 +1799,29 @@ bool environmentSetting(const std::string& n, const std::string& v) {
     if (n == "GOFLAGS") return v.find("-toolexec") != std::string::npos || v.find("-overlay") != std::string::npos || v.find("-modfile") != std::string::npos || v.find("-extld") != std::string::npos;
     if (n.find("RUST") != std::string::npos && endsWith(n, "FLAGS")) return v.find("linker=") != std::string::npos || v.find("codegen-backend") != std::string::npos || !loadingOptions(v, true).empty();
     if (startsWith(n, "CARGO_TARGET_") && (endsWith(n, "_LINKER") || endsWith(n, "_RUNNER"))) return true;
-    // a name such as nightly picks one that rustup knows
-    if (n == "RUSTUP_TOOLCHAIN") return v.find_first_of("/\\") != std::string::npos;
+    if (startsWith(n, "CARGO_ALIAS_") || (startsWith(n, "CARGO_REGISTRIES_") && (endsWith(n, "_INDEX") || endsWith(n, "_CREDENTIAL_PROVIDER"))) || (startsWith(n, "SWIFT_DRIVER_") && endsWith(n, "_EXEC")) || startsWith(n, "BUNDLE_MIRROR__")) return true;
+    // a name such as nightly or 3.12 picks one that is known, and lib64 is a usual part of a path
+    for (auto* o : {"RUSTUP_TOOLCHAIN", "UV_PYTHON", "USE_BAZEL_VERSION", "PYTHONPLATLIBDIR", "GOWORK"}) if (n == o) return v.find_first_of("/\\") != std::string::npos;
+    // "|x" is a program that tells gcc where modules are
+    if (n == "CXX_MODULE_MAPPER") return v.find('|') != std::string::npos;
+    if (n == "CMAKE_GENERATOR_TOOLSET") return ownToolset(v);
+    if (n == "ANT_ARGS" || n == "MAVEN_ARGS") {
+        // the value can be one word in quotes
+        for (auto& all : words(v)) for (auto& w : words(all)) for (auto* o : {"-f", "--file", "-buildfile", "-lib", "-logger", "-listener", "-inputhandler", "-propertyfile", "-main", "-s", "-gs", "--settings", "--global-settings", "-t", "--toolchains", "-Dmaven.ext.class.path"}) if (w == o || startsWith(w, o + std::string("="))) return true;
+        return false;
+    }
+    // what these write ends up in a file that something else runs. The name of a target can stand behind it.
+    if (startsWith(n, "GIT_TRACE") || n == "DEPENDENCIES_OUTPUT" || n == "SUNPRO_DEPENDENCIES" || n == "CC_PRINT_OPTIONS_FILE" || n == "CCACHE_LOGFILE" || n == "PIP_LOG") {
+        const auto all = words(v);
+        return !all.empty() && runsThere(all[0]);
+    }
     // ccache.conf lies in there and can name a program, and NuGet.Config in the other one. A folder in the build folder is new and empty.
     if (n == "CCACHE_DIR" || n == "DOTNET_CLI_HOME") return v.find("BINARY_DIR") == std::string::npos && v.find("binaryDir") == std::string::npos;
     const std::string l = lower(n);
     // npm takes them in both cases
     for (auto* o : {"script_shell", "cafile", "userconfig", "globalconfig", "registry", "node_options", "git", "prefix", "python", "node_gyp", "nodedir", "disturl", "proxy", "https_proxy"}) if (l == std::string("npm_config_") + o) return true;
     // MSBuild and dotnet take every environment variable for a property
-    if (l == "path" || l == "comspec" || l == "msbuildsdkspath" || l == "psmodulepath" || startsWith(l, "dotnet_gcpath") || startsWith(l, "dotnet_gcname") || startsWith(n, "LUA_PATH") || startsWith(n, "LUA_CPATH") || l == "msbuildenableallpropertyfunctions" || l == "appdata" || l == "userprofile" || l == "http_proxy" || l == "https_proxy" || l == "all_proxy" || packageSource(l) || startsWith(n, "DOTNET_ROOT") || startsWith(n, "LUA_INIT") || startsWith(n, "CORECLR_PROFILER_PATH") || startsWith(n, "COR_PROFILER_PATH")) return true;
+    if (l == "path" || l == "comspec" || l == "msbuildsdkspath" || l == "psmodulepath" || startsWith(l, "dotnet_gcpath") || startsWith(l, "dotnet_gcname") || startsWith(l, "complus_gcpath") || startsWith(l, "complus_gcname") || startsWith(n, "LUA_PATH") || startsWith(n, "LUA_CPATH") || l == "msbuildenableallpropertyfunctions" || l == "appdata" || l == "userprofile" || l == "http_proxy" || l == "https_proxy" || l == "all_proxy" || packageSource(l) || startsWith(n, "DOTNET_ROOT") || startsWith(n, "LUA_INIT") || startsWith(n, "CORECLR_PROFILER_PATH") || startsWith(n, "COR_PROFILER_PATH")) return true;
     if (startingProperty(l)) return true;
     return ok.count(n) || startsWith(n, "BASH_FUNC_") || startsWith(n, "GIT_CONFIG_KEY_") || startsWith(n, "GIT_CONFIG_VALUE_") || buildSetting(n);
 }
@@ -1813,7 +1835,7 @@ bool moduleProgram(const std::string& n) {
         // each of these was seen to run with CMake 4.5
         "CMAKE_UNAME", "wxWidgets_CONFIG_EXECUTABLE", "CMAKE_WXWINDOWS_WXCONFIG_EXECUTABLE", "FLTK_CONFIG_SCRIPT", "GDAL_CONFIG", "ODBC_CONFIG", "XMLRPC_C_CONFIG", "TCL_TCLSH", "GNUPLOT_EXECUTABLE", "ICOTOOL_EXECUTABLE",
         "ASPELL_EXECUTABLE", "Ice_SLICE2CPP_EXECUTABLE", "Ruby_RBENV_EXECUTABLE", "CXXTEST_PYTHON_TESTGEN_EXECUTABLE", "Matlab_MAIN_PROGRAM", "Matlab_MEXEXTENSIONS_PROG", "EnvModules_COMMAND", "_CUDA_NVCC_EXECUTABLE",
-        "CUDA_TOOLKIT_ROOT_DIR_NVCC", "KDECONFIG_EXECUTABLE", "KDE_UIC_EXECUTABLE", "SQUISH_CLIENT_EXECUTABLE"};
+        "CUDA_TOOLKIT_ROOT_DIR_NVCC", "KDECONFIG_EXECUTABLE", "KDE_UIC_EXECUTABLE", "SQUISH_CLIENT_EXECUTABLE", "CVS_EXECUTABLE", "Java_JAVADOC_EXECUTABLE"};
     return ok.count(n) > 0 || startsWith(n, "ProcessorCount_cmd_");
 }
 
@@ -1876,10 +1898,15 @@ bool shellInFlags(const std::string& t) {
 // An option for the linker that names a plugin, with -Wl, or LINKER: in front
 static bool linkerPlugin(const std::string& w, bool flags) {
     if (!flags && !startsWith(w, "-Wl,") && !startsWith(w, "LINKER:")) return false;
+    static const Words starts{"plugin", "lto_library", "load-pass-plugin", "thinlto-distributor", "thinlto-remote-compiler", "error-handling-script"}, writes{"Map", "map", "dependency-file", "reproduce", "out-implib", "output-def", "MAP", "PDB", "IMPLIB", "MANIFESTFILE"};
     for (size_t from = w.find(':') == 6 ? 7 : 0; from < w.size();) {
         const size_t e = std::min(w.find(',', from), w.size());
         const std::string one = w.substr(from, e - from);
-        if (one == "-plugin" || one == "--plugin" || one == "-lto_library" || startsWith(one, "-plugin=") || startsWith(one, "--plugin=") || startsWith(one, "--load-pass-plugin=") || startsWith(one, "--thinlto-distributor=") || startsWith(one, "--thinlto-remote-compiler=")) return true;
+        // -plugin x, --plugin=x, and /thinlto-distributor:x for the linker of LLVM that works like the one of Visual Studio
+        const size_t dash = std::min(one.find_first_not_of(one[0] == '/' ? "/" : "-"), one.size()), end = std::min(one.find_first_of("=:", dash), one.size());
+        const std::string name = one.substr(dash, end - dash);
+        if (dash && end < one.size() ? starts.count(name) > 0 || (writes.count(name) && runsThere(one.substr(end + 1))) : dash && (name == "plugin" || name == "lto_library" || (e < w.size() && starts.count(name)))) return true;
+        if (dash && end == one.size() && writes.count(name) && e < w.size() && runsThere(w.substr(e + 1, w.find(',', e + 1) - e - 1))) return true;
         if (one[0] == '@' && one.size() > 1 && !startsWith(one, "@rpath") && !startsWith(one, "@loader_path") && !startsWith(one, "@executable_path") && std::count(one.begin(), one.end(), '@') == 1) return true;
         from = e + 1;
     }
@@ -1903,43 +1930,61 @@ static bool compilerParts(const std::string& w) {
 // Options of clang and nvcc for a program or a folder with programs, as "-ccbin x" or "-ccbin=x". What comes with the system does not count,
 // and neither does the compiler that CMake has found.
 static bool compilerProgram(const std::string& w, const std::string& next, bool& two) {
-    for (std::string o : {"-ccbin", "--compiler-bindir", "-optf", "--options-file", "-ccc-install-dir", "-resource-dir", "--ptxas-path", "--cuda-path", "--rocm-path", "--hip-path", "--nvptx-arch-tool", "--amdgpu-arch-tool", "--offload-arch-tool", "-fthinlto-distributor", "-fthinlto-remote-compiler"}) {
+    for (std::string o : {"-ccbin", "--compiler-bindir", "-optf", "--options-file", "-ccc-install-dir", "-resource-dir", "--ptxas-path", "--cuda-path", "--rocm-path", "--hip-path", "--nvptx-arch-tool", "--amdgpu-arch-tool", "--offload-arch-tool", "-fthinlto-distributor", "-fthinlto-remote-compiler", "--hipspv-pass-plugin"}) {
         two = w == o;
         if (!two && !startsWith(w, o + "=")) continue;
         const std::string v = two ? next : w.substr(o.size() + 1);
         return !v.empty() && (o == "-optf" || o == "--options-file" || ownProgram(v)) && v.find("COMPILER}") == std::string::npos;
     }
-    // a finished program among the hooks of git
-    two = w == "-o" || w == "/OUT:";
-    const std::string to = two ? next : startsWith(w, "-o") || startsWith(w, "/Fe") ? w.substr(startsWith(w, "-o") ? 2 : 3) : startsWith(w, "/OUT:") ? w.substr(5) : "";
+    // a finished program among the hooks of git, or a list of files behind "evil;:" in the settings of a shell
+    std::string to;
+    for (std::string o : {"-o", "--output", "-MF", "-MJ", "-aux-info", "-dumpdir", "--serialize-diagnostics", "/OUT:", "/Fe", "/Fo", "/Fd", "/Fa", "/Fm", "/FR"}) {
+        two = w == o;
+        if (two || startsWith(w, o)) to = two ? next : w.substr(o.size() + (w[o.size()] == '=' || w[o.size()] == ':' ? 1 : 0));
+        if (!to.empty()) break;
+    }
     return !to.empty() && runsThere(to);
 }
 
 std::vector<std::string> loadingOptions(const std::string& text, bool flags) {
     std::vector<std::string> out;
-    const bool any = text.find("-f") != std::string::npos || text.find("-wrapper") != std::string::npos || text.find("-load") != std::string::npos || text.find("plugin") != std::string::npos || text.find("-ld-path") != std::string::npos || text.find("-lto_library") != std::string::npos || text.find("-lto-library") != std::string::npos;
-    if (!any && !(flags && (text.find_first_of("@B") != std::string::npos || text.find("specs") != std::string::npos || text.find("--") != std::string::npos || text.find("-cc") != std::string::npos || text.find("-optf") != std::string::npos
-        || text.find("-resource-dir") != std::string::npos || text.find("hook") != std::string::npos || text.find("Qlocation") != std::string::npos))) return out;
+    // most texts have none of these. For flags no such list is kept, twice an option was missing in it.
+    if (!flags && text.find("-f") == std::string::npos && text.find("-wrapper") == std::string::npos && text.find("-load") == std::string::npos && text.find("plugin") == std::string::npos && text.find("-ld-path") == std::string::npos && text.find("-lto") == std::string::npos
+        && text.find("-Wl,") == std::string::npos && text.find("LINKER:") == std::string::npos && text.find("-Xlinker") == std::string::npos && text.find("--for-linker") == std::string::npos) return out;
     std::string line = text;
     if (flags) std::replace(line.begin(), line.end(), ';', ' ');
     for (size_t at; (at = line.find("SHELL:")) != std::string::npos;) line.erase(at, 6);
     const auto all = words(line);
     for (size_t i = 0; i < all.size(); ++i) {
         std::string w = all[i];
+        // -Xlinker a -Xlinker b and --for-linker=a --for-linker=b are -Wl,a,b
+        auto handsOn = [](const std::string& x) { return x == "-Xlinker" || x == "--for-linker" || startsWith(x, "--for-linker="); };
+        if (handsOn(w)) {
+            std::string one = "-Wl", shown;
+            for (; i < all.size() && handsOn(all[i]); ++i) {
+                shown += (shown.empty() ? "" : " ") + all[i];
+                const size_t eq = all[i].find('=');
+                if (eq != std::string::npos) one += "," + all[i].substr(eq + 1);
+                else if (i + 1 < all.size()) { one += "," + all[++i]; shown += " " + all[i]; }
+            }
+            --i;
+            if (linkerPlugin(one, flags)) out.push_back(shown);
+            continue;
+        }
         // $<$<CONFIG:Debug>:-Bfolder>
         if (flags && startsWith(w, "$<")) for (auto* p : {":-", ":@"}) if (const size_t at = w.rfind(p); at != std::string::npos) {
             w = w.substr(at + 1, w.find('>', at) - at - 1);
             break;
         }
         if (w.empty()) continue;
-        if ((linkerPlugin(w, flags) && !(i && all[i - 1] == "-Xlinker")) || (flags && w == "-B")) { out.push_back(all[i] + ((w.back() == 'n' || w == "-B" || w == "-lto_library") && i + 1 < all.size() ? " " + all[i + 1] : "")); continue; }
+        if ((linkerPlugin(w, flags)) || (flags && w == "-B")) { out.push_back(all[i] + ((w.back() == 'n' || w == "-B" || w == "-lto_library") && i + 1 < all.size() ? " " + all[i + 1] : "")); continue; }
         if (flags && compilerParts(w)) { out.push_back(all[i]); continue; }
         if (bool two = false; flags && compilerProgram(w, i + 1 < all.size() ? all[i + 1] : "", two)) { out.push_back(w + (two ? " " + all[i + 1] : "")); continue; }
         // "--config Release" belongs to cmake --build
         if (flags && (w == "--config" || w == "-specs" || w == "--specs") && i + 1 < all.size() && all[i + 1].find_first_of("./") != std::string::npos) { out.push_back(w + " " + all[i + 1]); continue; }
-        if (endsWith(w, "analyze:plugin") || w == "-wrapper" || (flags && w == "-lto-library") || ((w == "-load" || w == "-plugin" || w == "-lto_library") && i && (all[i - 1] == "-Xclang" || all[i - 1] == "-Xlinker"))) {
+        if (endsWith(w, "analyze:plugin") || w == "-wrapper" || (flags && w == "-lto-library") || (w == "-load" && i && all[i - 1] == "-Xclang")) {
             std::string o = w;
-            for (size_t k = i + 1; k < all.size() && k < i + 3; ++k) { o += " " + all[k]; if (all[k] != "-Xclang" && all[k] != "-Xlinker") break; }
+            for (size_t k = i + 1; k < all.size() && k < i + 3; ++k) { o += " " + all[k]; if (all[k] != "-Xclang") break; }
             out.push_back(o);
             continue;
         }

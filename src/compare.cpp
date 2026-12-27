@@ -11,11 +11,12 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 #include "text.hpp"
 
-static const struct {
-    const char* tail;
+static constexpr struct {
+    std::string_view tail;
     FileType type;
 } known[] = {{".vcxproj", FileType::msbuild}, {".csproj", FileType::msbuild}, {".vbproj", FileType::msbuild}, {".fsproj", FileType::msbuild}, {".proj", FileType::msbuild},
     {".props", FileType::msbuild}, {".targets", FileType::msbuild}, {".vcxitems", FileType::msbuild},
@@ -34,7 +35,7 @@ FileType fileType(const std::string& path) {
     // only when it brings lines for a project, see projectInCode()
     if (endsWith(p, ".cs")) return FileType::msbuild;
     for (auto& k : known)
-        if (endsWith(p, k.tail)) return k.type;
+        if (!p.empty() && p.back() == k.tail.back() && endsWith(p, k.tail)) return k.type;
     // "dotnet build" takes any ending with proj
     if (endsWith(p, "proj") && p.rfind('.') != std::string::npos && p.find('/', p.rfind('.')) == std::string::npos) return FileType::msbuild;
     // CMakePresets.json can include files of any name, most say what they are
@@ -45,13 +46,14 @@ FileType fileType(const std::string& path) {
     // A_UPL_Android.xml, and the scripts of BuildGraph, which lie in a folder Build in most cases
     if (endsWith(name, ".xml") && (name.find("_upl_") != std::string::npos || name.find("graph") != std::string::npos || ("/" + p).find("/build/") != std::string::npos)) return FileType::unreal;
     if (name == "global.json") return FileType::globaljson;
+    if (name == ".env") return FileType::tasks;
     if (endsWith(name, ".launch") && ("/" + p).find("/.externaltoolbuilders/") != std::string::npos) return FileType::msbuild;
     // one for a certain version of Swift wins over the plain one
     if (name == "package.swift" || (startsWith(name, "package@swift-") && endsWith(name, ".swift"))) return FileType::swiftpackage;
     return FileType::none;
 }
 
-bool buildFile(const std::string& path) { return fileType(path) != FileType::none && !endsWith(lower(path), ".cs"); }
+bool buildFile(const std::string& path) { return fileType(path) != FileType::none && !(path.size() > 2 && endsWith(lower(std::string_view(path).substr(path.size() - 3)), ".cs")); }
 
 bool olderProject(const std::string& path) {
     const std::string l = lower(path);
@@ -61,13 +63,14 @@ bool olderProject(const std::string& path) {
 
 std::vector<std::string> buildFilePatterns() {
     std::vector<std::string> out;
-    for (auto& k : known) out.push_back(std::string("*") + k.tail);
+    for (auto& k : known) out.push_back("*" + std::string(k.tail));
     out.push_back("*proj");
     out.push_back("*preset*.json");
     out.push_back("*_upl_*.xml");
     out.push_back("*graph*.xml");
     out.push_back("*build/*.xml");
     out.push_back("*global.json");
+    out.push_back("*.env");
     out.push_back("*.externaltoolbuilders/*.launch");
     out.push_back("*packages.*lock.json");
     out.push_back("*package.swift");
@@ -141,6 +144,7 @@ Extracted extract(const std::string& path, const std::string& raw) {
         case FileType::swiftsources: return extractSwiftSources(*text);
         case FileType::vcpkg: return extractVcpkg(path, *text);
         case FileType::tasks: {
+            if (endsWith(lower(path), ".env")) return extractEnvironment(*text);
             if (endsWith(lower(path), "launch.json") || endsWith(lower(path), "launch.vs.json")) return extractLaunch(*text);
             out = extractTasks(*text);
             if (!endsWith(lower(path), ".code-workspace") || !out.error.empty()) return out;
@@ -353,9 +357,9 @@ std::string dataEnding(const std::string& v) {
 using Targets = std::set<std::string>;
 Targets ownTargets(const Project& p) {
     Targets out;
-    for (int f = 0; f < static_cast<int>(p.size()); ++f) if (fileType(p.path(f)) == FileType::cmake)
-        for (auto& [n, vs] : p.read(f).vars.all()) for (auto* what : {"SOURCES/", "LIBRARY/"}) if (startsWith(n, what)) {
-            const std::string t = n.substr(8);
+    for (int f = 0; f < static_cast<int>(p.size()); ++f) if (p.typeOf(f) == FileType::cmake)
+        for (auto* what : {"SOURCES/", "LIBRARY/"}) for (auto it = p.read(f).vars.all().lower_bound(what); it != p.read(f).vars.all().end() && startsWith(it->first, what); ++it) {
+            const std::string t = it->first.substr(8);
             if (!t.empty() && t[0] != '-' && std::all_of(t.begin(), t.end(), [](unsigned char x) { return std::isalnum(x) || x == '_' || x == '-'; })) out.insert(t);
         }
     return out;
@@ -604,22 +608,21 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         std::vector<Command> was, now;
     };
     std::vector<Pair> pairs;
+    std::set<int> old;
+    for (auto& t : touchedOld) old.insert(was.find(t));
+    const std::vector<bool> sees = now.seeing(touched), saw = was.seeing(old);
     const bool preset = std::any_of(changes.begin(), changes.end(), [](const FileChange& c) { return fileType(c.before) == FileType::presets || fileType(c.after) == FileType::presets; });
     std::map<std::string, Command> hits;
     std::map<std::vector<std::string>, Command> libraries;
     for (int f = 0; f < static_cast<int>(now.size()); ++f) {
         const std::string& path = now.path(f);
         if (bad.count(path)) continue;
-        bool look = touched.count(f) > 0 || (preset && (fileType(path) == FileType::cmake || fileType(path) == FileType::tasks));
+        bool look = touched.count(f) > 0 || (preset && (now.typeOf(f) == FileType::cmake || now.typeOf(f) == FileType::tasks));
         const bool any = !now.read(f).commands.empty() || !now.read(f).calls.empty();
         if (!look && any && !changes.empty()) {
-            const auto& s = now.seen(f);
-            look = now.enteredFrom(f, touched) || std::any_of(touched.begin(), touched.end(), [&](int t) { return s.count(t) > 0; });
+            look = now.enteredFrom(f, touched) || sees[static_cast<size_t>(f)];
             if (!look && !touchedOld.empty())
-                if (const int o = was.find(path); o >= 0) {
-                    const auto& q = was.seen(o);
-                    look = std::any_of(touchedOld.begin(), touchedOld.end(), [&](const std::string& t) { return q.count(was.find(t)) > 0; });
-                }
+                if (const int o = was.find(path); o >= 0) look = saw[static_cast<size_t>(o)];
         }
         if (!look && (!any || scripts.empty())) continue;
         Pair p;
@@ -829,7 +832,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
 
     // the same for its versions, wherever they are written
     // Package.resolved has the version that was taken, a project the ones that would do
-    auto versionKey = [](const Project& p, int f, const Package& x) { return x.key() + (fileType(p.path(f)) == FileType::swiftpins ? "\x1fpin" : ""); };
+    auto versionKey = [](const Project& p, int f, const Package& x) { return x.key() + (p.typeOf(f) == FileType::swiftpins ? "\x1fpin" : ""); };
     using Versions = std::map<std::string, std::set<std::string>>;
     auto versions = [&](Project& p, int f, bool tools) {
         Versions out;

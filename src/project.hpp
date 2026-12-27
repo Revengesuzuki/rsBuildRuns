@@ -70,10 +70,13 @@ public:
         return false;
     }
     const std::string& path(int f) const { return files[static_cast<size_t>(f)].path; }
+    FileType typeOf(int f) const { return types[static_cast<size_t>(f)]; }
     const Extracted& read(int f) const { return *files[static_cast<size_t>(f)].read; }
 
     // Files whose variables this one can see, itself not included
-    const std::set<int>& seen(int file);
+    const std::vector<bool>& seen(int file);
+    // Files that can see one of these, and these themselves
+    std::vector<bool> seeing(const std::set<int>& these) const;
     // Everything the text depends on. With program only what decides which program runs, not its arguments.
     Values behind(int file, const std::string& text, bool program = false);
     // What decides whether this command runs at all: the conditions around it and around the files that bring its file in
@@ -92,11 +95,11 @@ public:
 
 private:
     void connect();
-    const std::set<int>& included(int file);
+    void spread(const std::vector<std::vector<int>>& to, std::vector<bool>& found, std::vector<int> todo) const;
     std::vector<int> target(int from, const std::string& name) const;
     int below(int from, const std::string& folder) const;
     std::string asked(int file, const std::string& condition) const;
-    std::vector<Value> lookup(int file, const std::string& name);
+    const std::vector<Value>& lookup(int file, const std::string& name);
     std::string unresolved(int file, const std::string& text, std::set<std::string>& done, const Function* fn);
     std::vector<Value> inside(int file, const Function& fn, const std::string& name) const;
     bool keywords(int file, const Function& fn, Keywords& k) const;
@@ -112,11 +115,14 @@ private:
     void judge(int file, Command& c, const Wrappers& w);
 
     std::vector<Snapshot::File> files;
+    std::vector<FileType> types;
     std::shared_ptr<const std::vector<std::string>> others;
     std::vector<std::string> lookedAt;  // those of the others that lie in a bin folder, and .pc files
     std::set<std::string> asksFor;  // what some find_program asks for
     std::unordered_map<std::string, int> byPath;
     std::unordered_map<std::string, std::vector<int>> byName;  // last part of the path, lower case
+    std::unordered_map<std::string, std::vector<int>> byPlace;  // folder and last part, the last part in lower case
+    std::unordered_map<std::string, std::vector<int>> byTwo;   // the last two parts, lower case
     std::vector<std::vector<int>> includes, users;             // users: who includes it, or its parent folder
     struct Entry {
         int from = -1, line = 0;
@@ -124,7 +130,7 @@ private:
         std::string targets = {};  // when only these are asked for
     };
     std::vector<std::vector<Entry>> entries;  // where a file is brought in, and when
-    std::vector<std::unique_ptr<std::set<int>>> seenCache, includedCache;
+    std::vector<std::vector<bool>> seenCache;
     std::map<FileType, std::unordered_map<std::string, std::vector<int>>> sets;  // variable to the files that set it
     std::unordered_map<std::string, std::vector<Value>> cache, given;  // given: by a preset
     std::vector<std::unordered_map<std::string, std::vector<Value>>> looked;
@@ -134,6 +140,8 @@ private:
         const Function* function;
         int file;
         std::string to;
+        // the same with the values of its variables, and the names that are left in it. Set by landings().
+        std::set<std::string> starts = {}, names = {};
     };
     std::map<std::string, std::vector<Put>> putsFiles;
     void passOn();
