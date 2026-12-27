@@ -146,6 +146,7 @@ Extracted extractUnreal(const std::string& text);
 Extracted extractUnrealXml(const std::string& path, const std::string& text);
 Extracted extractTasks(const std::string& text);
 Extracted extractLaunch(const std::string& text);
+Extracted extractEnvironment(const std::string& text);  // .env
 // One configuration for the debugger of VS Code or Visual Studio: what it starts apart from the program that is debugged
 struct Debugger {
     struct Part {

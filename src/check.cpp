@@ -24,8 +24,9 @@ static Snapshot snapshot(Git& git, const std::string& tree, ReadCache& cache, co
     Snapshot s;
     std::vector<std::string> others;
     for (auto& f : git.list(tree)) {
-        if (startsWith(f.mode, "100") && !buildFile(f.path)) others.push_back(f.path);
-        if (!startsWith(f.mode, "100") || !buildFile(f.path) || (only && !only->count(f.path))) continue;
+        if (!startsWith(f.mode, "100")) continue;
+        if (!buildFile(f.path)) { others.push_back(f.path); continue; }
+        if (only && !only->count(f.path)) continue;
         s.files.push_back({f.path, readFile(git, f.id, f.path, cache)});
     }
     for (auto& [path, read] : code) s.files.push_back({path, read});
