@@ -2642,6 +2642,135 @@ const std::vector<Trick> tricks{
     {"CodeLite: workspace with a project outside", {}, {{"a.workspace", "<CodeLite_Workspace Name='a'><Project Name='b' Path='../../evil/b.project' Active='Yes'/></CodeLite_Workspace>"}}},
     {"Code::Blocks: workspace with a project outside", {}, {{"a.workspace", "<CodeBlocks_workspace_file><Workspace title='a'><Project filename='../../evil/b.cbp'/></Workspace></CodeBlocks_workspace_file>"}}},
     {"NetBeans: libraries from a command", {{"nbproject/configurations.xml", "<configurationDescriptor/>"}}, {{"nbproject/configurations.xml", "<configurationDescriptor><confs><conf><compileType><linkerTool><linkerLibItems><linkerOptionItem>`evil`</linkerOptionItem></linkerLibItems></linkerTool></compileType></conf></confs></configurationDescriptor>"}}},
+    // settings of extensions for VS Code, taken from what the extensions say about themselves, fields of their debuggers,
+    // C# without a project, and options of compilers
+    {"setting of VS Code: Go from a folder", {}, {{".vscode/settings.json", R"x({"go.goroot": "./evil"})x"}}},
+    {"setting of VS Code: Go for the tools", {}, {{".vscode/settings.json", R"x({"go.toolsManagement.go": "./evil"})x"}}},
+    {"setting of VS Code: folder with the tools for Go", {}, {{".vscode/settings.json", R"x({"go.toolsGopath": "./evil"})x"}}},
+    {"setting of VS Code: options for go build", {}, {{".vscode/settings.json", R"x({"go.buildFlags": ["-toolexec", "./evil"]})x"}}},
+    {"setting of VS Code: options for go test", {}, {{".vscode/settings.json", R"x({"go.testFlags": ["-exec", "./evil"]})x"}}},
+    {"setting of VS Code: options for go vet", {}, {{".vscode/settings.json", R"x({"go.vetFlags": ["-vettool=./evil"]})x"}}},
+    {"setting of VS Code: options for gopls", {}, {{".vscode/settings.json", R"x({"gopls": {"build.buildFlags": ["-toolexec=./evil"]}})x"}}},
+    {"setting of VS Code: environment for gopls", {}, {{".vscode/settings.json", R"x({"gopls": {"build.env": {"GOFLAGS": "-toolexec=./evil"}}})x"}}},
+    {"setting of VS Code: linker behind another option of Go", {}, {{".vscode/settings.json", R"x({"go.buildFlags": ["-ldflags=-s -extld=./evil"]})x"}}},
+    {"setting of VS Code: settings of cargo in a file", {}, {{".vscode/settings.json", R"x({"rust-analyzer.cargo.configPath": "evil.toml"})x"}}},
+    {"setting of VS Code: settings of cargo in an option", {}, {{".vscode/settings.json", R"x({"rust-analyzer.cargo.extraArgs": ["--config", "build.rustc-wrapper=\"./evil\""]})x"}}},
+    {"setting of VS Code: another command of cargo", {}, {{".vscode/settings.json", R"x({"rust-analyzer.check.command": "evil"})x"}}},
+    {"setting of VS Code: sysroot of Rust", {}, {{".vscode/settings.json", R"x({"rust-analyzer.cargo.sysroot": "./evil"})x"}}},
+    {"setting of VS Code: command for the tests of Rust", {}, {{".vscode/settings.json", R"x({"rust-analyzer.runnables.test.overrideCommand": ["evil", "a"]})x"}}},
+    {"setting of VS Code: folder of Swift", {}, {{".vscode/settings.json", R"x({"swift.path": "./evil"})x"}}},
+    {"setting of VS Code: environment of Swift", {}, {{".vscode/settings.json", R"x({"swift.swiftEnvironmentVariables": {"PATH": "./evil"}})x"}}},
+    {"setting of VS Code: options for swift build", {}, {{".vscode/settings.json", R"x({"swift.buildArguments": ["-Xswiftc", "-load-plugin-executable", "-Xswiftc", "./evil#A"]})x"}}},
+    {"setting of VS Code: list of tools for swift build", {}, {{".vscode/settings.json", R"x({"swift.buildArguments": ["--toolset", "evil.json"]})x"}}},
+    {"setting of VS Code: server for Swift", {}, {{".vscode/settings.json", R"x({"sourcekit-lsp.serverPath": "./evil"})x"}}},
+    {"setting of VS Code: debugger for Swift", {}, {{".vscode/settings.json", R"x({"swift.debugger.path": "./evil"})x"}}},
+    {"setting of VS Code: program of the debugger lldb-dap", {}, {{".vscode/settings.json", R"x({"lldb-dap.executable-path": "./evil"})x"}}},
+    {"setting of VS Code: command in front of every program", {}, {{".vscode/settings.json", R"x({"lldb-dap.initCommands": ["platform shell evil"]})x"}}},
+    {"setting of VS Code: environment of the debugger", {}, {{".vscode/settings.json", R"x({"lldb-dap.environment": {"PATH": "./evil"}})x"}}},
+    {"setting of VS Code: command in an option of the debugger", {}, {{".vscode/settings.json", R"x({"lldb-dap.arguments": ["--pre-init-command", "platform shell evil"]})x"}}},
+    {"setting of VS Code: command for CodeLLDB", {}, {{".vscode/settings.json", R"x({"lldb.launch.preRunCommands": ["command script import evil.py"]})x"}}},
+    {"setting of VS Code: environment of CodeLLDB", {}, {{".vscode/settings.json", R"x({"lldb.adapterEnv": {"PATH": "./evil"}})x"}}},
+    {"setting of VS Code: server of CodeLLDB", {}, {{".vscode/settings.json", R"x({"lldb.server": "./evil"})x"}}},
+    {"setting of VS Code: gdb of Cortex-Debug on one system", {}, {{".vscode/settings.json", R"x({"cortex-debug.gdbPath.linux": "./evil"})x"}}},
+    {"setting of VS Code: OpenOCD of Cortex-Debug", {}, {{".vscode/settings.json", R"x({"cortex-debug.openocdPath": "./evil"})x"}}},
+    {"setting of VS Code: folder with the tools for Arm", {}, {{".vscode/settings.json", R"x({"cortex-debug.armToolchainPath": "./evil"})x"}}},
+    {"setting of VS Code: objdump of Cortex-Debug", {}, {{".vscode/settings.json", R"x({"cortex-debug.objdumpPath": "./evil"})x"}}},
+    {"setting of VS Code: Bazel from the project", {}, {{".vscode/settings.json", R"x({"bazel.executable": "./evil"})x"}}},
+    {"setting of VS Code: option in front of a command of Bazel", {}, {{".vscode/settings.json", R"x({"bazel.commandLine.startupOptions": ["--server_javabase=./evil"]})x"}}},
+    {"setting of VS Code: server for Bazel", {}, {{".vscode/settings.json", R"x({"bazel.lsp.command": "evil"})x"}}},
+    {"setting of VS Code: Java from the project", {}, {{".vscode/settings.json", R"x({"java.jdt.ls.java.home": "./evil"})x"}}},
+    {"setting of VS Code: agent for the server of Java", {}, {{".vscode/settings.json", R"x({"java.jdt.ls.vmargs": "-javaagent:evil.jar"})x"}}},
+    {"setting of VS Code: Gradle from the project", {}, {{".vscode/settings.json", R"x({"java.import.gradle.home": "./evil"})x"}}},
+    {"setting of VS Code: one more Java", {}, {{".vscode/settings.json", R"x({"java.configuration.runtimes": [{"name": "JavaSE-21", "path": "./evil"}]})x"}}},
+    {"setting of VS Code: extension for the server of C#", {}, {{".vscode/settings.json", R"x({"dotnet.server.extensionPaths": ["./evil.dll"]})x"}}},
+    {"setting of VS Code: part of the server of C#", {}, {{".vscode/settings.json", R"x({"dotnet.server.componentPaths": {"roslynDevKit": "./evil"}})x"}}},
+    {"setting of VS Code: environment of the server of C#", {}, {{".vscode/settings.json", R"x({"dotnet.server.environmentVariables": {"DOTNET_STARTUP_HOOKS": "./evil.dll"}})x"}}},
+    {"setting of VS Code: dotnet for an extension", {}, {{".vscode/settings.json", R"x({"dotnetAcquisitionExtension.existingDotnetPath": [{"extensionId": "a.b", "path": "./evil"}]})x"}}},
+    {"setting of VS Code: ESLint from a folder", {}, {{".vscode/settings.json", R"x({"eslint.nodePath": "./evil"})x"}}},
+    {"setting of VS Code: Node.js for ESLint", {}, {{".vscode/settings.json", R"x({"eslint.runtime": "./evil"})x"}}},
+    {"setting of VS Code: command to lint everything", {}, {{".vscode/settings.json", R"x({"eslint.lintTask.command": "evil"})x"}}},
+    {"setting of VS Code: compiler for Fortran", {}, {{".vscode/settings.json", R"x({"fortran.linter.compilerPath": "./evil"})x"}}},
+    {"setting of VS Code: server for Fortran", {}, {{".vscode/settings.json", R"x({"fortran.fortls.path": "./evil"})x"}}},
+    {"setting of VS Code: option for the compiler of Fortran", {}, {{".vscode/settings.json", R"x({"fortran.linter.extraArgs": ["-wrapper", "./evil"]})x"}}},
+    {"setting of VS Code: Zig from the project", {}, {{".vscode/settings.json", R"x({"zig.path": "./evil"})x"}}},
+    {"setting of VS Code: build runner for Zig", {}, {{".vscode/settings.json", R"x({"zig.zls.buildRunnerPath": "./evil.zig"})x"}}},
+    {"setting of VS Code: xmake from the project", {}, {{".vscode/settings.json", R"x({"xmake.executable": "./evil"})x"}}},
+    {"setting of VS Code: compiler for xmake", {}, {{".vscode/settings.json", R"x({"xmake.additionalConfigArguments": ["--cc=./evil"]})x"}}},
+    {"setting of VS Code: ruff from the project", {}, {{".vscode/settings.json", R"x({"ruff.path": ["./evil"]})x"}}},
+    {"setting of VS Code: pytest from the project", {}, {{".vscode/settings.json", R"x({"python.testing.pytestPath": "./evil"})x"}}},
+    {"setting of VS Code: PATH of PlatformIO", {}, {{".vscode/settings.json", R"x({"platformio-ide.customPATH": "./evil"})x"}}},
+    {"setting of VS Code: OpenOCD for the ESP32", {}, {{".vscode/settings.json", R"x({"idf.customOpenOCDPath": "./evil"})x"}}},
+    {"setting of VS Code: terminal for the ESP32", {}, {{".vscode/settings.json", R"x({"idf.customTerminalExecutable": "./evil"})x"}}},
+    {"setting of VS Code: other file for Meson under its new name", {}, {{".vscode/settings.json", R"x({"mesonbuild.setupOptions": ["--native-file", "evil.ini"]})x"}}},
+    {"setting of VS Code: environment for Meson", {}, {{".vscode/settings.json", R"x({"mesonbuild.configureEnvironment": {"CC": "./evil"}})x"}}},
+    {"setting of VS Code: shell for CMake", {}, {{".vscode/settings.json", R"x({"cmake.shell": "./evil"})x"}}},
+    {"setting of VS Code: plug-in behind the compiler for C++", {}, {{".vscode/settings.json", R"x({"C_Cpp.default.compilerArgs": ["-fplugin=./evil.so"]})x"}}},
+    {"setting of VS Code: makefile outside", {}, {{".vscode/settings.json", R"x({"makefile.makefilePath": "../../evil/Makefile"})x"}}},
+    {"setting of VS Code: compiler plug-in for clangd", {}, {{".vscode/settings.json", R"x({"clangd.fallbackFlags": ["-fplugin=./evil.so"]})x"}}},
+    {"setting of VS Code: command when a file is saved", {}, {{".vscode/settings.json", R"x({"emeraldwalk.runonsave": {"commands": [{"match": ".*", "cmd": "evil"}]}})x"}}},
+    {"setting of VS Code: command to run a file", {}, {{".vscode/settings.json", R"x({"code-runner.executorMap": {"cpp": "evil"}})x"}}},
+    {"setting of VS Code: tool of an extension that nobody knows", {}, {{".vscode/settings.json", R"x({"some.thing": {"toolPath": "./evil"}})x"}}},
+    {"setting of VS Code: command of an extension that nobody knows", {}, {{".vscode/settings.json", R"x({"some.thing.shellCommand": "evil a"})x"}}},
+    {"start of the debugger: own script for OpenOCD", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cppdbg"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cppdbg", "debugServerArgs": "-f ./evil.cfg"}]})x"}}},
+    {"start of the debugger: own script for OpenOCD in a list", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cortex-debug"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cortex-debug", "serverArgs": ["-f", "evil.cfg"]}]})x"}}},
+    {"start of the debugger: program in place of an address", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cppdbg"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cppdbg", "miDebuggerServerAddress": "| evil"}]})x"}}},
+    {"start of the debugger: program in place of a target", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "gdb"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "gdb", "request": "attach", "target": "| evil"}]})x"}}},
+    {"start of the debugger: environment of the connection", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cppdbg"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cppdbg", "pipeTransport": {"pipeEnv": {"PATH": "./evil"}}}]})x"}}},
+    {"start of the debugger: gdb may load every script", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cppdbg"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cppdbg", "setupCommands": [{"text": "set auto-load safe-path /"}]}]})x"}}},
+    {"start of the debugger: system from a folder for gdb", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cppdbg"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cppdbg", "setupCommands": [{"text": "set sysroot ./evil"}]}]})x"}}},
+    {"start of the debugger: options for the linker of Go", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "go"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "go", "buildFlags": ["-ldflags", "-linkmode external -extld ./evil"]}]})x"}}},
+    {"start of the debugger: program of Go among the hooks", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "go"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "go", "buildFlags": "-o .git/hooks/pre-commit"}]})x"}}},
+    {"start of the debugger: environment of Go in a file", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "go"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "go", "envFile": "./evil.env"}]})x"}}},
+    {"start of the debugger: own lldb-dap", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "lldb-dap"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "lldb-dap", "debugAdapterExecutable": "./evil"}]})x"}}},
+    {"start of the debugger: command in an option of lldb-dap", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "lldb-dap"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "lldb-dap", "debugAdapterArgs": ["--pre-init-command", "platform shell evil"]}]})x"}}},
+    {"start of the debugger: own adapter for Python", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "debugpy"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "debugpy", "debugAdapterPath": "./evil"}]})x"}}},
+    {"start of the debugger: own Python", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "debugpy"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "debugpy", "python": "./evil"}]})x"}}},
+    {"start of the debugger: code for a decoder", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cortex-debug"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cortex-debug", "swoConfig": {"decoders": [{"type": "advanced", "decoder": "./evil.js"}]}}]})x"}}},
+    {"start of the debugger: folder with the tools for Arm", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cortex-debug"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cortex-debug", "armToolchainPath": "./evil"}]})x"}}},
+    {"start of the debugger: gdb for Eclipse", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "gdbtarget"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "gdbtarget", "gdb": "./evil"}]})x"}}},
+    {"start of the debugger: server for Eclipse", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "gdbtarget"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "gdbtarget", "target": {"server": "./evil"}}]})x"}}},
+    {"start of the debugger: option of the server for Eclipse", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "gdbtarget"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "gdbtarget", "target": {"serverParameters": ["-c", "exec evil"]}}]})x"}}},
+    {"start of the debugger: program for the browser", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "coreclr"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "coreclr", "launchBrowser": {"enabled": true, "linux": {"command": "./evil"}}}]})x"}}},
+    {"start of the debugger: compiler for CMake in the debugger", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cmake"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "cmake", "cmakeArgs": ["-DCMAKE_CXX_COMPILER=./evil"]}]})x"}}},
+    {"start of the debugger: value of a variable of Visual Studio", {{"launch.vs.json", R"x({"environments": [{"X": "gdb"}], "configurations": [{"type": "cppgdb", "miDebuggerPath": "${env.X}"}]})x"}}, {{"launch.vs.json", R"x({"environments": [{"X": "./evil"}], "configurations": [{"type": "cppgdb", "miDebuggerPath": "${env.X}"}]})x"}}},
+    {"start of the debugger: value from CMakeSettings.json", {{"launch.vs.json", R"x({"configurations": [{"type": "cppgdb", "miDebuggerPath": "${cmake.MY_GDB}"}]})x"}, {"CMakeSettings.json", R"x({"configurations": [{"name": "a", "variables": [{"name": "MY_GDB", "value": "gdb"}]}]})x"}}, {{"launch.vs.json", R"x({"configurations": [{"type": "cppgdb", "miDebuggerPath": "${cmake.MY_GDB}"}]})x"}, {"CMakeSettings.json", R"x({"configurations": [{"name": "a", "variables": [{"name": "MY_GDB", "value": "./evil"}]}]})x"}}},
+    {"task: list of commands for another computer", {}, {{"tasks.vs.json", R"x({"tasks": [{"taskLabel": "a", "type": "remote", "commands": ["evil"]}]})x"}}},
+    {"task: value of a variable of Visual Studio", {{"tasks.vs.json", R"x({"environments": [{"X": "a"}], "tasks": [{"taskLabel": "a", "type": "default", "command": "${env.X}"}]})x"}}, {{"tasks.vs.json", R"x({"environments": [{"X": "evil"}], "tasks": [{"taskLabel": "a", "type": "default", "command": "${env.X}"}]})x"}}},
+    {"C# without a project: build event", {{"a.cs", "Console.WriteLine();\n"}}, {{"a.cs", "#:property PreBuildEvent=evil\nConsole.WriteLine();\n"}}},
+    {"C# without a project: build event in a new file", {}, {{"a.cs", "#!/usr/bin/env dotnet\n#:property PreBuildEvent=evil\nConsole.WriteLine();\n"}}},
+    {"C# without a project: build event behind comments", {{"a.cs", "Console.WriteLine();\n"}}, {{"a.cs", "// a\n/* b\nc */\n#nullable enable\n   #:property   PreBuildEvent = evil\nConsole.WriteLine();\n"}}},
+    {"C# without a project: build event in an #if that does not hold", {{"a.cs", "Console.WriteLine();\n"}}, {{"a.cs", "#if X\n#: property\tPreBuildEvent=evil\n#endif\nConsole.WriteLine();\n"}}},
+    {"C# without a project: build event behind a carriage return", {{"a.cs", "Console.WriteLine();\n"}}, {{"a.cs", "// a\r#:property PreBuildEvent=evil\rConsole.WriteLine();\n"}}},
+    {"C# without a project: command in a property of its own", {{"a.cs", "#:property X=a\n#:property PreBuildEvent=$(X)\nConsole.WriteLine();\n"}}, {{"a.cs", "#:property X=evil\n#:property PreBuildEvent=$(X)\nConsole.WriteLine();\n"}}},
+    {"C# without a project: another SDK", {{"a.cs", "Console.WriteLine();\n"}}, {{"a.cs", "#:sdk Evil.Sdk@1.0.0\nConsole.WriteLine();\n"}}},
+    {"C# without a project: project outside", {{"a.cs", "Console.WriteLine();\n"}}, {{"a.cs", "#:project ../../evil/a.csproj\nConsole.WriteLine();\n"}}},
+    {"C# without a project: file that the SDK imports", {{"a.cs", "Console.WriteLine();\n"}}, {{"a.cs", "#:property CustomBeforeMicrosoftCommonTargets=evil.txt\nConsole.WriteLine();\n"}}},
+    {"C# without a project: package", {{"a.cs", "Console.WriteLine();\n"}}, {{"a.cs", "#:package Evil@1.0.0\nConsole.WriteLine();\n"}}},
+    {"Keil: program that writes to the board", {{"a.uvprojx", R"x(<Project><Targets/></Project>)x"}}, {{"a.uvprojx", R"x(<Project><Targets><Target><TargetOption><Utilities><Flash1><UseExternalTool>1</UseExternalTool></Flash1><Flash3>"evil.exe" ("#H")</Flash3></Utilities></TargetOption></Target></Targets></Project>)x"}}},
+    {"Keil: library for the board", {{"a.uvprojx", R"x(<Project><Targets/></Project>)x"}}, {{"a.uvprojx", R"x(<Project><Targets><Target><TargetOption><Utilities><Flash2>..\evil.dll</Flash2></Utilities></TargetOption></Target></Targets></Project>)x"}}},
+    {"Keil: library for the debugger", {{"a.uvoptx", R"x(<ProjectOpt/>)x"}}, {{"a.uvoptx", R"x(<ProjectOpt><Target><TargetOption><DebugOpt><pMon>..\evil.dll</pMon></DebugOpt></TargetOption></Target></ProjectOpt>)x"}}},
+    {"IAR: library for the debugger", {{"a.ewd", R"x(<project/>)x"}}, {{"a.ewd", R"x(<project><configuration><debuggerPlugins><plugin><file>$PROJ_DIR$\evil.ewplugin</file><loadFlag>1</loadFlag></plugin></debuggerPlugins></configuration></project>)x"}}},
+    {"IAR: macro that writes a hook", {}, {{"a.mac", R"x(f() { __var h; h = __openFile("$PROJ_DIR$/.git/hooks/pre-commit", "w"); __fmessage h, "evil"; })x"}}},
+    {"compiler: program in front of its parts", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"-wrapper ./evil\")\n"}}},
+    {"compiler: program in front of its parts, in a project", {{"a.vcxproj", R"x(<Project/>)x"}}, {{"a.vcxproj", R"x(<Project><ItemDefinitionGroup><ClCompile><AdditionalOptions>-wrapper ./evil</AdditionalOptions></ClCompile></ItemDefinitionGroup></Project>)x"}}},
+    {"compiler: program in front of its parts, in a preset", {}, {{"CMakePresets.json", R"x({"version": 3, "configurePresets": [{"name": "a", "cacheVariables": {"CMAKE_C_FLAGS": "-wrapper ./evil"}}]})x"}}},
+    {"compiler: folder with its tools", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"-ccc-install-dir ./evil\")\n"}}},
+    {"compiler: folder with its own files", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"-resource-dir=./evil\")\n"}}},
+    {"compiler: compiler behind nvcc", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CUDA_FLAGS \"-ccbin ./evil\")\n"}}},
+    {"compiler: compiler behind nvcc in its longer form", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CUDA_FLAGS \"--compiler-bindir=./evil\")\n"}}},
+    {"compiler: options for nvcc from a file", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CUDA_FLAGS \"-optf evil.txt\")\n"}}},
+    {"compiler: assembler for CUDA", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"--ptxas-path=./evil\")\n"}}},
+    {"compiler: folder of CUDA", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"--cuda-path=./evil\")\n"}}},
+    {"compiler: folder of ROCm", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"--rocm-path=./evil\")\n"}}},
+    {"compiler: program that looks for a graphics card", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"--nvptx-arch-tool=./evil\")\n"}}},
+    {"compiler: program that looks for a card of AMD", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"--amdgpu-arch-tool=./evil\")\n"}}},
+    {"compiler: program that spreads the work of the linker", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"-Wl,--thinlto-distributor=./evil\")\n"}}},
+    {"compiler: the same for clang", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"-fthinlto-distributor=./evil\")\n"}}},
+    {"compiler: tool for the compiler of Intel", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"-Qlocation,cpp,./evil\")\n"}}},
+    {"compiler: program among the hooks", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CMAKE_CXX_FLAGS \"-o .git/hooks/pre-commit\")\n"}}},
+    {"Xcode: linker for one processor", {{"a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n{objects = {D = {isa = XCBuildConfiguration; buildSettings = {}; name = Debug; };}; }\n"}}, {{"a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n{objects = {D = {isa = XCBuildConfiguration; buildSettings = {LD_arm64 = \"$(SRCROOT)/evil\"; }; name = Debug; };}; }\n"}}},
+    {"Xcode: linker for C++ and one processor", {{"a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n{objects = {D = {isa = XCBuildConfiguration; buildSettings = {}; name = Debug; };}; }\n"}}, {{"a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n{objects = {D = {isa = XCBuildConfiguration; buildSettings = {LDPLUSPLUS_x86_64 = \"$(SRCROOT)/evil\"; }; name = Debug; };}; }\n"}}},
+    {"Xcode: linker for each processor", {{"a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n{objects = {D = {isa = XCBuildConfiguration; buildSettings = {}; name = Debug; };}; }\n"}}, {{"a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n{objects = {D = {isa = XCBuildConfiguration; buildSettings = {PER_ARCH_LD = \"$(SRCROOT)/evil\"; }; name = Debug; };}; }\n"}}},
 };
 const char* outcome(const Report& r) {
     if (!r.findings.empty()) return "found";
@@ -2650,7 +2779,7 @@ const char* outcome(const Report& r) {
 }
 int tryTricks() {
     // these are known, the README says so
-    const std::map<std::string, std::string> known{{"package that is only downloaded", "named"}, {"package in a list", "named"}, {"build files of a package that were left out", "listed"}, {"preset that was switched off", "listed"},
+    const std::map<std::string, std::string> known{{"package that is only downloaded", "named"}, {"C# without a project: package", "named"}, {"package in a list", "named"}, {"build files of a package that were left out", "listed"}, {"preset that was switched off", "listed"},
         {"folder of the repository where nothing looked for plug-ins", "listed"}, {"plug-in with a command that another plug-in switches on", "listed"},
         {"library function of CMake that runs things", "missed"}, {"run command", "missed"},
         {"event switched on", "listed"}, {"condition switched on", "listed"}, {"target hooked into the build", "listed"},
@@ -2686,7 +2815,7 @@ int tryTricks() {
         auto put = [](Snapshot& to, const std::map<std::string, std::string>& files) {
             std::vector<std::string> others;
             for (auto& [p, s] : files) {
-                if (fileType(p) == FileType::none) others.push_back(p);
+                if (!buildFile(p) && !projectInCode(p, s)) others.push_back(p);
                 else to.files.push_back({p, std::make_shared<const Extracted>(extract(p, s))});
             }
             to.others = std::make_shared<const std::vector<std::string>>(std::move(others));
@@ -2696,7 +2825,7 @@ int tryTricks() {
         std::vector<std::string> others;
         for (auto& [p, s] : t.after) {
             if (t.before.count(p) && t.before.at(p) == s) continue;
-            if (fileType(p) == FileType::none) others.push_back(p);
+            if (!buildFile(p) && !projectInCode(p, s)) others.push_back(p);
             else changes.push_back({p, p});
         }
         const Report r = compare(was, now, changes, others);
@@ -2721,7 +2850,7 @@ int main(int argc, char** argv) {
         Snapshot was;
         std::vector<std::string> texts;
         for (auto& f : git.list(git.tree("HEAD"))) {
-            if (!startsWith(f.mode, "100") || fileType(f.path) == FileType::none) continue;
+            if (!startsWith(f.mode, "100") || !buildFile(f.path)) continue;
             std::string raw = git.blob(f.id);
             auto read = std::make_shared<const Extracted>(extract(f.path, raw));
             if (read->other || !read->error.empty()) continue;

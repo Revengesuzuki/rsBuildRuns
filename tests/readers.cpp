@@ -1288,6 +1288,30 @@ static void usualSettings() {
     same(texts("CMakeLists.txt", "my_function(a\n  -DCMAKE_TOOLCHAIN_FILE=b.cmake)"), "2 my_function() setting CMAKE_TOOLCHAIN_FILE | -DCMAKE_TOOLCHAIN_FILE=b.cmake\n", "toolchain handed to a function");
 }
 
+static void settingsOfExtensions() {
+    auto texts = [](const std::string& path, const std::string& s) {
+        std::string all;
+        const Extracted e = extract(path, s);
+        for (auto& c : e.commands) all += std::to_string(c.line) + " " + c.kind + ": " + c.text + (c.condition.empty() ? "" : " [" + c.condition + "]") + (c.folder.empty() ? "" : " in " + c.folder) + "|";
+        return all + e.error + (e.other ? "other" : "");
+    };
+    same(texts(".vscode/settings.json", R"x({"editor.formatOnSave": true, "editor.defaultFormatter": "esbenp.prettier-vscode", "files.associations": {"*.h": "cpp"}, "python.analysis.extraPaths": ["./src"], "python.analysis.stubPath": "./typings", "python.testing.pytestArgs": ["tests"], "typescript.tsdk": "node_modules/typescript/lib", "cmake.buildDirectory": "${workspaceFolder}/build", "rust-analyzer.check.command": "clippy", "rust-analyzer.cargo.features": ["a"], "rust-analyzer.check.extraArgs": ["--all-features"], "go.lintTool": "golangci-lint", "go.lintFlags": ["--fast"], "go.testFlags": ["-v", "-race"], "go.buildTags": "x", "go.testEnvVars": {"A": "b"}, "clangd.arguments": ["--compile-commands-dir=build", "--header-insertion=never"], "clangd.fallbackFlags": ["-std=c++20", "-I${workspaceFolder}/include"], "C_Cpp.default.compilerPath": "/usr/bin/gcc", "C_Cpp.default.includePath": ["./a"], "cSpell.words": ["a b"], "cSpell.customDictionaries": {"x": {"path": "./dict.txt"}}, "eslint.workingDirectories": ["./a"], "prettier.configPath": "./.prettierrc", "java.project.sourcePaths": ["src"], "java.configuration.updateBuildConfiguration": "interactive", "java.format.settings.url": "./x.xml", "java.compile.nullAnalysis.mode": "automatic", "cortex-debug.variableUseNaturalFormat": true, "swift.sourcekit-lsp.supported-languages": ["c"], "makefile.extensionOutputFolder": "./.vscode", "dotnet.defaultSolution": "a.sln", "omnisharp.enableRoslynAnalyzers": true, "git.ignoreLimitWarning": true, "workbench.colorCustomizations": {"titleBar.activeBackground": "#fff"}, "terminal.integrated.defaultProfile.linux": "bash", "black-formatter.args": ["--line-length", "100"], "mypy-type-checker.args": ["--config-file=mypy.ini"], "pylint.args": ["--rcfile=.pylintrc"], "flake8.args": ["--config=.flake8"], "sonarlint.connectedMode.project": {"projectKey": "a", "connectionId": "b"}, "commentTranslate.hover.enabled": false, "psi-header.templates": [{"language": "*", "template": ["a b"]}], "markdownlint.config": {"MD013": false}, "material-icon-theme.files.associations": {"a": "b"}, "todo-tree.general.tags": ["TODO"], "github.copilot.enable": {"*": true}, "chat.tools.terminal.autoApprove": {"npm test": true}, "lldb.showDisassembly": "never", "lldb.launch.sourceLanguages": ["cpp"], "Lua.workspace.library": ["./lib"], "Lua.runtime.version": "Lua 5.4", "Lua.runtime.path": ["?.lua", "./src/?.lua"], "stylelint.configFile": "./a.json", "jest.jestCommandLine": "npm test --", "jest.rootPath": "web", "deno.importMap": "./import_map.json", "latex-workshop.latex.outDir": "./out", "restructuredtext.confPath": "${workspaceFolder}/docs", "esbonio.sphinx.confDir": "", "yaml.schemas": {"./s.json": "*.yml"}})x"), "", "settings of extensions that start nothing");
+    same(texts(".vscode/settings.json", R"({"a.b": {"toolPath": "/usr/bin/a"}, "c.commands": [{"command": "workbench.action.reload"}]})"), "other", "a program of the system and a command of the editor");
+    same(texts(".vscode/settings.json", R"({"go.buildFlags": ["-toolexec", "./x"]})"), "1 setting go.buildFlags: -toolexec ./x|", "options of one setting are one line");
+    check(!goStarts("-ldflags=\"-s -w\" -o bin/a -tags x") && goStarts("-ldflags=\"-s -extld=a\"") && goStarts("-o .git/hooks/pre-commit"), "options for go");
+    check(!ownScript("interface/stlink.cfg") && ownScript("target/../../x.cfg") && ownScript("x.cfg"), "scripts for OpenOCD");
+    same(texts(".vscode/launch.json", R"({"configurations": [{"type": "cppdbg", "miDebuggerServerAddress": "localhost:1234", "setupCommands": [{"text": "set logging file gdb.log"}, {"text": "set print pretty on"}]}]})"), "", "a debugger that starts nothing else");
+}
+
+static void codeWithoutProject() {
+    check(projectInCode("a.cs", "#!/usr/bin/env dotnet\n#:package A@1\nx();") && !projectInCode("a.cs", "using A;\n#:package A@1\n") && !projectInCode("a.fs", "#:package A@1\n") && !projectInCode("a.cs", "#nullable enable\nclass A {}\n"), "C# that is built without a project");
+    const Extracted e = extract("a.cs", "// a\r\n/* b\r\n*/\r\n#:property X=a & \"b\"\r\n#:package A@1.0\r\n\r\n#:property PreBuildEvent=$(X)\r\nx();\r\n#:property PostBuildEvent=c\r\n");
+    check(e.commands.size() == 1 && e.commands[0].line == 7 && e.commands[0].text == "$(X)", "its build event");
+    check(e.packages.size() == 1 && e.packages[0].name == "A" && e.packages[0].version == "1.0" && e.packages[0].line == 5, "its package");
+    const auto* x = e.vars.find("X");
+    check(x && x->size() == 1 && (*x)[0].text == "a & \"b\"", "its property");
+}
+
 int main() {
     harmless();
     writtenByTheBuild();
@@ -1336,6 +1360,8 @@ int main() {
     valuesByOtherWays();
     otherEnvironments();
     usualSettings();
+    settingsOfExtensions();
+    codeWithoutProject();
     output();
     return done();
 }

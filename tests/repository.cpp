@@ -143,6 +143,19 @@ int main(int argc, char** argv) {
     put("z/.vscode/settings.json", launcher);
     commit("ten");
     same(run("eight ten", root), 1, "the same text where the editor reads it");
+    // C# that is built without a project, and C# that is not
+    put("tool/a.cs", "x();\n");
+    put("tool/b.cs", "class B {}\n");
+    commit("eleven");
+    put("tool/a.cs", "#:property PreBuildEvent=echo hi\nx();\n");
+    put("tool/b.cs", "class B { int x; }\n");
+    commit("twelve");
+    same(run("eleven twelve", root), 1, "a build event in C#");
+    check(says("tool/a.cs:1  PreBuildEvent, new") && says("in 1 build file that changed"), "where it stands");
+    put("tool/a.cs", "#:property PreBuildEvent=echo hi\ny();\n");
+    commit("thirteen");
+    same(run("twelve thirteen", root), 0, "the same event with other code");
+    same(run("thirteen eleven", root), 0, "the event is gone");
     git("checkout --detach main3");
 
     // a clone without the history it needs must not look clean
