@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.21.0, 27 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.22.0, 27 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -235,6 +235,16 @@ For whoever picks this up next. The README says what the program does, this says
 - `LD_arm64` and `PER_ARCH_LD` are from the source of Apple's build system, which asks for them before `LD`.
 - A decoder of Cortex-Debug is JavaScript that the extension loads with `require`. That is in its source.
 - `Flash3` of Keil is the program behind "Use External Tool for Flash Programming". Nobody has tried it here.
+- `Project::connect()` looks files up by their folder and name, `byPlace` and `byTwo`. Up to 0.21.0 it went through all files of that name for every file, which took three seconds for each commit of a project with some thousand `CMakeLists.txt`. Now it is 0.8. The note that was here before said it was the variables, and a profile showed that it was not.
+- `Project::seeing()` asks once which files can see a changed one. `seen()` answers the same for one file, and is only needed for those with a variable to look up.
+- For flags there is no quick look in front of `loadingOptions()` any more, since twice an option was missing in it.
+- To find names that no check ever reaches, each text in quotes in the sources was switched off, one at a time, and the tests were run again. Of 5,817 texts 2,757 changed nothing. Those in the lists of presets, tasks, older projects and settings of CMake were then tried alone, with nothing beside them. All were reached, apart from `${HOME}` in the folder of a product of Eclipse. A few rows for extensions said what `anyExtension()` says anyway, and are gone.
+- `--error-handling-script` of ld and lld was seen to start a program, `--for-linker=` to be another name of `-Xlinker`, `--hipspv-pass-plugin` to load a library into clang 18. The options came from the lists of clang, gcc, ld and lld in their sources, 2,714 of them.
+- `-MF ~/.bashrc -MT 'evil;'` writes a line that a shell runs, and so does `DEPENDENCIES_OUTPUT`. That is why files the compiler writes beside its output count in such a place.
+- 850 environment variables were given to the program, from the documents of git, CMake and make and from what else is known. Those in the first new list of `environmentSetting()` were tried with the real programs, as were `ANT_ARGS`, `GOWORK`, `CXX_MODULE_MAPPER`, `UV_PYTHON`, `COMPlus_GCPath`, `CARGO_ALIAS_x` and `PYTHONPLATLIBDIR`. Maven was seen to read the file of `MAVEN_ARGS`. Those in the second list, `CARGO_REGISTRIES_x`, `SWIFT_DRIVER_x_EXEC` and `BUNDLE_MIRROR__x` are from documents.
+- `DOTNET_JitName`, `RAKELIB`, `GETCONF_DIR` and `--sysroot` with a linker in it were tried and started nothing of ours, so they are not in the lists.
+- `.env` counts for whoever reads it: Python in VS Code, uv, docker compose. Files with another name are not read, because their name is only in a setting.
+- `CVS_EXECUTABLE` and `Java_JAVADOC_EXECUTABLE` were seen to run with `ExternalProject_Add` and `create_javadoc`. The modules of CMake 4.5, the SDK 10.0.116 and the scripts of vcpkg were gone through again for that.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -282,9 +292,9 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 - What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
 - `#:include` of a newer SDK can bring in another `.cs` file with lines of its own. It is not read.
 - Variables of a preset or a kit are not followed in `launch.json`, and neither is a `namespace` other than `env` in `launch.vs.json`.
-- `.env` files that an extension reads (`python.envFile`, `envFile` in `launch.json`) are not read. For Go the name of the file counts.
+- `python.envFile` and `envFile` in `launch.json` can name another file than `.env`, which is not read then. For Go the name of the file counts.
 - The lists of extensions can be made again with newer ones, and with more than 26.
 - `additional_shell_cmds_before` of Code::Blocks, the macros of IAR and `MSDeployPath` were not tried.
 - Nobody has opened a project with the new kinds in Xcode, Eclipse, Keil, IAR, Embedded Studio, MPLAB X, Code::Blocks, CodeLite or an old Visual Studio to see that the commands run.
 - A comment on the pull request is not planned, the annotations do the job without a token.
-- A project with some thousand CMake files takes three seconds for each commit, nearly all of it for looking up variables again. Nobody has looked into that yet.
+- A project with some thousand CMake files still takes 0.8 seconds for each commit. A third of that is `git ls-tree` for both versions and the names of all files, a quarter is `commands()` for files that did not change, which is only needed to see whether they name a changed script.
