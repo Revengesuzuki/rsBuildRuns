@@ -114,8 +114,7 @@ static Extracted graph(const std::string& path, const XmlNode& root) {
                 c.text = c.decides = tidy(a->value);
                 c.need = Command::Need::outside;
                 out.links.push_back({c.text, a->line, now});
-                std::string to = c.text;
-                std::replace(to.begin(), to.end(), '\\', '/');
+                std::string to = straight(c.text);
                 std::string dir = path.substr(0, path.find_last_of('/') + 1);
                 while (startsWith(to, "../") && !dir.empty()) { to = to.substr(3); dir.resize(dir.find_last_of('/', dir.size() - 2) == std::string::npos || dir.size() < 2 ? 0 : dir.find_last_of('/', dir.size() - 2) + 1); }
                 if (to.find('$') == std::string::npos && fileType(to) != FileType::unreal && fileType(dir + to) != FileType::unreal) {
@@ -191,7 +190,7 @@ Extracted extractUnrealXml(const std::string& path, const std::string& text) {
         const std::string l = lower(n.name);
         if (endsWith(l, "gradleadditions") || l == "aarimports" || l == "gradleproperties" || l == "gradleparameters") { add("Gradle code in " + n.name, all(all, n), n.line, "Gradle runs it while the package for Android is made"); return; }
         if (l == "copyfile" || l == "copydir") if (auto *from = n.attr("src"), *to = n.attr("dst"); from && to) {
-            const std::string t = lower(to->value), f = lower(from->value);
+            const std::string t = straight(lower(to->value)), f = lower(from->value);
             if (t.find("gradlew") != std::string::npos || t.find("gradle-wrapper") != std::string::npos || endsWith(t, ".gradle") || endsWith(f, ".gradle") || endsWith(t, ".gradle.kts") ||
                 endsWith(t, "gradle.properties") || endsWith(t, "local.properties") || t.find("/buildsrc") != std::string::npos || t.find("/init.d/") != std::string::npos || t.find(".git/hooks") != std::string::npos) add(n.name, from->value + " " + to->value, to->line, "Gradle runs it while the package for Android is made");
         }

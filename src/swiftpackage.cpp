@@ -278,7 +278,7 @@ struct Manifest {
             if (const std::string folder = value("path"); !folder.empty()) {
                 // ~ is the home folder here, and what stands in the environment nobody knows
                 bool elsewhere = false;
-                for (auto* w : {"environment", "NSHomeDirectory", "homeDirectoryForCurrentUser"}) elsewhere = elsewhere || folder.find(w) != std::string::npos;
+                for (auto* w : {"environment", "getenv", "NSHomeDirectory", "homeDirectoryForCurrentUser"}) elsewhere = elsewhere || folder.find(w) != std::string::npos;
                 // the name as it is written, because what gives it a value can hold much more than the folder
                 std::string written;
                 for (auto& a : all) if (a.label == "path") for (size_t i = a.from; i < a.to; ++i) if (t[i].kind != Token::mark) written += (written.empty() ? "" : " ") + t[i].text;

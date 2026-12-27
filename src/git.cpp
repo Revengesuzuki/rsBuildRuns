@@ -4,6 +4,7 @@
 
 #include "git.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -239,15 +240,32 @@ std::vector<Git::Entry> Git::list(const std::string& tree) {
     return out;
 }
 
+// What git answers, more of it at once than was asked for. A header would need a call of the system for each letter.
+size_t Git::take(char* to, size_t n) {
+    if (at == answer.size()) {
+        answer.resize(1 << 16);
+        answer.resize(cat->read(answer.data(), answer.size()));
+        at = 0;
+    }
+    n = std::min(n, answer.size() - at);
+    std::copy_n(answer.data() + at, n, to);
+    at += n;
+    return n;
+}
+
 std::string Git::blob(const std::string& id) {
-    if (!cat) cat = std::make_unique<Child>(command({"cat-file", "--batch"}));
+    if (!cat) {
+        cat = std::make_unique<Child>(command({"cat-file", "--batch"}));
+        answer.clear();
+        at = 0;
+    }
     const GitError gone("git object " + id + " is not in this clone. A partial clone has to fetch it first");
     // git gives up when an object is missing, so the next request needs a new one
     auto lost = [&] { cat.reset(); throw gone; };
     if (!cat->write(id + "\n")) lost();
     std::string head;
     char c = 0;
-    while (cat->read(&c, 1) == 1 && c != '\n') head += c;
+    while (take(&c, 1) == 1 && c != '\n') head += c;
     char type[16];
     unsigned long long size = 0;
     char got[65];
@@ -255,10 +273,10 @@ std::string Git::blob(const std::string& id) {
     std::string s(static_cast<size_t>(size), '\0');
     size_t done = 0;
     while (done < s.size()) {
-        const size_t n = cat->read(s.data() + done, s.size() - done);
+        const size_t n = take(s.data() + done, s.size() - done);
         if (!n) throw GitError("git stopped in the middle of an object");
         done += n;
     }
-    if (cat->read(&c, 1) != 1) throw GitError("git stopped in the middle of an object");
+    if (take(&c, 1) != 1) throw GitError("git stopped in the middle of an object");
     return s;
 }

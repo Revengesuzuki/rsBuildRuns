@@ -511,7 +511,8 @@ void namedScripts(Project& p, int file, const Command& c, const Scripts& changed
         if (const size_t v = w.find_last_of("})"); v != std::string::npos) w = w.substr(v + 1);
         // "$SRCROOT/tools/gen.sh"
         if (startsWith(w, "$") && w.find('/') != std::string::npos) w = w.substr(w.find('/'));
-        while (startsWith(w, "/") || startsWith(w, "./") || startsWith(w, "../")) w = w.substr(w.find('/') + 1);
+        w = straight(w);
+        while (startsWith(w, "/") || startsWith(w, "../")) w = w.substr(w.find('/') + 1);
         w = lower(w);
         // a Doxyfile can name programs for Doxygen to start
         if (w.empty() || (!scriptName(w) && !(made && path) && w.find("doxyfile") == std::string::npos)) continue;
@@ -550,12 +551,12 @@ std::set<std::string> madeFrom(Project& p, int file, const Command& c) {
             if (from == "${cmake_source_dir}" || from == "${project_source_dir}" || from == "$(solutiondir)") dir.clear();
             t = t.substr(v + 1);
         }
-        while (startsWith(t, "/") || startsWith(t, "./") || startsWith(t, "../")) {
+        t = straight(t);
+        while (startsWith(t, "/") || startsWith(t, "../")) {
             if (startsWith(t, "../") && !dir.empty()) { dir.pop_back(); dir.resize(dir.find_last_of('/') == std::string::npos ? 0 : dir.find_last_of('/') + 1); }
             t = t.substr(t.find('/') + 1);
         }
         if (endsWith(lower(t), "proj")) t = t.substr(0, t.find_last_of('/') == std::string::npos ? 0 : t.find_last_of('/'));
-        while (endsWith(t, "/")) t.pop_back();
         out.insert(dir + t + (t.empty() ? "" : "/"));
     }
     return out;

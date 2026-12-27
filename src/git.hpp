@@ -42,4 +42,7 @@ private:
     std::string run(std::vector<std::string> args, int& code) const;
     std::string dir;
     std::unique_ptr<Child> cat;
+    size_t take(char* to, size_t n);
+    std::string answer;  // of cat, read up to at
+    size_t at = 0;
 };
