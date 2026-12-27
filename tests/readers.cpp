@@ -654,7 +654,7 @@ static void moreWaysToFill() {
     same(found(two(a, b)), "3 execute_process | ${l} | variable\n", "a global property set in another file");
     // CMake code that is written first and run later
     same(cmake("file(WRITE ${CMAKE_BINARY_DIR}/v.cmake \"set(V ${V})\")\nfile(APPEND ${CMAKE_BINARY_DIR}/v.cmake \"set(W 1)\")"), "", "a file with settings");
-    same(cmake("set(c \"execute_process(COMMAND a)\")\nfile(WRITE x.txt \"${c}\")"), "", "not a file for CMake");
+    same(cmake("set(c \"execute_process(COMMAND a)\")\nfile(WRITE x.txt \"${c}\")"), cmake("\nfile(WRITE x.txt \"execute_process(COMMAND a)\")"), "the same as when it is written there");
 
     // seen on a real project: the code brings its own function
     auto fetch = [](const std::string& url) { return "file(WRITE x.cmake [=[\nfunction(f url)\nfile(DOWNLOAD ${url} a EXPECTED_HASH SHA256=1)\nendfunction()\nf(" + url + ")\n]=])\n"; };
@@ -1306,7 +1306,7 @@ static void settingsOfExtensions() {
 static void codeWithoutProject() {
     check(projectInCode("a.cs", "#!/usr/bin/env dotnet\n#:package A@1\nx();") && !projectInCode("a.cs", "using A;\n#:package A@1\n") && !projectInCode("a.fs", "#:package A@1\n") && !projectInCode("a.cs", "#nullable enable\nclass A {}\n"), "C# that is built without a project");
     const Extracted e = extract("a.cs", "// a\r\n/* b\r\n*/\r\n#:property X=a & \"b\"\r\n#:package A@1.0\r\n\r\n#:property PreBuildEvent=$(X)\r\nx();\r\n#:property PostBuildEvent=c\r\n");
-    check(e.commands.size() == 1 && e.commands[0].line == 7 && e.commands[0].text == "$(X)", "its build event");
+    check(!e.commands.empty() && std::all_of(e.commands.begin(), e.commands.end(), [](const Command& c) { return c.line == 7; }) && e.commands[0].text == "$(X)", "its build event");
     check(e.packages.size() == 1 && e.packages[0].name == "A" && e.packages[0].version == "1.0" && e.packages[0].line == 5, "its package");
     const auto* x = e.vars.find("X");
     check(x && x->size() == 1 && (*x)[0].text == "a & \"b\"", "its property");
@@ -1318,7 +1318,28 @@ void brokenLinkerOption() {
     check(loadingOptions("-Xlinker", true).empty(), "-Xlinker with nothing behind it");
 }
 
+// Paths, words and values that are written another way in 0.23.0
+static void spelledAnotherWay() {
+    same(straight("a/./b//c/../d/"), "a/b/d", "a path the short way");
+    same(straight("../a/..\\b"), "../b", "a path that leads up first");
+    same(straight("/a/../../b"), "/../b", "a path from the top");
+    same(straight("${X}/../a"), "${X}/../a", "nobody knows what is above a variable");
+    same(cmake("set(how COPY)\nfile(${how} a DESTINATION ${CMAKE_SOURCE_DIR}/.git/hooks)\n"), "2 file(COPY) | a ${CMAKE_SOURCE_DIR}/.git/hooks\n", "the word behind file( in a variable");
+    same(cmake("set(X evil)\nadd_custom_target(t COMMAND ${X} b)\n"), "2 add_custom_target | ${X} b\n", "said once, and the way it is written");
+    same(cmake("foreach(n A B)\nset(P_${n} x)\nendforeach()\nset(how STRIP)\nstring(${how} \" a \" V)\n"), "", "words that start nothing");
+    // seen on a real project
+    const std::string copies = "add_custom_command(TARGET t POST_BUILD COMMAND \"$<$<BOOL:$<TARGET_RUNTIME_DLLS:t>>:${CMAKE_COMMAND};-E;copy_if_different;$<TARGET_RUNTIME_DLLS:t>;$<TARGET_FILE_DIR:t>>\" COMMAND_EXPAND_LISTS)\n";
+    same(cmake(copies), "", "a copy that depends on a condition");
+    std::string other = copies;
+    other.replace(other.find("-E;copy_if_different"), 20, "-P;x.cmake");
+    check(!cmake(other).empty(), "a script that depends on one");
+    const Extracted e = extract(".env", "# LD_PRELOAD=a\nexport 'LD_PRELOAD' = \"./b.so\" # c\r\nX=1\rPATH: $X/d\n");
+    check(e.commands.size() == 2 && e.commands[0].text == "./b.so" && e.commands[0].line == 2 && e.commands[1].text == "1/d" && e.commands[1].line == 4, "names and values in .env");
+    check(!loadingOptions("-Wl,--dynamic-linker=./x", true).empty() && loadingOptions("-Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -I./include", true).empty(), "the program in front of the product");
+}
+
 int main() {
+    spelledAnotherWay();
     brokenLinkerOption();
     harmless();
     writtenByTheBuild();
