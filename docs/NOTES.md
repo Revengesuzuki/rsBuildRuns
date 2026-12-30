@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.23.0, 27 December 2026. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.24.0, 31 December 2026, not released yet. GitHub did not start the workflow, so its tests ran on Linux only: with gcc, and with clang and libc++. It compiles for Windows with MinGW. The run on Windows and macOS comes before the release, and `downloads.txt` gets its hashes from that run. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
 
 ## How it goes together
 
@@ -257,6 +257,19 @@ For whoever picks this up next. The README says what the program does, this says
 - Of the variables that were in the program from documents only, 19 were tried for 0.23.0 and work: `HGRCPATH`, `GEMRC`, `BUNDLE_APP_CONFIG`, `BUNDLE_USER_CONFIG`, `BUNDLE_MIRROR__x`, `PERL_CPANM_OPT`, `GUILE_LOAD_PATH`, `TEXMFCNF`, `ZIG_LIB_DIR`, `XMAKE_RCFILES`, `XMAKE_PROGRAM_DIR`, `HIP_CLANG_PATH`, `ESBUILD_BINARY_PATH`, `BUN_CONFIG_REGISTRY`, `DOCKER_CONFIG`, `UV_OVERRIDE`, `UV_CONSTRAINT`, `RUSTUP_UPDATE_ROOT` and `CARGO_REGISTRIES_x_INDEX`. `XMAKE_GLOBALDIR` did nothing in two tries and is still in the list.
 - What runs from `/etc` is a longer list since 0.23.0. It comes from the documents of the programs, nothing was put there to try it.
 - `"$<$<BOOL:x>:${CMAKE_COMMAND};-E;copy;a;b>"` is file work like the plain form.
+- A symbolic link is followed inside of the repository since 0.24.0, `follow()` in `check.cpp`. When a link takes the place of a folder or a file, or leads somewhere else than before, the files behind it are compared under the names the link gives them. A new link where nothing was before is only named, because its files are read under their own names anyway. One that leads out of the repository gives exit code 2, whatever its name is. Before, a folder with an included file could be exchanged for a link to `/tmp/x` and nothing was said.
+- A submodule called `x.cmake` was taken for a build file and never named. The mode is looked at first now.
+- `set(X a CACHE STRING "" b)` has the value `a;CACHE;STRING;;b`. CMake 3.28 only knows `CACHE` as the third word from the end, or the fourth with `FORCE`, and `PARENT_SCOPE` as the last. `valueEnd()` does the same. Before 0.24.0 all behind the first `CACHE` was dropped.
+- `readAgain()` takes the first five different values of a variable and the last two. Up to 0.23.0 the same value six times in front hid the seventh.
+- `Project::readWithOthers()` reads a CMake or MSBuild file once more with words that only other files or a preset give to its variables. `asks` has the names that the file uses and does not set, `wordOfCmake()` and `wordOfMsbuild()` say which values are worth it: a keyword or the name of a setting for CMake, nearly everything but numbers and yes or no for MSBuild. What came out is kept beside the file by those values, so that it is done once for many commits. When only commands or variables came out of it, the tables of the project are extended and not made again. In a project with some thousand CMake files this version takes a quarter longer than 0.23.0, and nearly half longer without that.
+- `opened()` does the same for the parameters of a function: `file(${how} ...)` in a function that somebody calls with `DOWNLOAD`. Only statements that `open()` in `cmake.cpp` keeps are looked at, those where a word in the right place makes another command of it. `ARGN`, `ARGV1` and the names of `cmake_parse_arguments` are known, and a call inside of another function is followed three levels up.
+- A call such as `put(${zz} x)` is kept a second time with the keyword in it, `Call::again`. A finding of the plain call wins.
+- `$env{X}` in a preset is filled in before a value is looked at, so `"CMAKE_VS_GLOBALS": "$env{X}"` counts. CMake 3.28 was seen to put the text of `X` there.
+- `misses spell elsewhere` puts the word into another file. 664 of 3,675 places counted less before `readWithOthers()`, and 216 of 3,834 after it, with the new ways in the list. What is left are mostly words that are no keyword, such as the name of a target or a path, and names that take two steps through another file. `escape` and `comment` try JSON as well now, and `variable` presets, `.xcconfig` and projects of Xcode.
+- What `${command:cmake.activeConfigurePresetName}` and `${command:cmake.buildKit}` give to a task or the debugger only counts when the name of the preset or kit has a `/` or something for a shell in it. A plain new preset would be a finding for every task that names it.
+- `#:include` and `#:ref` need the SDK 10.0.300, and 10.0.116 was the one here, so both are from its documents. They are read like an `Import`: a file outside or with an unusual ending counts, and properties go from one file to the other. `.json`, `.resx`, `.razor` and `.cshtml` are data. Patterns are not followed.
+- `sorted()` in `compare.cpp`: a call of a function with the same words behind `DEPENDS`, `LIBRARIES` and the like in another order is listed and not counted. Formatters for CMake sort such lists. Options, paths and any other keyword still count.
+- `file(COPY a DESTINATION ${D})` counts when all of `D` comes out of a file that `file(READ)` or `file(STRINGS)` opens, since the folder can be any.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Ready-made programs
@@ -286,7 +299,7 @@ What it finds in other people's projects stays out of this repository until they
 
 `docs/MEASURED.md` has the numbers of every version, the README only the last ones. `tests/measured.txt` lists the projects that were used, as hashes. A project is good for a fair measurement once. After that it can still show what a change to the program does.
 
-For what is missed there is `misses`. Without arguments it runs with the tests: a list of ways to bring in a command unseen. With a clone it makes single changes to that project's build files in memory, and every one that is not found is printed:
+For what is missed there is `misses`. Without arguments it runs with the tests: a list of ways to bring in a command unseen. `misses spell <how>` writes the ways in another form. With a clone it makes single changes to that project's build files in memory, and every one that is not found is printed:
 
     build/tests/misses <clone> 8 > result.tsv
 
@@ -302,13 +315,13 @@ A new way for that list should be tried with CMake or `dotnet build` first. Seve
 - `/B1`, `/B2` and `/Bx` of the compiler of Visual Studio, and `cuda=` with a folder, were not tried either.
 - The settings of CPack for Android, new in CMake 4.5, and those for Inno Setup were not tried.
 - What CMake 4.3 and later read from `instrumentation` in a preset or a script is only found where its name is written.
-- `#:include` of a newer SDK can bring in another `.cs` file with lines of its own. It is not read.
-- Variables of a preset or a kit are not followed in `launch.json`, and neither is a `namespace` other than `env` in `launch.vs.json`.
+- A word that reaches its place through two variables, the first of them in another file, is not seen. Neither is one for CMake that is no keyword and no setting, such as the name of a target.
+- `#:include` and `#:ref` were not tried, that needs the SDK 10.0.300 or later.
+- What a file sets for itself hides the value of other files, also when that line sits behind an `if` that never holds.
 - `envFile` in `launch.json` goes to the program that is debugged and is left out, except for Go.
 - The lists of extensions can be made again with newer ones, and with more than 78.
 - `eslint.config.js` and other settings that are programs count when a setting of VS Code names them, not when they just lie there.
-- The keyword in a call of a project's own function, `put(${zz} x)`, is not filled in.
 - `additional_shell_cmds_before` of Code::Blocks, the macros of IAR and `MSDeployPath` were not tried.
 - Nobody has opened a project with the new kinds in Xcode, Eclipse, Keil, IAR, Embedded Studio, MPLAB X, Code::Blocks, CodeLite or an old Visual Studio to see that the commands run.
 - A comment on the pull request is not planned, the annotations do the job without a token.
-- A project with some thousand CMake files takes 0.7 seconds for each commit when many are compared, and a single comparison 1.3. A quarter is `commands()` for files that did not change, which is only needed to see whether they name a changed script. Leaving files out by the names in them would miss names that are put together, so it was not done.
+- A project with some thousand CMake files takes about a second for each commit when many are compared. A quarter is `commands()` for files that did not change, which is only needed to see whether they name a changed script. Leaving files out by the names in them would miss names that are put together, so it was not done.
