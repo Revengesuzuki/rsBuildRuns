@@ -956,6 +956,23 @@ static void withoutEscapes(XmlNode& n) {
     for (auto& k : n.kids) withoutEscapes(k);
 }
 
+// The same with the properties of this file in their place, for what a task or an item is only asked about by its name
+static void again(Extracted& out, const XmlNode& plain, const Vars* with) {
+    readAgain(out, "$(", ")", [&](KnownValues& known, Extracted& more) {
+        XmlNode root = plain;
+        bool any = false;
+        auto fill = [&](auto&& self, XmlNode& n) -> void {
+            if (n.text.find("$(") != std::string::npos) any = known.fill(n.text) || any;
+            for (auto& a : n.attrs) if (a.value.find("$(") != std::string::npos && lower(a.name) != "condition") any = known.fill(a.value) || any;
+            for (auto& k : n.kids) self(self, k);
+        };
+        fill(fill, root);
+        more.vars = Vars(Vars::Style::msbuild);
+        if (any) Project(more).read(root);
+        return any;
+    }, with);
+}
+
 Extracted extractMsbuild(const std::string& text) {
     Extracted out;
     out.vars = Vars(Vars::Style::msbuild);
@@ -969,21 +986,32 @@ Extracted extractMsbuild(const std::string& text) {
     plainTasks(x.root, false);
     Project(out).read(x.root);
     if (std::none_of(x.root.kids.begin(), x.root.kids.end(), [](const XmlNode& k) { return k.is("Project"); })) return out;
-    // the same with the properties of this file in their place, for what a task or an item is only asked about by its name
-    readAgain(out, "$(", ")", [&](KnownValues& known, Extracted& more) {
-        XmlNode root = x.root;
-        bool any = false;
-        auto fill = [&](auto&& self, XmlNode& n) -> void {
-            if (n.text.find("$(") != std::string::npos) any = known.fill(n.text) || any;
-            for (auto& a : n.attrs) if (a.value.find("$(") != std::string::npos && lower(a.name) != "condition") any = known.fill(a.value) || any;
-            for (auto& k : n.kids) self(self, k);
-        };
-        fill(fill, root);
-        more.vars = Vars(Vars::Style::msbuild);
-        if (any) Project(more).read(root);
-        return any;
-    });
+    again(out, x.root, nullptr);
+    auto ask = [&](auto&& self, const XmlNode& n) -> void {
+        auto in = [&](const std::string& t) { if (t.find("$(") != std::string::npos) for (auto& name : out.vars.names(t)) if (name[0] != '@' && name[0] != '%' && !out.vars.find(name)) out.asks.insert(out.vars.key(name)); };
+        in(n.text);
+        for (auto& a : n.attrs) if (lower(a.name) != "condition") in(a.value);
+        for (auto& k : n.kids) self(self, k);
+    };
+    ask(ask, x.root);
+    if (!out.asks.empty()) out.raw = std::make_shared<const std::string>(text);
     return out;
+}
+
+void msbuildAgain(Extracted& out, const Vars& known) {
+    XmlResult x = parseXml(*out.raw);
+    if (!x.error.empty()) return;
+    for (auto& k : x.root.kids) if (k.is("Project")) withoutEscapes(k);
+    plainTasks(x.root, false);
+    again(out, x.root, &known);
+}
+
+// Numbers, frameworks and yes or no are in every project, and nothing is called like that
+bool wordOfMsbuild(const std::string& value) {
+    const std::string l = lower(value);
+    if (l.size() < 2 || l.size() > 300 || l.find_first_not_of("0123456789.,;-+ ") == std::string::npos) return false;
+    for (auto* no : {"true", "false", "enable", "disable", "latest", "preview", "default", "all", "none", "library", "exe", "debug", "release", "anycpu"}) if (l == no) return false;
+    return !startsWith(l, "net4") && !startsWith(l, "net5") && !startsWith(l, "net6") && !startsWith(l, "net7") && !startsWith(l, "net8") && !startsWith(l, "net9") && !startsWith(l, "net1") && !startsWith(l, "netstandard") && !startsWith(l, "netcoreapp");
 }
 
 // Directory.Build.rsp holds options that every msbuild and dotnet build below its folder gets

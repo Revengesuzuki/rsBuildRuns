@@ -332,6 +332,7 @@ Extracted extractLaunch(const std::string& text) {
     out.vars = Vars(Vars::Style::editor);
     std::map<int, Debugger> all;
     std::map<int, Input> inputs;
+    std::map<std::pair<int, int>, std::pair<std::string, std::vector<std::pair<std::string, std::pair<std::string, int>>>>> spaces;  // of variables, "env" when they do not say
     auto add = [&](const std::string& kind, const std::string& what, int line, const char* note) {
         Command c;
         c.kind = kind;
@@ -345,12 +346,18 @@ Extracted extractLaunch(const std::string& text) {
         // {"launch": {"configurations": [...]}} in a workspace
         const size_t skip = !whole.empty() && whole[0] == "launch" ? 1 : 0;
         // ${env.X} in launch.vs.json
-        if (whole.size() == 3 && whole[0] == "environments") out.vars.add("env." + whole[2], v, line);
+        for (size_t at : {size_t{0}, skip + 2}) if (whole.size() == at + 3 && whole[at] == "environments") {
+            auto& [space, all] = spaces[{at ? (*nth)[skip + 1] : -1, (*nth)[at + 1]}];
+            if (whole[at + 2] == "namespace") space = v;
+            else all.push_back({whole[at + 2], {v, line}});
+        }
         if (whole.size() < skip + 3) return;
         const int which = (*nth)[skip + 1];
         if (whole[skip] == "inputs") {
             Input& in = inputs[which];
             if (whole[skip + 2] == "type") in.type = v;
+            else if (whole[skip + 2] == "id") in.id = v;
+            else if (whole[skip + 2] == "default" || (whole[skip + 2] == "options" && whole.back() != "label")) { in.values += (in.values.empty() ? "" : " | ") + v; if (!in.line) in.line = line; }
             else if (whole[skip + 2] == "command" || whole[skip + 2] == "args") { in.command += (in.command.empty() ? "" : " ") + v; if (!in.line) in.line = line; }
             return;
         }
@@ -372,6 +379,8 @@ Extracted extractLaunch(const std::string& text) {
         return out;
     }
     for (auto& [n, d] : all) d.done();
+    for (auto& [n, one] : spaces) for (auto& [name, v] : one.second) out.vars.add((one.first.empty() ? "env" : one.first) + "." + name, v.first, v.second);
+    for (auto& [n, in] : inputs) if (!in.id.empty() && !in.values.empty()) out.vars.add("input:" + in.id, in.values, in.line);
     // the answer comes from a command of the editor or of an extension, which can do anything
     for (auto& [n, in] : inputs) if (in.type == "command") add("input of the debugger", in.command, in.line, "it runs when somebody starts the debugger");
     return out;

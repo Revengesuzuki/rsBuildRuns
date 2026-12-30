@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <set>
+#include <string_view>
 
 #include "text.hpp"
 
@@ -14,6 +16,11 @@ std::string Vars::key(std::string_view name) const { return style == Style::msbu
 
 void Vars::add(std::string_view name, std::string value, int line, Value::Scope scope, bool more, const std::string& target) {
     values[key(name)].push_back({tidy(value), line, std::string(name), {}, scope, target, more, false, false});
+}
+
+void Vars::insert(const std::string& name, const Value& v) {
+    auto& all = values[key(name)];
+    all.insert(std::find_if(all.begin(), all.end(), [&](const Value& x) { return x.line > v.line; }), v);
 }
 
 const std::vector<Value>* Vars::find(std::string_view name) const {
@@ -50,8 +57,13 @@ std::vector<std::string> Vars::names(std::string_view t) const {
     }
     if (style == Style::editor) {
         // of VS Code, and two of Visual Studio
-        for (std::string_view way : {"${config:", "${env.", "${cmake."}) for (size_t p = 0; (p = t.find(way, p)) != std::string_view::npos; p += way.size())
+        for (std::string_view way : {"${config:", "${input:", "${command:cmake."}) for (size_t p = 0; (p = t.find(way, p)) != std::string_view::npos; p += way.size())
             if (const size_t e = t.find('}', p); e != std::string_view::npos) out.emplace_back(t.substr(p + 2, e - p - 2));
+        // ${env.X}, ${cmake.X} and any other namespace that launch.vs.json has
+        for (size_t p = 0; (p = t.find("${", p)) != std::string_view::npos; p += 2) {
+            const size_t e = t.find('}', p), dot = t.find('.', p);
+            if (e != std::string_view::npos && dot < e && t.substr(p, dot - p).find(':') == std::string_view::npos) out.emplace_back(t.substr(p + 2, e - p - 2));
+        }
         return out;
     }
     if (style == Style::iar) {
@@ -119,12 +131,17 @@ const Value* KnownValues::choose(const std::string& name, const std::string& how
     if (!all) return nullptr;
     // a value that grows is more than its last piece
     if (!turn && std::any_of(all->begin(), all->end(), [](const Value& v) { return v.more; })) return nullptr;
-    size_t left = turn ? turn : 1;
-    for (auto& v : *all) {
+    // the first ones, and behind those the last and the one before it
+    const bool back = turn > front;
+    size_t left = back ? turn - front : turn ? turn : 1;
+    std::set<std::string_view> seen;
+    for (size_t i = 0; i < all->size(); ++i) {
+        const Value& v = (*all)[back ? all->size() - 1 - i : i];
         if (v.text.empty() || v.text.size() >= 500 || v.text == "\"\"" || v.text == "(unset)" || v.text.find(how) != std::string::npos || startsWith(v.text, "find_") || startsWith(v.text, "the output of ")) continue;
         // of what a loop or another command gives to it, only a word such as CACHE
         if (v.worked && v.text.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != std::string::npos) continue;
         if (!turn && v.text.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_{}") != std::string::npos) continue;
+        if (turn && !seen.insert(v.text).second) continue;
         // with fewer values than turns it is the last one
         it->second = &v;
         if (!--left) break;
@@ -153,10 +170,14 @@ bool KnownValues::fill(std::string& text, bool quotes) {
     return any;
 }
 
-void readAgain(Extracted& out, const std::string& open, const std::string& close, const std::function<bool(KnownValues&, Extracted&)>& read) {
+void readAgain(Extracted& out, const std::string& open, const std::string& close, const std::function<bool(KnownValues&, Extracted&)>& read, const Vars* with) {
     if (!out.error.empty() || out.other) return;
     size_t most = 1;
-    for (auto& [n, vs] : out.vars.all()) if (n.find_first_of(" /") == std::string::npos) most = std::max(most, vs.size());
+    for (auto& [n, vs] : (with ? *with : out.vars).all()) if (n.find_first_of(" /") == std::string::npos && vs.size() > most && (!with || out.asks.count(n))) {
+        std::set<std::string_view> texts;
+        for (auto& v : vs) texts.insert(v.text);
+        most = std::max(most, texts.size());
+    }
     std::set<std::string> had;
     auto key = [](const Command& c) { return std::to_string(c.line) + '\x1f' + c.kind + '\x1f' + c.text + '\x1f' + c.folder + (c.need == Command::Need::nothing ? "" : "?"); };
     // these count whatever is in them
@@ -169,15 +190,20 @@ void readAgain(Extracted& out, const std::string& open, const std::string& close
         bool& any = plain[{c.line, c.kind}];
         any = any || (settled(c) && c.cls != Command::Class::files);
     }
-    std::set<std::pair<int, std::string>> links, calls, values, packages;
+    std::set<std::pair<int, std::string>> links, calls, values, packages, cached;
+    for (auto& v : out.cache) cached.emplace(v.line, v.name + '\x1f' + v.text);
     std::set<std::string> named;
     for (auto& l : out.links) links.emplace(l.line, l.target);
     for (auto& c : out.calls) calls.emplace(c.line, c.name);
+    const std::vector<Call> called = out.calls;
+    // put(${zz} x) with a keyword in zz, or the name of a setting. Other arguments stay as they are written.
+    auto keyword = [](const std::string& t) { return t.size() > 1 && std::isupper(static_cast<unsigned char>(t[0])) && std::all_of(t.begin(), t.end(), [](char x) { return std::isupper(static_cast<unsigned char>(x)) || std::isdigit(static_cast<unsigned char>(x)) || x == '_'; }); };
+    std::map<std::pair<int, std::string>, std::set<std::vector<std::string>>> spelled;
     for (auto& [n, vs] : out.vars.all()) for (auto& v : vs) { values.emplace(v.line, n); values.emplace(v.line, n + '\x1f' + v.text); }
     for (auto& p : out.packages) if (p.name.find('$') == std::string::npos) { packages.emplace(p.line, ""); named.insert(p.name); }
     std::vector<std::pair<std::string, Value>> found;
-    const Vars known = out.vars;
-    for (size_t turn = 0; turn <= std::min<size_t>(most, 5); ++turn) {
+    const Vars known = with ? *with : out.vars;
+    for (size_t turn = 0; turn <= (most > KnownValues::front ? KnownValues::front + 2 : most); ++turn) {
         Extracted more;
         KnownValues in(known, turn, open, close);
         if (!read(in, more)) { if (turn) break; continue; }
@@ -191,13 +217,27 @@ void readAgain(Extracted& out, const std::string& open, const std::string& close
             out.commands.push_back(std::move(c));
         }
         for (auto& l : more.links) if (links.emplace(l.line, l.target).second) out.links.push_back(std::move(l));
-        for (auto& c : more.calls) if ((same || c.function < 0) && calls.emplace(c.line, c.name).second) out.calls.push_back(std::move(c));
+        for (auto& c : more.calls) {
+            if (!same && c.function >= 0) continue;
+            if (calls.emplace(c.line, c.name).second) { out.calls.push_back(std::move(c)); continue; }
+            for (size_t i = 0; i < called.size(); ++i) {
+                Call one = called[i];
+                if (one.line != c.line || one.name != c.name || one.args.size() != c.args.size()) continue;
+                bool any = false;
+                for (size_t k = 0; k < one.args.size(); ++k) if (startsWith(one.args[k], open) && one.args[k].find(close) == one.args[k].size() - close.size() && keyword(c.args[k])) { one.args[k] = c.args[k]; any = true; }
+                auto& ways = spelled[{c.line, c.name}];
+                if (!any || !ways.insert(one.args).second) continue;
+                one.again = true;
+                out.calls.push_back(std::move(one));
+            }
+        }
         // what string(${how} X a b) gives to X, and names like "target x" and "SOURCES/x"
         for (auto& [n, vs] : more.vars.all()) if (n.find('$') == std::string::npos) for (auto& v : vs)
             if (!values.count({v.line, v.worked ? n + '\x1f' + v.text : n})) found.emplace_back(n, v);
         for (auto& p : more.packages) if (p.name.find('$') == std::string::npos && !packages.count({p.line, ""}) && named.insert(p.name).second) out.packages.push_back(p);
+        for (auto& v : more.cache) if (cached.emplace(v.line, v.name + '\x1f' + v.text).second) out.cache.push_back(v);
         out.sought.insert(more.sought.begin(), more.sought.end());
     }
     std::set<std::string> added;
-    for (auto& [n, v] : found) if (added.insert(n + '\x1f' + v.text + '\x1f' + std::to_string(v.line)).second) out.vars.add(n, v);
+    for (auto& [n, v] : found) if (added.insert(n + '\x1f' + v.text + '\x1f' + std::to_string(v.line)).second) out.vars.insert(n, v);
 }

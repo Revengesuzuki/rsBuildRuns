@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <string_view>
 
 #include "text.hpp"
@@ -60,7 +61,96 @@ static std::string programs(const std::string& text) {
 }
 
 Project::Project(const Snapshot& s) : files(s.files), others(s.others) {
+    index();
+    // once more, now with what those files say when the words of others are in them
+    if (readWithOthers()) index();
+}
+
+// file(${how} x y), with DOWNLOAD for how in another file
+bool Project::readWithOthers() {
+    std::set<std::string> cmake, msbuild;
+    for (size_t i = 0; i < files.size(); ++i) if (types[i] == FileType::cmake || types[i] == FileType::msbuild) for (auto& [n, vs] : files[i].read->vars.all())
+        for (auto& v : vs) if (v.scope != Value::Scope::local && (types[i] == FileType::cmake ? wordOfCmake(v.text) : wordOfMsbuild(v.text))) { (types[i] == FileType::cmake ? cmake : msbuild).insert(n); break; }
+    for (auto& [n, vs] : given) for (auto& v : vs) if (wordOfCmake(v.text)) { cmake.insert(n); break; }
+    bool any = false, values = false;
+    for (size_t i = 0; i < files.size(); ++i) if (files[i].read->raw) {
+        const Extracted& e = *files[i].read;
+        const bool ms = types[i] == FileType::msbuild;
+        Vars with = e.vars;
+        std::string key;
+        for (auto& n : e.asks) if ((ms ? msbuild : cmake).count(n)) {
+            std::set<std::string> texts;
+            for (auto& v : lookup(static_cast<int>(i), n)) if ((ms ? wordOfMsbuild(v.text) && v.text.find('$') == std::string::npos : wordOfCmake(v.text)) && texts.size() < 20 && texts.insert(v.text).second) {
+                with.add(n, v.text, 0);
+                key += n + '\x1f' + v.text + '\x1e';
+            }
+        }
+        if (key.empty()) continue;
+        auto [it, fresh] = e.with.try_emplace(key);
+        if (fresh) {
+            Extracted more = e;
+            more.with.clear();
+            if (ms) msbuildAgain(more, with); else cmakeAgain(more, files[i].path, with);
+            const bool same = more.commands.size() == e.commands.size() && more.links.size() == e.links.size() && more.vars.count() == e.vars.count() && more.calls.size() == e.calls.size() && more.packages.size() == e.packages.size() && more.sought == e.sought;
+            // nothing stands for nothing new
+            if (!same) it->second = std::make_shared<const Extracted>(std::move(more));
+        }
+        if (!it->second) continue;
+        const auto next = it->second;
+        // more commands of its own change nothing for other files
+        any = any || next->links.size() != e.links.size();
+        sought.insert(next->sought.begin(), next->sought.end());
+        for (size_t k = e.calls.size(); k < next->calls.size(); ++k) if (auto& c = next->calls[k]; std::find(c.args.begin(), c.args.end(), "COMMAND") != c.args.end()) getsCommand.insert(c.name);
+        for (size_t k = e.commands.size(); k < next->commands.size(); ++k) if (auto& c = next->commands[k]; c.function >= 0) {
+            values = true;
+            wait(*next, static_cast<int>(i), c);
+        }
+        if (!any) for (auto& [name, vs] : next->vars.all()) {
+            const auto* before = e.vars.find(name);
+            if (before && before->size() == vs.size()) continue;
+            values = true;
+            if (!before) sets[types[i]][name].push_back(static_cast<int>(i));
+            for (auto& v : vs) if (startsWith(v.text, "find_program ")) for (auto& w : words(v.text)) asksFor.insert(lower(w));
+            if (!ms) for (auto& v : vs) if (v.scope == Value::Scope::cache && (!before || std::none_of(before->begin(), before->end(), [&](const Value& x) { return x.line == v.line && x.text == v.text; }))) {
+                cache[name].push_back(v);
+                cache[name].back().file = files[i].path;
+            }
+        }
+        files[i].read = next;
+    }
+    if (!any && values) {
+        for (auto& l : looked) l.clear();
+        for (auto& r : returned) r.clear();
+        known.clear();
+        giveBack();
+        passOn();
+    }
+    return any;
+}
+
+// What has to be known of a command in a function before the calls of it are looked at
+void Project::wait(const Extracted& e, int file, const Command& c) {
+    const Function& fn = e.functions[static_cast<size_t>(c.function)];
+    if (c.need == Command::Need::place) putsFiles[fn.name].push_back({&fn, file, c.decides});
+    if (c.need == Command::Need::list || (c.unknown && !c.notes.empty() && c.notes[0] == "the command itself is in a variable")) takesList.insert(fn.name);
+}
+
+void Project::index() {
     const size_t n = files.size();
+    for (auto* m : {&includes, &users}) m->clear();
+    entries.clear();
+    seenCache.clear();
+    looked.clear();
+    returned.clear();
+    types.clear();
+    for (auto* m : {&byPath}) m->clear();
+    for (auto* m : {&byName, &byPlace, &byTwo}) m->clear();
+    for (auto* m : {&cache, &given}) m->clear();
+    for (auto* m : {&asksFor, &getsCommand, &takesList, &sought}) m->clear();
+    sets.clear();
+    putsFiles.clear();
+    lookedAt.clear();
+    known.clear();
     includes.resize(n);
     users.resize(n);
     entries.resize(n);
@@ -76,12 +166,8 @@ Project::Project(const Snapshot& s) : files(s.files), others(s.others) {
         types.push_back(fileType(files[i].path));
         const FileType type = types[i];
         for (auto& v : files[i].read->cache) given[v.name].push_back(v);
-        for (auto& c : files[i].read->commands) if (c.function >= 0 && c.need == Command::Need::place) {
-            const Function& fn = files[i].read->functions[static_cast<size_t>(c.function)];
-            putsFiles[fn.name].push_back({&fn, f, c.decides});
-        }
+        for (auto& c : files[i].read->commands) if (c.function >= 0) wait(*files[i].read, f, c);
         for (auto& c : files[i].read->calls) if (std::find(c.args.begin(), c.args.end(), "COMMAND") != c.args.end()) getsCommand.insert(c.name);
-        for (auto& c : files[i].read->commands) if (c.function >= 0 && (c.need == Command::Need::list || (c.unknown && !c.notes.empty() && c.notes[0] == "the command itself is in a variable"))) takesList.insert(files[i].read->functions[static_cast<size_t>(c.function)].name);
         sought.insert(files[i].read->sought.begin(), files[i].read->sought.end());
         for (auto& [name, vs] : files[i].read->vars.all()) {
             if (type == FileType::cmake) for (auto& v : vs) if (startsWith(v.text, "find_program ")) for (auto& w : words(v.text)) asksFor.insert(lower(w));
@@ -360,14 +446,21 @@ void Project::connect() {
         // the variables of a workspace of IAR
         if (endsWith(name, ".ewp")) for (size_t k = 0; k < files.size(); ++k) if (endsWith(lower(files[k].path), ".custom_argvars")) link(f, static_cast<int>(k));
         // the file of a triplet runs when its name is the one that vcpkg is given
-        auto triplet = [&](const std::string& name, int line) {
+        const Vars& own = files[i].read->vars;
+        std::function<void(const std::string&, int, int)> triplet = [&](const std::string& name, int line, int steps) {
+            const auto in = own.names(name);
+            const std::string how = in.empty() ? "" : (type == FileType::msbuild ? "$(" : "${") + in[0] + (type == FileType::msbuild ? ")" : "}");
+            if (const size_t at = name.find(how); !how.empty() && steps && at != std::string::npos) {
+                if (auto* all = own.find(in[0])) for (auto& v : *all) if (v.text.size() < 100) triplet(name.substr(0, at) + v.text + name.substr(at + how.size()), line, steps - 1);
+                return;
+            }
             if (name.empty() || name.find_first_of("$/ ") != std::string::npos) return;
             if (const auto it = byName.find(lower(name) + ".cmake"); it != byName.end()) for (int to : it->second)
                 if (to != f && files[static_cast<size_t>(to)].path.find("triplet") != std::string::npos) entries[static_cast<size_t>(to)].push_back({f, line, ""});
         };
-        for (auto& v : files[i].read->cache) if (startsWith(v.name, "VCPKG_") && endsWith(v.name, "_TRIPLET")) triplet(v.text, v.line);
+        for (auto& v : files[i].read->cache) if (startsWith(v.name, "VCPKG_") && endsWith(v.name, "_TRIPLET")) triplet(v.text, v.line, 0);
         if (type != FileType::xcode && type != FileType::vcpkg) for (auto* name : {"VCPKG_TARGET_TRIPLET", "VCPKG_HOST_TRIPLET", "VCPKG_DEFAULT_TRIPLET", "ENV{VCPKG_DEFAULT_TRIPLET}", "ENV{VCPKG_DEFAULT_HOST_TRIPLET}", "VcpkgTriplet", "VcpkgHostTriplet"})
-            if (auto* all = files[i].read->vars.find(name)) for (auto& v : *all) triplet(tidy(v.text), v.line);
+            if (auto* all = files[i].read->vars.find(name)) for (auto& v : *all) triplet(tidy(v.text), v.line, 3);
     }
 }
 
@@ -792,6 +885,82 @@ static bool asksGit(const Command& c) {
     return c.cls == Command::Class::files || p == "git" || endsWith(p, "/git") || p.find("git_executable") != std::string::npos;
 }
 
+std::set<std::string> Project::handedTo(const Function& fn, const std::string& name, int steps) {
+    std::set<std::string> out;
+    if (!countedCalls) {
+        countedCalls = true;
+        for (size_t i = 0; i < files.size(); ++i) for (auto& c : files[i].read->calls) callsOf[c.name].emplace_back(static_cast<int>(i), &c);
+    }
+    const auto it = callsOf.find(fn.name);
+    if (it == callsOf.end()) return out;
+    const size_t at = static_cast<size_t>(std::find(fn.params.begin(), fn.params.end(), name) - fn.params.begin());
+    std::string key;
+    for (auto& p : fn.parses) if (startsWith(name, p.prefix + "_")) key = name.substr(p.prefix.size() + 1);
+    const bool rest = name == "ARGN" || name == "ARGV", nth = !rest && startsWith(name, "ARGV") && name.size() < 7 && name.find_first_not_of("0123456789", 4) == std::string::npos;
+    if (at == fn.params.size() && key.empty() && !rest && !nth) return out;
+    for (auto& [f, c] : it->second) {
+        if (out.size() >= 200) break;
+        std::string v;
+        const size_t one = nth ? std::stoul(name.substr(4)) : at;
+        if (rest) for (size_t i = name == "ARGN" ? fn.params.size() : 0; i < c->args.size() && v.size() < 2000; ++i) v += (v.empty() ? "" : " ") + c->args[i];
+        else if (!key.empty()) { for (size_t i = 0; i + 1 < c->args.size(); ++i) if (c->args[i] == key) { v = c->args[i + 1]; break; } }
+        else if (one < c->args.size()) v = c->args[one];
+        if (!rest && v.size() > 1 && v[0] == '"') v = v.substr(1, v.size() - 2);
+        if (v.empty()) continue;
+        if (v.find('$') == std::string::npos) { out.insert(v); continue; }
+        if (rest) continue;
+        // a parameter of the function around that call
+        const auto& all = read(f).functions;
+        const auto in = read(f).vars.names(v);
+        if (in.size() != 1 || v != "${" + in[0] + "}") continue;
+        if (steps && c->function >= 0) for (auto& x : handedTo(all[static_cast<size_t>(c->function)], in[0], steps - 1)) out.insert(x);
+        for (auto& x : lookup(f, in[0])) if (wordOfCmake(x.text)) out.insert(x.text);
+    }
+    return out;
+}
+
+// Could the name of a setting have this in it? Most functions that give a value to what they are told are for other names.
+static bool settingWord(const std::string& v) {
+    if (startsWith(v, "ENV{") || startsWith(v, "CACHE{")) return true;
+    for (auto* part : {"CMAKE", "COMPILER", "LAUNCHER", "LINKER", "FLAGS", "TOOL", "PROGRAM", "EXECUTABLE", "PATH", "DIR", "ROOT", "VCPKG", "CPACK", "CTEST", "RULE", "PREFIX", "PYTHON", "PERL", "NINJA", "GLOBALS", "TLS", "CONFIG"}) if (v.find(part) != std::string::npos) return true;
+    return v.size() < 6;
+}
+
+const std::vector<Command>& Project::opened(int file) {
+    auto [it, fresh] = openedBefore.try_emplace(file);
+    std::vector<Command>& out = it->second;
+    if (!fresh) return out;
+    const Extracted& e = read(file);
+    if (e.open.empty()) return out;
+    const bool port = forPorts(path(file));
+    std::set<std::string> had;
+    auto key = [](const Command& c) { return std::to_string(c.line) + '\x1f' + c.kind + '\x1f' + c.text; };
+    for (auto& c : e.commands) had.insert(key(c));
+    for (auto& o : e.open) {
+        std::vector<std::map<std::string, std::string>> ways{{}};
+        for (auto& n : o.names) {
+            std::set<std::string> all;
+            if (o.function >= 0) all = handedTo(e.functions[static_cast<size_t>(o.function)], n, 3);
+            std::vector<std::map<std::string, std::string>> next;
+            for (auto& w : ways) for (std::string v : all) {
+                if (v.size() > 1 && v[0] == '"') if (const auto one = words(v); one.size() == 1) v = one[0];
+                // no keyword and hardly a setting is without a capital letter
+                if (v.size() > 2000 || (o.name == "set" && !settingWord(v)) || std::none_of(v.begin(), v.end(), [](unsigned char x) { return std::isupper(x); })) continue;
+                next.push_back(w);
+                next.back()[n] = v;
+                if (next.size() >= 200) break;
+            }
+            if (!next.empty()) ways = std::move(next);
+        }
+        for (auto& w : ways) if (!w.empty()) for (auto& c : readOpen(o, w, port)) {
+            // set(${name} ${${name}} PARENT_SCOPE) hands on what is there
+            if (startsWith(c.text, "${") && endsWith(c.kind, " " + c.text.substr(2, c.text.size() - 3))) continue;
+            if (had.insert(key(c)).second) out.push_back(std::move(c));
+        }
+    }
+    return out;
+}
+
 Wrappers Project::wrappers() {
     Wrappers out;
     std::set<std::string> fresh;
@@ -810,7 +979,9 @@ Wrappers Project::wrappers() {
         withFunctions.push_back(f);
         std::set<std::pair<int, std::string>> plain;
         for (auto& c : e.commands) if (!c.again) plain.emplace(c.line, c.kind);
-        for (auto& c : e.commands) {
+        std::vector<Command> all = e.commands;
+        for (auto& c : opened(f)) all.push_back(c);
+        for (auto& c : all) {
             if (c.again && plain.count({c.line, c.kind})) continue;
             if (c.function < 0 || c.need == Command::Need::nothing || c.need == Command::Need::list || c.need == Command::Need::outside || c.need == Command::Need::script || c.need == Command::Need::options || c.need == Command::Need::value || c.need == Command::Need::handed || c.need == Command::Need::place) continue;
             Wrapper w{path(f) + ":" + std::to_string(c.line), c.kind, c.cls, {}, {}, {}, {}, {}};
@@ -1003,8 +1174,13 @@ std::set<std::string> Project::fill(int file, const std::string& text) {
             const size_t plain = values.size();
             // list(TRANSFORM D REPLACE a b)
             for (auto& x : more) if (const size_t with = x.find(" with "); with != std::string::npos && x.compare(0, with, how) == 0) for (size_t i = 0; i < plain && values.size() < plain + 10; ++i) {
-                const std::string whole = values[i] + x.substr(with);
-                for (auto& one : replaced(whole)) if (one != whole) values.push_back(one);
+                std::set<std::string> fronts{values[i]};
+                if (startsWith(values[i], "${") && values[i].find('}') == values[i].size() - 1 && deep < 2) {
+                    ++deep;
+                    fronts = filled(file, values[i]);
+                    --deep;
+                }
+                for (auto& front : fronts) if (values.size() < plain + 10) for (auto& one : replaced(front + x.substr(with))) if (one != front + x.substr(with)) values.push_back(one);
             }
             for (auto& x : more) for (size_t i = 0; i < plain && values.size() < plain + 10; ++i) if (x != how && x.find(' ') == std::string::npos) {
                 std::string one = x;
@@ -1239,7 +1415,7 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
             }
             return;
         }
-        for (auto& t : filled(file, c.decides)) for (auto& o : loadingOptions(t, true)) {
+        for (auto& t : filled(file, c.decides)) for (auto& o : typeOf(file) == FileType::xcode ? swiftOptions(t) : loadingOptions(t, true)) {
             if (known.count(o) || o.find("${") != std::string::npos) continue;
             c.need = Command::Need::nothing;
             c.notes.push_back("with its variables filled in there is " + o);
@@ -1273,6 +1449,13 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
             c.notes.push_back("with its variables filled in it is " + t);
             return;
         }
+        // the whole folder comes out of a file that is not read
+        if (type == FileType::cmake && startsWith(c.decides, "${")) if (const size_t e = c.decides.find('}'); e != std::string::npos)
+            for (auto& v : lookup(file, c.decides.substr(2, e - 2))) if (v.worked && (endsWith(v.text, " with STRINGS") || endsWith(v.text, " with READ"))) {
+                c.need = Command::Need::nothing;
+                c.notes.push_back("the folder is what stands in " + v.text.substr(0, v.text.rfind(" with ")));
+                return;
+            }
         return;
     }
     auto open = [&](const std::string& why) {
@@ -1390,6 +1573,7 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
 std::vector<Command> Project::commands(int file, const Wrappers& w) {
     const Extracted& e = read(file);
     std::vector<Command> out = e.commands;
+    for (auto& c : opened(file)) out.push_back(c);
     for (auto& c : e.calls) {
         bool there = false;
         if (putsFiles.count(c.name)) {
@@ -1403,6 +1587,7 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
             k.line = c.line;
             k.function = c.function;
             k.condition = c.condition;
+            k.again = c.again;
             k.notes.push_back("a function of this project that puts files somewhere. Something else can run what lies there");
             out.push_back(std::move(k));
             continue;
@@ -1420,6 +1605,7 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
             k.line = c.line;
             k.function = c.function;
             k.condition = c.condition;
+            k.again = c.again;
             out.push_back(std::move(k));
             break;
         }
@@ -1441,6 +1627,7 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
                 k.line = c.line;
                 k.function = c.function;
                 k.condition = c.condition;
+            k.again = c.again;
                 k.decides = k.text;
                 k.notes.push_back("a function of this project that makes a command of what is behind COMMAND");
                 out.push_back(std::move(k));
@@ -1477,6 +1664,7 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
         k.need = Command::Need::nothing;
         k.function = c.function;
         k.condition = c.condition;
+            k.again = c.again;
         k.matters = matters;
         k.decides = relevant(file, c, *best, best->program, false);
         k.notes.push_back("a function of this project, its arguments end up in " + best->kind + " at " + best->where);

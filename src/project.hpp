@@ -90,10 +90,15 @@ public:
     std::set<std::string> filled(int file, const std::string& text);
     // The commands of one file with their values, and the calls of these wrappers
     std::vector<Command> commands(int file, const Wrappers& w);
+    // The commands that statements of this file turn into with what other files, a preset or a call put into their variables
+    const std::vector<Command>& opened(int file);
     // The files of the libraries in a program that the build makes and this command starts
     std::set<std::string> libraryFiles(int file, const Command& c);
 
 private:
+    void index();
+    bool readWithOthers();
+    void wait(const Extracted& e, int file, const Command& c);
     void connect();
     void spread(const std::vector<std::vector<int>>& to, std::vector<bool>& found, std::vector<int> todo) const;
     std::vector<int> target(int from, const std::string& name) const;
@@ -151,6 +156,11 @@ private:
     std::set<std::string> landings(int file, const Call& c);
     std::set<std::string> fill(int file, const std::string& text);
     std::unordered_map<std::string, std::set<std::string>> known;  // what filled() gave back before
+    // what the calls of a function give to one of its parameters
+    std::set<std::string> handedTo(const Function& fn, const std::string& name, int steps);
+    std::map<std::string, std::vector<std::pair<int, const Call*>>> callsOf;  // of the functions with such a statement in them
+    bool countedCalls = false;
+    std::map<int, std::vector<Command>> openedBefore;
     int deep = 0;                  // filled() inside of itself
     std::set<std::string> sought;  // packages that some find_package asks for
 };
