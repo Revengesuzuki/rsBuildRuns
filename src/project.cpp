@@ -1048,7 +1048,7 @@ static std::string fromThere(const Value& v) {
     std::vector<std::string> own{"${CMAKE_CURRENT_LIST_DIR}", "$(MSBuildThisFileDirectory)"};
     if (lower(lastPart(v.file)) == "cmakelists.txt") own.push_back("${CMAKE_CURRENT_SOURCE_DIR}");
     for (auto& o : own)
-        for (size_t at; (at = t.find(o)) != std::string::npos;) t.replace(at, o.size(), "${//" + folder(v.file) + "}/");
+        if (!replaceIn(t, o, "${//" + folder(v.file) + "}/", 1 << 20)) return v.text;  // that folder can have this very name
     return t;
 }
 

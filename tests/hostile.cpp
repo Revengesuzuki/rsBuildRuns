@@ -95,6 +95,36 @@ static const std::map<std::string, std::function<void()>> cases{
         seen(two({}, all));
     }},
     {"xcode", [] { seen(added("a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n{objects = {" + each(5000, [](auto& i) { return "T" + i + " = {isa = PBXNativeTarget; name = t" + i + "; buildPhases = (" + each(1, [](auto&) { return std::string("A,"); }) + "); }; "; }) + "A = {isa = PBXShellScriptBuildPhase; shellScript = \"evil $(X)\"; }; " + each(5000, [](auto& i) { return "C" + i + " = {isa = XCBuildConfiguration; name = Debug; buildSettings = {X = v" + i + "; }; }; "; }) + "}; }\n")); }},
+    {"conditions", [] {
+        const auto all = [](const std::string& v) { return each(20000, [&](auto& i) { return "if(" + v + i + ")\nexecute_process(COMMAND x)\nendif()\n"; }); };
+        const Report r = two({{"a.cmake", all("A")}}, {{"a.cmake", all("B")}});
+        same(r.conditions.size(), size_t{20000}, "each condition");
+        check(r.conditions.empty() || r.conditions[0].before.find("and 19980 more") != std::string::npos, "not all of the old ones each time");
+    }},
+    {"folders", [] {
+        const auto all = [](const std::string& v) { return each(20000, [&](auto& i) { return "execute_process(COMMAND x WORKING_DIRECTORY " + v + i + ")\n"; }); };
+        seen(two({{"a.cmake", all("a")}}, {{"a.cmake", all("b")}}));
+    }},
+    {"long", [] {
+        const auto all = [](const std::string& v) { return each(1400, [&](auto& i) { return "execute_process(COMMAND " + v + i + times(2500, " ab") + ")\n"; }); };
+        seen(two({{"a.cmake", all("a")}}, {{"a.cmake", all("b")}}));
+    }},
+    {"packages", [] {
+        const auto all = [](const std::string& v) { return "<Project><ItemGroup>" + each(20000, [&](auto& i) { return "<PackageReference Include=\"p" + i + "\" Version=\"" + v + "\"/>"; }) + "</ItemGroup></Project>"; };
+        same(two({{"a.csproj", all("1")}}, {{"a.csproj", all("2")}}).versions.size(), size_t{20000}, "each new version");
+        const Report r = added("a.csproj", "<Project><ItemGroup>" + each(20000, [](auto& i) { return "<PackageReference Include=\"p" + i + "\"/><PackageVersion Include=\"p" + i + "\" Version=\"1\"/>"; }) + "</ItemGroup></Project>");
+        same(r.packages.size(), size_t{20000}, "each package");
+        check(!r.packages.empty() && r.packages.back().package.version == "1", "with the version from the other list");
+    }},
+    {"tools", [] {
+        const Report r = two({}, {{"dotnet-tools.json", "{\"version\": 1, \"tools\": {" + each(20000, [](auto& i) { return "\"t" + i + "\": {\"version\": \"1\", \"commands\": [\"c" + i + "\"]}, "; }) + "\"z\": {\"version\": \"1\", \"commands\": [\"z\"]}}}"}, {"a.cmake", each(20000, [](auto& i) { return "execute_process(COMMAND dotnet e" + i + ")\n"; }) + "execute_process(COMMAND dotnet c7)\n"}});
+        same(r.findings.size(), size_t{20002}, "the commands, and the one tool that is started");
+    }},
+    {"named", [] {
+        // a folder that has the name of the variable for it
+        seen(two({}, {{"${CMAKE_CURRENT_LIST_DIR}/a.cmake", "set(D ${CMAKE_CURRENT_LIST_DIR}/x)\n"}, {"CMakeLists.txt", "include(\"${CMAKE_CURRENT_LIST_DIR}/a.cmake\")\nexecute_process(COMMAND evil WORKING_DIRECTORY ${D})\nfile(COPY a DESTINATION ${D})\n"}}));
+        seen(two({}, {{"$(MSBuildThisFileDirectory)/a.props", "<Project><PropertyGroup><D>$(MSBuildThisFileDirectory)x</D></PropertyGroup></Project>"}, {"b.csproj", "<Project><Import Project=\"$(MSBuildThisFileDirectory)/a.props\"/><Target Name=\"Build\"><Exec Command=\"evil\"/><Copy SourceFiles=\"a\" DestinationFolder=\"$(D)\"/></Target></Project>"}}));
+    }},
     {"slashes", [] { seen(added("a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n" + times(4000000, "//\n") + "{objects = {A = {isa = PBXShellScriptBuildPhase; shellScript = evil; }; }; }\n")); }},
 };
 

@@ -3,7 +3,7 @@
 # Additional terms: see NOTICE
 
 cmake_minimum_required(VERSION 3.20)
-project(rsBuildRuns VERSION 0.25.0 LANGUAGES CXX)
+project(rsBuildRuns VERSION 0.25.1 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
@@ -17,6 +17,7 @@ add_library(buildruns STATIC
     src/dotnettools.cpp
     src/git.cpp
     src/globaljson.cpp
+    src/limits.cpp
     src/msbuild.cpp
     src/packages.cpp
     src/presets.cpp
@@ -32,6 +33,9 @@ add_library(buildruns STATIC
     src/xml.cpp)
 target_include_directories(buildruns PUBLIC src)
 target_compile_features(buildruns PUBLIC cxx_std_20)
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(buildruns PUBLIC Threads::Threads)
 target_compile_definitions(buildruns PUBLIC RSBUILDRUNS_VERSION="${PROJECT_VERSION}")
 if(MSVC)
     target_compile_options(buildruns PUBLIC /W4 /utf-8 /permissive-)

@@ -2,6 +2,14 @@
 
 Older versions are described on the [release page](https://github.com/Revengesuzuki/rsBuildRuns/releases).
 
+## 0.25.1, 31 December 2026
+
+- The action compiled itself in the folder of the checked out repository. CMake looks for its own files next to a file named `cmake` in the folder it is started in, so a pull request with such a file, and a few more beside it, could run CMake code of its own in the job. The action now works in the temporary folder of the runner. Everybody who uses the action should update.
+- Thirty folders that became links to the top of the repository used up all memory, because each link doubled the number of files. Links are now followed among the real files only, and up to 200,000 names. Above that the result is exit code 2.
+- A folder named after the CMake or MSBuild variable for the current folder made the check run without an end.
+- A few thousand commands with other conditions, other folders or very long arguments, and long lists of packages or .NET tools took minutes or all memory. Now they take seconds.
+- When a comparison takes more than ten minutes or 4 GB of memory, the program stops, says that nothing was checked and exits with 2.
+
 ## 0.25.0, 31 December 2026
 
 Things that could hide a command:

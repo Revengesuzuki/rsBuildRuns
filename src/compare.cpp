@@ -12,6 +12,7 @@
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <unordered_map>
 
 #include "text.hpp"
 #include "xml.hpp"
@@ -492,21 +493,26 @@ std::string turn(const std::string& before, const std::string& after) {
     return out;
 }
 
-// Does this command start the tool, as in "dotnet tool run x" or "dotnet x"?
-bool starts(const Command& c, const Package& tool) {
+// The names a tool can be started by, as in "dotnet tool run x" or "dotnet x"
+std::set<std::string> namesOf(const Package& tool) {
     std::set<std::string> names{lower(tool.name)};
     for (auto& n : tool.commands) names.insert(lower(n));
     for (auto& n : std::set<std::string>(names)) if (startsWith(n, "dotnet-")) names.insert(n.substr(7));
+    return names;
+}
+// The words in this command that could be such a name
+std::set<std::string> toolWords(const Command& c) {
     std::string all = c.text;
     for (auto& [n, vs] : c.values) for (auto& v : vs) all += "\n" + v.text;
     all = lower(all);
-    if (all.find("dotnet") == std::string::npos && all.find("dnx") == std::string::npos && all.find("tool run") == std::string::npos) return false;
+    if (all.find("dotnet") == std::string::npos && all.find("dnx") == std::string::npos && all.find("tool run") == std::string::npos) return {};
+    std::set<std::string> out;
     for (size_t at = 0; at < all.size();) {
         const size_t e = std::min(all.find_first_of(" \n\"'&|;()", at), all.size());
-        if (names.count(all.substr(at, e - at))) return true;
+        out.insert(all.substr(at, e - at));
         at = e + 1;
     }
-    return false;
+    return out;
 }
 
 // Changed files by their last path part, in lower case
@@ -595,15 +601,25 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     Report rep;
     Snapshot good = after;
     std::set<std::string> bad;
+    using Places = std::unordered_multimap<std::string_view, size_t>;
+    auto places = [](const Snapshot& s) {
+        Places out;
+        for (size_t i = 0; i < s.files.size(); ++i) out.emplace(s.files[i].path, i);
+        return out;
+    };
+    const Places inBefore = places(before), inAfter = places(after);
     for (auto& ch : changes) {
-        auto unrelated = [](const Snapshot& s, const std::string& path) {
-            return path.empty() || std::any_of(s.files.begin(), s.files.end(), [&](auto& f) { return f.path == path && f.read->other; });
+        auto unrelated = [](const Snapshot& s, const Places& in, const std::string& path) {
+            const auto [a, b] = in.equal_range(path);
+            return path.empty() || std::any_of(a, b, [&](auto& f) { return s.files[f.second].read->other; });
         };
-        if (!unrelated(before, ch.before) || !unrelated(after, ch.after)) ++rep.buildFiles;
+        if (!unrelated(before, inBefore, ch.before) || !unrelated(after, inAfter, ch.after)) ++rep.buildFiles;
         if (ch.after.empty()) continue;
-        for (auto& f : good.files) {
-            if (f.path == ch.after && f.read->error.empty() && !f.read->cut.empty()) rep.unread.push_back({f.path, 0, f.read->cut});
-            if (f.path != ch.after || (f.read->error.empty() && !f.read->notScript)) continue;
+        const auto [first, last] = inAfter.equal_range(ch.after);
+        for (auto it = first; it != last; ++it) {
+            auto& f = good.files[it->second];
+            if (f.read->error.empty() && !f.read->cut.empty()) rep.unread.push_back({f.path, 0, f.read->cut});
+            if (f.read->error.empty() && !f.read->notScript) continue;
             bad.insert(f.path);
             if (f.read->notScript) rep.beyond.push_back(f.path + (fileType(f.path) == FileType::vcpkg ? " is a template, vcpkg could not read it either" : " is a template for another kind of file, not a CMake script"));
             else rep.unread.push_back({f.path, f.read->errorLine, f.read->error});
@@ -714,16 +730,29 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     };
 
     std::set<std::string> fresh;  // commands reported anyway
-    size_t pairsLeft = 2000000;   // how many commands are still compared word by word
+    size_t pairsLeft = 2000000;   // how many commands are still compared word by word, long ones count more
     for (auto& p : pairs) {
         std::map<std::string, std::map<std::string, const Command*>> old;  // with the conditions around them
         std::set<std::string> here, said;
         for (auto& c : p.was) old[key(c)].emplace(c.condition, &c);
         for (auto& c : p.now) here.insert(key(c));
-        std::map<std::string, std::vector<const Command*>> written, left;  // by kind and text, and those that are gone by their kind
+        struct Written {
+            std::map<std::string, const Command*> in;  // the first in each folder
+            const Command* gone = nullptr;             // the last that is not there any more
+        };
+        struct Left {
+            std::vector<const Command*> all;
+            size_t text = 0;  // how much of it there is
+        };
+        std::map<std::string, Written> written;  // by kind and text
+        std::map<std::string, Left> left;        // those that are gone, by their kind
         for (auto& c : p.was) {
-            written[c.kind + '\x1f' + shownText(c)].push_back(&c);
-            if (!here.count(key(c))) left[c.kind].push_back(&c);
+            Written& w = written[c.kind + '\x1f' + shownText(c)];
+            w.in.emplace(c.folder, &c);
+            if (here.count(key(c))) continue;
+            w.gone = &c;
+            left[c.kind].all.push_back(&c);
+            left[c.kind].text += c.text.size();
         }
         for (auto& c : p.now) {
             const std::string k = key(c);
@@ -733,7 +762,11 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                 if (same == o->second.end()) {
                     if (!said.insert(k + c.condition).second) continue;
                     std::string b;
-                    for (auto& [x, command] : o->second) b += (b.empty() ? "" : " | ") + (x.empty() ? "always" : x);
+                    size_t some = 0;
+                    for (auto& [x, command] : o->second) {
+                        if (++some > 20) { b += " | and " + std::to_string(o->second.size() - 20) + " more"; break; }
+                        b += (b.empty() ? "" : " | ") + (x.empty() ? "always" : x);
+                    }
                     const std::string when = c.condition.empty() ? "always" : c.condition;
                     auto [it, first] = turned.emplace(c.file + '\x1f' + turn(b, when), rep.conditions.size());
                     if (first) rep.conditions.push_back({c, b, when, {}});
@@ -771,10 +804,10 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
             Finding f;
             const Command* same = nullptr;
             bool rewrite = false, less = false;
-            if (const auto all = written.find(c.kind + '\x1f' + shownText(c)); all != written.end()) for (auto* o : all->second) {
-                if (o->folder == c.folder) { same = o; break; }
+            if (const auto all = written.find(c.kind + '\x1f' + shownText(c)); all != written.end()) {
                 // one that is still there did not change its folder, this is another one
-                if (!here.count(key(*o))) same = o;
+                const auto o = all->second.in.find(c.folder);
+                same = o != all->second.in.end() ? o->second : all->second.gone;
             }
             if (same) {
                 f.sameText = true;
@@ -799,9 +832,9 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                 double best = 0.5;
                 const Command* before = nullptr;
                 // with this many the command counts as new, and nothing is said about the one it replaces
-                if (const auto all = left.find(c.kind); all != left.end() && all->second.size() <= pairsLeft) {
-                    pairsLeft -= all->second.size();
-                    for (auto* o : all->second) if (const double l = likeness(*o, c); l >= best) { best = l; before = o; }
+                if (const auto all = left.find(c.kind); all != left.end()) if (const size_t cost = all->second.all.size() * (1 + c.text.size() / 200) + all->second.text / 200; cost <= pairsLeft) {
+                    pairsLeft -= cost;
+                    for (auto* o : all->second.all) if (const double l = likeness(*o, c); l >= best) { best = l; before = o; }
                 }
                 if (before) {
                     f.was = before->text;
@@ -863,10 +896,12 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     }
 
     // central package management keeps the version in another file
+    std::unordered_map<std::string, std::vector<std::pair<int, const Package*>>> central;
+    if (std::any_of(rep.packages.begin(), rep.packages.end(), [](const NewPackage& p) { return p.package.version.empty(); }))
+        for (int f = 0; f < static_cast<int>(now.size()); ++f) for (auto& x : now.read(f).packages) if (!x.adds) central[x.key()].emplace_back(f, &x);
     for (auto& p : rep.packages) if (p.package.version.empty()) {
         std::set<std::string> all;
-        for (int f = 0; f < static_cast<int>(now.size()); ++f)
-            for (auto& x : now.read(f).packages) if (!x.adds && x.key() == p.package.key()) all.merge(now.filled(f, x.version));
+        if (const auto it = central.find(p.package.key()); it != central.end()) for (auto& [f, x] : it->second) all.merge(now.filled(f, x->version));
         for (auto& v : all) p.package.version += (p.package.version.empty() ? "" : " | ") + v;
     }
 
@@ -886,6 +921,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
             for (int f = 0; f < static_cast<int>(was.size()); ++f)
                 for (auto& [n, all] : versions(was, f, tools)) had[n].insert(all.begin(), all.end());
             std::map<std::string, size_t> said;
+            std::map<int, Versions> ofFile;
             auto& list = tools ? rep.tools : rep.versions;
             for (int f = 0; f < static_cast<int>(now.size()); ++f) for (auto& p : tools ? now.read(f).tools : now.read(f).packages) {
                 const auto old = had.find(versionKey(now, f, p));
@@ -899,7 +935,8 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                     // what this file had, or else what any had
                     const auto r = renamed.find(v.file);
                     const int o = was.find(r == renamed.end() ? v.file : r->second);
-                    const auto mine = o < 0 ? Versions{} : versions(was, o, tools);
+                    if (!ofFile.count(o)) ofFile[o] = o < 0 ? Versions{} : versions(was, o, tools);
+                    const Versions& mine = ofFile[o];
                     const auto here = mine.find(versionKey(now, f, p));
                     std::set<std::string> dropped = here == mine.end() ? old->second : here->second;
                     for (auto& x : now.filled(f, p.version)) dropped.erase(x);
@@ -919,9 +956,13 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     if (!rep.tools.empty()) {
         std::vector<Command> all;
         for (int f = 0; f < static_cast<int>(now.size()); ++f) for (auto& c : now.commands(f, wraps)) if (c.cls != Command::Class::files) all.push_back(std::move(c));
+        std::unordered_map<std::string, size_t> firstWith;
+        for (size_t i = 0; i < all.size(); ++i) for (auto& w : toolWords(all[i])) firstWith.emplace(w, i);
         std::vector<NewVersion> rest;
         for (auto& t : rep.tools) {
-            const auto by = std::find_if(all.begin(), all.end(), [&](const Command& c) { return starts(c, t.package); });
+            size_t first = all.size();
+            for (auto& n : namesOf(t.package)) if (const auto it = firstWith.find(n); it != firstWith.end()) first = std::min(first, it->second);
+            const auto by = all.begin() + static_cast<std::ptrdiff_t>(first);
             if (by == all.end()) { rest.push_back(std::move(t)); continue; }
             Finding f;
             f.command.file = t.file;
