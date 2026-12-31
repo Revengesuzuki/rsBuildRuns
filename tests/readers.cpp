@@ -1457,6 +1457,33 @@ static void whenItRuns() {
     for (const std::string t : {"[", "[a", "[a \"", "[core]\nfsmonitor=\\", "[core]\nfsmonitor=\"", "a=b", "[]\n=", "[core]fsmonitor"}) git(t);
 }
 
+// Read for 1.0.0, each of them was missed before
+static void lastOnes() {
+    auto texts = [](const std::string& path, const std::string& s) {
+        std::string all;
+        const Extracted e = extract(path, s);
+        for (auto& c : e.commands) all += std::to_string(c.line) + " " + c.kind + ": " + c.text + (c.condition.empty() ? "" : " [" + c.condition + "]") + (c.folder.empty() ? "" : " in " + c.folder) + "|";
+        return all + e.error + (e.other ? "other" : "");
+    };
+    // the variable is called CALL here, and the command stands behind the next one
+    same(cmake("cmake_language(DEFER ID_VAR CALL CALL execute_process COMMAND a)\ncmake_language(DEFER DIRECTORY EVAL CALL execute_process COMMAND b)\ncmake_language(DEFER DIRECTORY . ID x CALL execute_process COMMAND c)\n"),
+        "1 execute_process | a\n2 execute_process | b\n3 execute_process | c\n", "words behind DEFER");
+    same(cmake("set(w ID_VAR)\ncmake_language(DEFER ${w} CALL CALL execute_process COMMAND a)\n"), "2 execute_process | a\n", "a word behind DEFER in a variable");
+    // false without quotes
+    for (auto* v : {"false", "{\"type\": \"BOOL\", \"value\": false}"}) same(texts("CMakePresets.json", "{\"version\": 3, \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"CMAKE_TLS_VERIFY\": " + std::string(v) + "}}]}"), "1 preset setting CMAKE_TLS_VERIFY: OFF|", "certificates that a preset does not check");
+    same(texts("CMakePresets.json", "{\"version\": 3, \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"CMAKE_TLS_VERIFY\": true, \"A\": false, \"B\": null}}]}"), "", "switches of a preset that say nothing");
+    same(texts(".vscode/settings.json", "{\"cmake.configureSettings\": {\"CMAKE_TLS_VERIFY\": false},\n\"cmake.environment\": {\"GIT_SSL_NO_VERIFY\": 1}}"), "1 setting CMAKE_TLS_VERIFY: OFF|2 setting environment GIT_SSL_NO_VERIFY: 1|", "certificates that the editor does not check");
+    // the folder of the file itself
+    same(texts("vcpkg-configuration.json", "{\"default-registry\": {\"kind\": \"filesystem\", \"baseline\": \"b\", \"path\": \"\"}}"), "1 vcpkg registry: \"\" b|", "a registry in the folder of the project");
+    same(texts("vcpkg-configuration.json", "{\"overlay-ports\": [\"\"]}"), "1 vcpkg overlay-ports: \"\"|", "ports in the folder of the project");
+    const std::string upl = "<root><prebuildCopies>";
+    same(texts("a_UPL.xml", upl + "<setString result=\"x\" value=\"build.gradle\"/>\n<copyFile src=\"a.txt\" dst=\"$S(BuildDir)/gradle/$S(x)\"/></prebuildCopies></root>"), "2 copyFile: a.txt $S(BuildDir)/gradle/$S(x)|", "a file for Gradle whose name is in a variable");
+    same(texts("a_UPL.xml", upl + "<setStringAdd result=\"x\" arg1=\"build.gra\" arg2=\"dle\"/>\n<copyFile src=\"a.txt\" dst=\"$S(BuildDir)/gradle/$S(x)\"/></prebuildCopies></root>"), "2 copyFile: a.txt $S(BuildDir)/gradle/$S(x)|", "a file for Gradle whose name is put together");
+    same(texts("a_UPL.xml", upl + "<setString result=\"x\" value=\"b.png\"/>\n<copyFile src=\"a.txt\" dst=\"$S(BuildDir)/res/$S(x)\"/><copyDir src=\"$S(PluginDir)/libs\" dst=\"$S(BuildDir)/libs/$S(Architecture)\"/></prebuildCopies></root>"), "", "files that are not for Gradle");
+    same(texts("a.vdproj", "\"PreBuildEvent\"=\"8:a\"\n"), "1 PreBuildEvent: a|", "a setup project without blanks");
+    same(texts("a.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\\..\\..\\x\"/>"), "1 SDK package: Microsoft.NET.Sdk\\..\\..\\x|", "an SDK in another folder");
+}
+
 int main() {
     notHidden();
     spelledAnotherWay();
@@ -1511,6 +1538,7 @@ int main() {
     settingsOfExtensions();
     codeWithoutProject();
     whenItRuns();
+    lastOnes();
     output();
     return done();
 }
