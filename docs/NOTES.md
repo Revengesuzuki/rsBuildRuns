@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.24.1, 31 December 2026. Its tests pass on Linux, Windows and macOS. `downloads.txt` still describes 0.23.0, because no finished program is attached to a release. The repository is public since 31 December 2026. Open work until 1 January 2027, only checks and fixes from the 2nd to the 4th, version 3.0.0 by the 5th, everything ends on the 7th.
+0.25.0, 31 December 2026. Its tests pass on Linux, Windows and macOS. `downloads.txt` still describes 0.23.0, because no finished program is attached to a release. The repository is public since 31 December 2026. Open work until 1 January 2027, only checks and fixes from the 2nd to the 4th, version 3.0.0 by the 5th, everything ends on the 7th.
 
 ## How it goes together
 
@@ -271,6 +271,15 @@ For whoever picks this up next. The README says what the program does, this says
 - `sorted()` in `compare.cpp`: a call of a function with the same words behind `DEPENDS`, `LIBRARIES` and the like in another order is listed and not counted. Formatters for CMake sort such lists. Options, paths and any other keyword still count.
 - `file(COPY a DESTINATION ${D})` counts when all of `D` comes out of a file that `file(READ)` or `file(STRINGS)` opens, since the folder can be any.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
+
+## Files that are made to hurt
+
+`tests/hostile.cpp` has one small file for each way to use up memory, time or stack that was found by reading the code. Each runs by itself, on Linux with 1.5 GB of memory.
+
+- What a file can grow to is limited where it grows: `replaceIn()` for a text, `KnownValues::over` for the values of a file, `Extracted::room()` for the conditions around commands, `Project::cut()` for the values behind them. The limits are far above what LLVM, the .NET runtime and OpenCV need: all three gave the same report with and without them.
+- Whoever reaches a limit sets `Extracted::cut`. The commands that were found stay findings, and the file is listed as not read.
+- Follow a chain with a list, not with a function that calls itself. A file can have a chain of 100,000 variables, and the stack of Windows is small.
+- `leads()` in `check.cpp` resolves a symbolic link step by step, because `..` behind a link goes up from where the link leads. A link that did not change counts as changed when it goes through one that did.
 
 ## Ready-made programs
 

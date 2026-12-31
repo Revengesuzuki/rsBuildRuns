@@ -79,6 +79,7 @@ public:
         // <PackageReference Include="@(Mine)"/>
         for (size_t i = 0; i < out.packages.size(); ++i) if (const auto* of = itemName(out.packages[i].name).empty() ? nullptr : out.vars.find(itemName(out.packages[i].name)))
             for (auto& v : *of) for (size_t from = 0; from <= v.text.size();) {
+                if (out.packages.size() > 100000) { out.cut = "its item lists stand for more than 100,000 packages"; break; }
                 const size_t e = std::min(v.text.find(';', from), v.text.size());
                 Package one = out.packages[i];
                 one.adds = true;
@@ -114,8 +115,8 @@ private:
                 if (auto* v = s.attr(name); v && lower(tidy(v->value)) == "true" && (name[0] == 'd' || startsWith(lower(a->value), "http:"))) open += text;
             const std::string url = lower(tidy(a->value));
             if (open.empty() && startsWith(url, "https://api.nuget.org/v3/") && url.find("..") == std::string::npos && url.find_first_of("?#%\\") == std::string::npos) continue;
-            add("package source", a->value + open + (only.empty() ? "" : " for" + (of == only.end() ? " no package" : of->second)), a->line, Command::Class::download);
-            if (key && off.count(lower(key->value)) && !out.commands.empty()) out.commands.back().condition = "only without its line in disabledPackageSources";
+            Command* source = add("package source", a->value + open + (only.empty() ? "" : " for" + (of == only.end() ? " no package" : of->second)), a->line, Command::Class::download);
+            if (source && key && off.count(lower(key->value))) source->condition = "only without its line in disabledPackageSources";
         }
     }
     // <author> and <repository> of trustedSigners
@@ -165,8 +166,10 @@ private:
         c.kind = kind;
         c.line = line;
         c.cls = cls;
-        c.condition = condition;
-        c.target = target;
+        if (out.room(condition.size() + target.size())) {
+            c.condition = condition;
+            c.target = target;
+        }
         if (const size_t pad = longestPadding(raw); pad >= 40)
             c.notes.push_back(std::to_string(pad) + " blanks in a row push part of it out of view");
         out.commands.push_back(std::move(c));

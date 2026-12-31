@@ -379,5 +379,8 @@ std::string asMarkdown(const Report& r) {
     size_t run = 0, most = 2;
     for (char c : t) { run = c == '`' ? run + 1 : 0; most = std::max(most, run); }
     const std::string fence(most + 1, '`');
-    return "### rsBuildRuns\n\n" + summary(r) + "\n\n" + fence + "text\n" + t + "\n" + fence + "\n";
+    // the name of a folder is in it, and that can look like a link or a picture
+    std::string said;
+    for (char c : summary(r)) said += std::string(std::string_view("\\`*_[]<>#|~!&@").find(c) != std::string_view::npos ? "\\" : "") + c;
+    return "### rsBuildRuns\n\n" + said + "\n\n" + fence + "text\n" + t + "\n" + fence + "\n";
 }

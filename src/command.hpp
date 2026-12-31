@@ -147,6 +147,14 @@ struct Extracted {
     std::set<std::string> sought = {};  // what find_package asks for, in lower case
     std::string error = {};  // set when the file could not be read, so nothing in it was checked
     int errorLine = 0;
+    size_t around = 0;       // how much text the conditions and targets of its commands take
+    // Each command keeps the conditions around it. False when that gets too much, and the file counts as not read to its end then.
+    bool room(size_t more) {
+        if ((around += more) <= (64u << 20)) return true;
+        cut = "the conditions around its commands are too long to keep for each of them";
+        return false;
+    }
+    std::string cut = {};    // set when a part of it would take too much memory to follow. What was found still counts
     bool notScript = false;  // a template such as config.h.cmake that CMake itself could not run
     bool other = false;      // a .json file that turned out not to hold CMake presets
     // variables that the file uses and does not set, by their keys. When another file has a word for one of them, the text is read once more with it.
@@ -179,6 +187,7 @@ public:
     KnownValues(const Vars& vars, size_t turn, const std::string& open, const std::string& close) : vars(vars), turn(turn), open(open), close(close) {}
     // Puts them in their place. False when there is none. A value in quotes loses them, unless they are needed to tell where it ends.
     bool fill(std::string& text, bool quotes = false);
+    bool over = false;  // there was more to fill in than anybody writes, and the rest was left as it is
 
 private:
     const Value* choose(const std::string& name, const std::string& how);
@@ -186,6 +195,7 @@ private:
     size_t turn;
     std::string open, close;  // ${ and }
     std::map<std::string, const Value*> chosen = {};
+    size_t grown = 0;
 };
 // Reads a file a few times more with that done, and keeps what was not seen before. read gives false when it changed nothing.
 // known: with the values of other files in it as well, those for asks

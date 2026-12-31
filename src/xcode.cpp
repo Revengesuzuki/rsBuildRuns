@@ -56,7 +56,7 @@ struct Plist {
             const bool block = s[i + 1] == '*';
             size_t e = block ? s.find("*/", i + 2) : s.find_first_of("\r\n", i + 2);
             // these end a line as well
-            if (!block) for (auto* end : {"\u2028", "\u2029"}) e = std::min(e, s.find(end, i + 2));
+            if (!block) for (auto* end : {"\u2028", "\u2029"}) if (const size_t in = std::string_view(s).substr(i + 2, std::min(e, s.size()) - i - 2).find(end); in != std::string_view::npos) e = i + 2 + in;
             // one that never ends is left standing and fails
             if (block && e == std::string::npos) return;
             for (const size_t to = e == std::string::npos ? s.size() : block ? e + 2 : e; i < to;) line += s[i++] == '\n';
@@ -210,8 +210,11 @@ static bool debuggerStarts(const std::string& command, int deep) {
     if (shortFor("eval", 2)) return true;
     if (first == "with" || first == "w") if (const size_t at = l.find(" -- "); at != std::string::npos) return debuggerStarts(l.substr(at + 4), deep + 1);
     if (shortFor("alias", 3)) if (const size_t at = l.find('='); at != std::string::npos) return debuggerStarts(l.substr(at + 1), deep + 1);
-    if (first == "faas" || first == "taas" || first == "tfaas" || (l.find(" apply ") != std::string::npos && (shortFor("thread", 1) || shortFor("frame", 1))))
+    if (first == "faas" || first == "taas" || first == "tfaas" || (l.find(" apply ") != std::string::npos && (shortFor("thread", 1) || shortFor("frame", 1)))) {
+        // nobody writes one that long
+        if (l.size() > 4000) return true;
         for (size_t at = l.find(' '); at != std::string::npos; at = l.find(' ', at + 1)) if (l.compare(at + 1, 3, "all") != 0 && debuggerStarts(l.substr(at + 1), deep + 1)) return true;
+    }
     if (shortFor("platform", 2)) return has(" sh") || has(" pr") || has(" put") || has(" get");
     if (shortFor("process", 3)) return has(" la") || has(" lo");
     if (first != "set" && shortFor("settings", 3)) return has("run-args") || has("env") || has("arg0") || has("load-script") || has("load-cwd") || has("exec-");
@@ -252,7 +255,7 @@ std::string programs(const std::string& script) {
 bool doesNothing(const std::string& script) {
     for (size_t at = 0; at < script.size();) {
         const size_t e = std::min(script.find('\n', at), script.size());
-        if (script[at] != '#' || startsWith(script.substr(at), "#!")) return false;
+        if (script[at] != '#' || script.compare(at, 2, "#!") == 0) return false;
         at = e + 1;
     }
     return true;
@@ -544,7 +547,11 @@ Extracted extractXcconfig(const std::string& text) {
         const int first = line;
         std::string v = bare(l.substr(eq + 1));
         // the newer build system goes on in the next line after a \, and older ones do not read on
-        while (endsWith(v, "\\") && at < text.size()) v = trimmed(v.substr(0, v.size() - 1)) + " " + bare(next());
+        while (endsWith(v, "\\") && at < text.size()) {
+            v.pop_back();
+            while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) v.pop_back();
+            v += " " + bare(next());
+        }
         setting(out, trimmed(l.substr(0, eq)), v, first);
     }
     return out;

@@ -54,6 +54,7 @@ static void tools(const XmlNode& n, Extracted& out) {
 // The project files of other environments: Eclipse with CDT, Keil, IAR, Embedded Studio, MPLAB X, NetBeans, Code::Blocks and CodeLite
 struct Embedded {
     Extracted& out;
+    size_t given = 0;
     std::string top = {};  // the outermost element, since two of them share the ending .project
 
     Command* add(const std::string& kind, const std::string& what, int line) {
@@ -197,7 +198,10 @@ struct Embedded {
         if (n.is("project")) for (auto& k : n.kids) if (k.is("path")) project(k.text, lineOf(k));
         // a library for the debugger. Those of IAR lie in its own folder.
         if (n.is("plugin")) for (auto& k : n.kids) if (const std::string t = tidy(k.text); k.is("file") && !t.empty() && ((!startsWith(t, "$TOOLKIT_DIR$") && !startsWith(t, "$EW_DIR$")) || t.find("..") != std::string::npos)) add("library that the debugger of IAR loads", t, lineOf(k));
-        if (n.is("variable")) for (auto& name : n.kids) if (name.is("name")) for (auto& v : n.kids) if (v.is("value")) out.vars.add(tidy(name.text), v.text, lineOf(v));
+        if (n.is("variable")) for (auto& name : n.kids) if (name.is("name")) for (auto& v : n.kids) if (v.is("value")) {
+            if (++given > 100000) { out.cut = "it has more than 100,000 values for its variables"; return; }
+            out.vars.add(tidy(name.text), v.text, lineOf(v));
+        }
     }
     // <configuration Name="Common" pre_build_command="x" macros="A=b;C=d"/>
     void studio(const XmlNode& n) {

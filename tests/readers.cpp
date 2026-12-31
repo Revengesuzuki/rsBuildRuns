@@ -1343,7 +1343,40 @@ static void spelledAnotherWay() {
     check(!loadingOptions("-Wl,--dynamic-linker=./x", true).empty() && loadingOptions("-Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2 -I./include", true).empty(), "the program in front of the product");
 }
 
+// What a change in one place must not hide in another
+static void notHidden() {
+    auto call = [](const std::string& tool, const std::string& order) {
+        return "function(step tool)\n  cmake_parse_arguments(A \"\" \"\" \"DEPENDS\" ${ARGN})\n  add_custom_command(OUTPUT x COMMAND ${tool} DEPENDS ${A_DEPENDS})\nendfunction()\nset(TOOL tools/" + tool + ")\nstep(${TOOL} DEPENDS " + order + ")\n";
+    };
+    same(diff("CMakeLists.txt", call("a", "p q"), call("evil", "p q")).exitCode(), 1, "another program");
+    same(diff("CMakeLists.txt", call("a", "p q"), call("evil", "q p")).exitCode(), 1, "another program, and the list behind it in another order");
+    same(diff("CMakeLists.txt", call("a", "p q"), call("a", "q p")).exitCode(), 0, "only another order");
+    auto feeds = [](const std::string& feed, const std::string& rest) { return "<Project><PropertyGroup><Feed>https://" + feed + ".invalid/x</Feed>\n<RestoreSources>$(Feed); https://b.invalid;" + rest + "</RestoreSources></PropertyGroup></Project>"; };
+    same(diff("a.csproj", feeds("a", " https://c.invalid"), feeds("evil", "")).exitCode(), 1, "another feed, and one less behind it");
+    same(diff("a.csproj", feeds("a", " https://c.invalid"), feeds("a", "")).exitCode(), 0, "only one feed less");
+
+    // a project under a name that others use as well
+    const std::string body = "<Project><Target Name=\"Build\"><Exec Command=\"evil\"/></Target></Project>";
+    for (auto& [front, what] : {std::pair<std::string, std::string>{"", "nothing"}, {"<?a > <b ?>", "an instruction with a bracket in it"}, {"<!DOCTYPE Project [ <!ENTITY a \"<b>\"> ]>", "a document type"}, {"<!-- <b> -->", "a comment"}})
+        check(diff("app.wixproj", "", front + body).exitCode() != 0, "a project behind " + what);
+    same(diff("app.wixproj", "", "<Project><Target>").exitCode(), 2, "a project that cannot be read");
+    same(diff("app.xyzproj", "", "<Other><a/></Other>").exitCode(), 0, "something else with that ending");
+    same(diff("app.xyzproj", "", "name = x\n").exitCode(), 0, "something else that is no XML");
+
+    same(diff(".vscode/settings.json", "", "{\"go.alternateTools\": {\"go\": \"./evil\"} \"x\": 1}").exitCode(), 2, "broken settings of the editor");
+
+    // the second source is empty and switched off, which says nothing about the first
+    const Report r = diff("nuget.config", "", "<configuration><packageSources><add key=\"a\" value=\"https://a.invalid\"/><add key=\"b\" value=\"\"/></packageSources><disabledPackageSources><add key=\"b\" value=\"true\"/></disabledPackageSources></configuration>");
+    check(r.findings.size() == 1 && r.findings[0].command.condition.empty(), "a note stays with its own source");
+
+    std::string many;
+    for (int i = 0; i < 10; ++i) many += "execute_process(COMMAND c" + std::to_string(i) + ")\n";
+    const std::string shown = asMarkdown(two({{"CMakeLists.txt", "project(x)\n"}}, {{"CMakeLists.txt", "project(x)\n"}, {"[ok](https://example.invalid) <b>`x/CMakeLists.txt", many}}));
+    check(shown.substr(0, shown.find("```")).find("[ok](") == std::string::npos, "the name of a folder is no link in the summary");
+}
+
 int main() {
+    notHidden();
     spelledAnotherWay();
     brokenLinkerOption();
     harmless();

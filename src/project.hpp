@@ -94,6 +94,8 @@ public:
     const std::vector<Command>& opened(int file);
     // The files of the libraries in a program that the build makes and this command starts
     std::set<std::string> libraryFiles(int file, const Command& c);
+    // Was there more behind the commands of this file than can be followed?
+    bool cut(int file) const { return over.count(file) > 0; }
 
 private:
     void index();
@@ -105,6 +107,9 @@ private:
     int below(int from, const std::string& folder) const;
     std::string asked(int file, const std::string& condition) const;
     const std::vector<Value>& lookup(int file, const std::string& name);
+    // Files with commands that have more values behind them than can be kept
+    std::set<int> over;
+    size_t kept = 0;
     std::string unresolved(int file, const std::string& text, std::set<std::string>& done, const Function* fn);
     std::vector<Value> inside(int file, const Function& fn, const std::string& name) const;
     bool keywords(int file, const Function& fn, Keywords& k) const;

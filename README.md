@@ -37,7 +37,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v0.24.1
+      - uses: Revengesuzuki/rsBuildRuns@v0.25.0
 ```
 
 New commands show up in the job summary and on the changed lines, and the step fails so that somebody looks. GitHub shows no more than ten errors for each step on the lines. With `report-only: true` it lists them and passes, unless a file could not be read. On events other than `pull_request`, set `base` and `head` yourself.
@@ -127,7 +127,8 @@ Some things are listed below the findings and do not fail the check:
 
 CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns reads the files and does not run them, so some of it stays out of sight.
 
-- Files over 16 MB are not read and give exit code 2.
+- Files over 16 MB are not read and give exit code 2. So does a small file that is made to take up gigabytes once its variables are filled in: what was found up to there is listed, and the file counts as not read.
+- A path that starts with a variable nothing here sets, such as `include(${X}/a.cmake)`, is not reported, wherever it may lead.
 - When the program or address depends on something only known while the build runs, the command is marked `cannot tell`.
 - It does not work out which branch of an `if` is taken. A variable set in three places has three possible values, and a change to any of them is reported.
 - A second copy of a command that is already in the same file is not reported.
@@ -176,7 +177,7 @@ Those are plain changes. The same file has a list of 2,717 ways to hide a comman
 
 [docs/MEASURED.md](docs/MEASURED.md) has all groups, what was wrong in them, and which of the ways were tried with the real tools first.
 
-The tests of 0.24.1 pass on Linux, Windows and macOS. The measurements were made on Linux, and the action has only been tried on an Ubuntu runner, where it compiled the program. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page has not been tried yet. That is enough for Windows projects too, because the files are read and never built.
+The tests of 0.25.0 pass on Linux, Windows and macOS. The measurements were made on Linux, and the action has only been tried on an Ubuntu runner, where it compiled the program. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page has not been tried yet. That is enough for Windows projects too, because the files are read and never built.
 
 ## Why build files
 

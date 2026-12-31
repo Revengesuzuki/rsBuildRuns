@@ -509,8 +509,8 @@ static Extracted readPresets(const std::string& path, const std::string& text, K
     for (size_t i = 0; i < std::min(of.size(), out.commands.size()); ++i) if (hidden.count(of[i])) out.commands[i].target = "preset " + names[of[i]];
     for (auto& [name, by] : uses) out.vars.add("target preset " + name, hidden.count(by.first) ? "the hidden preset " + names[by.first] : "the preset " + names[by.first], by.second);
     // only these names are fixed, any other .json file has to look like one
-    // the settings of the editor are left alone when they are broken and hold nothing for a build
-    bool presets = own || (editor && ((ok && !out.commands.empty()) || text.find("cmake") != std::string::npos || text.find("terminal.integrated.") != std::string::npos || text.find("makefile.") != std::string::npos)) || name == "cmakesettings.json" || name == "cmakepresets.json" || name == "cmakeuserpresets.json";
+    // the editor reads what it can of broken settings, so those count as well
+    bool presets = own || (editor && (!ok || !out.commands.empty() || text.find("cmake") != std::string::npos || text.find("terminal.integrated.") != std::string::npos || text.find("makefile.") != std::string::npos)) || name == "cmakesettings.json" || name == "cmakepresets.json" || name == "cmakeuserpresets.json";
     for (auto* word : {"\"configurePresets\"", "\"buildPresets\"", "\"packagePresets\"", "\"workflowPresets\"", "\"cmakeMinimumRequired\""})
         presets = presets || text.find(word) != std::string::npos;
     if (!presets) {

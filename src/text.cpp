@@ -161,3 +161,18 @@ std::string printable(std::string_view s, bool keepNewlines) {
     }
     return o;
 }
+
+bool replaceIn(std::string& text, std::string_view what, std::string_view by, size_t most, size_t from) {
+    if (what.empty()) return true;
+    std::string out;
+    size_t at = 0;
+    for (size_t p = from; (p = text.find(what, p)) != std::string::npos; p = at) {
+        out.append(text, at, p - at).append(by);
+        at = p + what.size();
+        if (out.size() > most) return false;
+    }
+    if (!at) return true;
+    if (out.size() + text.size() - at > most) return false;
+    text = out.append(text, at, std::string::npos);
+    return true;
+}

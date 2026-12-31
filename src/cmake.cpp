@@ -282,14 +282,20 @@ private:
         }
         // cmake_language(CALL set x y) is set(x y)
         if (c.name == "cmake_language") {
-            size_t i = 0;
-            while (i < c.a.size() && c.a[i].t != "CALL" && c.a[i].t != "EVAL") ++i;
-            if (i + 1 < c.a.size() && c.a[i].t == "CALL" && c.a[i + 1].t.find('$') == std::string::npos) {
+            const bool own = std::any_of(out.functions.begin(), out.functions.end(), [](const Function& f) { return f.name == "_cmake_language"; });
+            size_t from = 0;
+            // what it calls can be one of these again
+            while (c.name == "cmake_language" || (c.name == "_cmake_language" && !own)) {
+                size_t i = from;
+                while (i < c.a.size() && c.a[i].t != "CALL" && c.a[i].t != "EVAL") ++i;
+                if (i + 1 >= c.a.size() || c.a[i].t != "CALL" || c.a[i + 1].t.find('$') != std::string::npos) break;
                 c.name = lower(c.a[i + 1].t);
-                c.a.erase(c.a.begin(), c.a.begin() + static_cast<long>(i) + 2);
-                // what it calls can be one of these again
-                builtIn(c);
-                return;
+                from = i + 2;
+            }
+            if (c.name == "_cmake_language" && !own) c.name = "cmake_language";
+            if (from) {
+                c.a.erase(c.a.begin(), c.a.begin() + static_cast<long>(from));
+                if (c.name != "cmake_language") { builtIn(c); return; }
             }
         }
         // vcpkg_host_path_list(PREPEND ENV{PATH} x)
@@ -349,8 +355,13 @@ private:
                 if (a[i].t == "VERSION") for (auto& n : {std::string("PROJECT_VERSION"), a[0].t + "_VERSION"}) out.vars.add(n, a[i + 1].t, a[i].line + shift);
         } else if (c.name == "return" && function >= 0 && a[0].t == "PROPAGATE") {
             // what the function set by then belongs to the caller
-            for (size_t i = 1; i < a.size(); ++i) if (auto* own = out.vars.find(a[i].t)) for (const auto& v : std::vector<Value>(*own))
-                if (v.line >= out.functions[static_cast<size_t>(function)].line) out.vars.add(a[i].t, v.text, v.line);
+            for (size_t i = 1; i < a.size(); ++i) if (auto* own = out.vars.find(a[i].t)) {
+                // each of them once, however often its name is written
+                size_t& from = handedBack[a[i].t];
+                const std::vector<Value> since(own->begin() + static_cast<long>(from), own->end());
+                for (auto& v : since) if (v.line >= out.functions[static_cast<size_t>(function)].line) out.vars.add(a[i].t, v.text, v.line);
+                from = out.vars.find(a[i].t)->size();
+            }
         } else if (c.name == "load_cache" && a.size() > 3 && a[1].t == "READ_WITH_PREFIX") {
             for (size_t i = 3; i < a.size(); ++i) given(a[2].t + a[i].t, shown(a[0]) + " with load_cache " + a[i].t, c.line, here);
         } else if (c.name == "foreach" && a.size() > 1) {
@@ -387,6 +398,7 @@ private:
     }
     // A module of CMake, or a helper for the ports of vcpkg, starts what this variable names
     bool startsProgram(const std::string& n) const { return moduleProgram(n) || (port && portProgram(n)); }
+    std::map<std::string, size_t> handedBack;  // how many values of a variable return(PROPAGATE) has seen
     // The same settings that assigned() looks for. string(JOIN "" CMAKE_C_COMPILER_LAUNCHER a b) is as good as set().
     void filledIn() {
         const auto all = std::move(got);
@@ -1296,7 +1308,7 @@ private:
             const size_t p = numbered ? 2 : 0;
             auto at = [&](size_t i) { return i < a.size() ? a[i].t : std::string(); };
             Function::Parse parse{at(p), at(p + 1), at(p + 2), at(p + 3), 0, false, c.line};
-            if (numbered) parse.from = a[1].t.find_first_not_of("0123456789") == std::string::npos && a[1].t.size() < 3 ? std::stoul(a[1].t) : 0;
+            if (numbered) parse.from = !a[1].t.empty() && a[1].t.find_first_not_of("0123456789") == std::string::npos && a[1].t.size() < 3 ? std::stoul(a[1].t) : 0;
             else if (std::any_of(a.begin(), a.end(), [](const Arg& x) { return x.t == "${ARGN}"; })) parse.from = f.params.size();
             parse.again = !numbered && a.size() == 5 && a[4].t == "${" + parse.prefix + "_UNPARSED_ARGUMENTS}";
             for (auto* list : {&parse.options, &parse.one, &parse.multi}) for (auto& w : words(spaced(*list))) if (const std::string name = parse.prefix + "_" + w; buildSetting(name))
@@ -1446,7 +1458,9 @@ private:
     }
     std::string condition() const {
         const std::string& gone = left[function >= 0];
+        if (!out.room(0)) return "";
         const std::string in = around();
+        if (!out.room(gone.size() + in.size())) return "";
         return gone.empty() || in.empty() ? gone + in : gone + " and " + in;
     }
     std::string around() const {
@@ -1588,7 +1602,8 @@ static std::string shortest(std::string t) {
 // What $<...> can become where the build files are generated, for the kinds that say it. A condition is taken to hold.
 static std::vector<std::string> withoutExpressions(const std::string& text) {
     std::vector<std::string> done, todo{text};
-    for (int round = 0; round < 4000 && !todo.empty(); ++round) {
+    size_t made = 0;
+    for (int round = 0; round < 4000 && made < (4u << 20) && !todo.empty(); ++round) {
         std::string t = todo.back();
         todo.pop_back();
         // the last one that starts has no other inside
@@ -1606,7 +1621,7 @@ static std::vector<std::string> withoutExpressions(const std::string& text) {
         };
         auto listed = [&](size_t k) {
             std::string all;
-            if (k + 1 < parts.size()) for (char ch : parts[k]) { if (ch == ';') all += parts[k + 1]; else all += ch; }
+            if (k + 1 < parts.size()) for (char ch : parts[k]) { if (all.size() > (1u << 20)) break; if (ch == ';') all += parts[k + 1]; else all += ch; }
             return all;
         };
         std::vector<std::string> by;
@@ -1623,9 +1638,9 @@ static std::vector<std::string> withoutExpressions(const std::string& text) {
         else if (name == "TARGET_PROPERTY" || startsWith(name, "TARGET_") || startsWith(name, "INSTALL_PREFIX") || colon == std::string::npos) by = {"${" + (name.empty() ? "x" : name) + "}"};
         // CONFIG:Debug, NOT:x and the like
         else by = {"1"};
-        for (auto& b : by) todo.push_back(t.substr(0, at) + b + t.substr(end + 1));
+        for (auto& b : by) { todo.push_back(t.substr(0, at) + b + t.substr(end + 1)); made += todo.back().size(); }
     }
-    // nobody writes a path with so many choices in it, so it counts like one that leads there
+    // nobody writes a path with so many choices in it, or such a long one, so it counts like one that leads there
     if (!todo.empty()) done.push_back(".git/hooks/");
     return done;
 }
