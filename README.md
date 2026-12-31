@@ -37,12 +37,12 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v0.25.1
+      - uses: Revengesuzuki/rsBuildRuns@v0.25.2
 ```
 
 New commands show up in the job summary and on the changed lines, and the step fails so that somebody looks. GitHub shows no more than ten errors for each step on the lines. With `report-only: true` it lists them and passes, unless a file could not be read. On events other than `pull_request`, set `base` and `head` yourself.
 
-The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it can download a finished program and check it against the SHA-256 in `downloads.txt`. No release has one attached yet, so for now it compiles the program, which takes about half a minute. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
+The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it can download a finished program and check it against the SHA-256 in `downloads.txt`. 0.25.2 is the first release that has one attached. When it cannot be fetched or is another file, the action compiles the program, which takes about half a minute on Ubuntu. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
 
 ## On your computer
 
@@ -128,6 +128,7 @@ Some things are listed below the findings and do not fail the check:
 CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns reads the files and does not run them, so some of it stays out of sight.
 
 - Files over 16 MB are not read and give exit code 2. So does a small file that is made to take up gigabytes once its variables are filled in: what was found up to there is listed, and the file counts as not read. When comparing two commits takes more than ten minutes or 4 GB of memory, the program stops with exit code 2 and lists nothing.
+- XML files are read as UTF-8 or UTF-16. When the first line names UTF-7, ISO 2022 or an encoding such as Shift JIS or GB 2312, and the same bytes could say something else in it, the file counts as not read. Projects of MSBuild are left out, because MSBuild does not look at that line.
 - A path that starts with a variable nothing here sets, such as `include(${X}/a.cmake)`, is not reported, wherever it may lead.
 - When the program or address depends on something only known while the build runs, the command is marked `cannot tell`.
 - It does not work out which branch of an `if` is taken. A variable set in three places has three possible values, and a change to any of them is reported.
@@ -173,11 +174,11 @@ Most of what 0.19.0 to 0.24.0 read for the first time, such as the projects of C
 
 `tests/misses.cpp` puts a new or changed command into the build files of a real project, one at a time and in memory only. On the twenty-fourth group that made 1,354 changes of 25 kinds. 1,325 were findings, 26 were new packages listed by name, and two were another folder for a command that only works on files. One went unseen and does not change what the build runs, a folder that a second one further down replaces.
 
-Those are plain changes. The same file has a list of 2,717 ways to hide a command. The program finds 2,580 of them, lists 125 without failing the check and says for nine that it could not read the file. Three are missed. They were written version by version, and each time the version before missed many of the new ones: 0.23.0 found none of the 73 that are new in 0.24.0. So somebody who looks for a 2,718th way will probably find one.
+Those are plain changes. The same file has a list of 2,726 ways to hide a command. The program finds 2,589 of them, lists 125 without failing the check and says for nine that it could not read the file. Three are missed. They were written version by version, and each time the version before missed many of the new ones: 0.23.0 found none of the 73 that are new in 0.24.0. So somebody who looks for a 2,727th way will probably find one.
 
 [docs/MEASURED.md](docs/MEASURED.md) has all groups, what was wrong in them, and which of the ways were tried with the real tools first.
 
-The tests of 0.25.1 pass on Linux, Windows and macOS. The measurements were made on Linux, and the action has only been tried on an Ubuntu runner, where it compiled the program. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page has not been tried yet. That is enough for Windows projects too, because the files are read and never built.
+The tests of 0.25.2 pass on Linux, Windows and macOS. The measurements were made on Linux. The action was tried on runners with all three systems in [rsBuildRuns-example](https://github.com/Revengesuzuki/rsBuildRuns-example), with 0.25.1, which compiled the program there. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page could only be tried once 0.25.2 was out. That is enough for Windows projects too, because the files are read and never built.
 
 ## Why build files
 
