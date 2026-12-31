@@ -4,11 +4,11 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.24.0, 31 December 2026, not released yet. GitHub did not start the workflow, so its tests ran on Linux only: with gcc, and with clang and libc++. It compiles for Windows with MinGW. The run on Windows and macOS comes before the release, and `downloads.txt` gets its hashes from that run. The repository is private and its owner decides when that changes. New features until 20 January 2027, only checks and fixes from the 21st, last version on the 23rd, end on the 25th.
+0.24.1, 31 December 2026. Its tests pass on Linux, Windows and macOS. `downloads.txt` still describes 0.23.0, because no finished program is attached to a release. The repository is public since 31 December 2026. Open work until 1 January 2027, only checks and fixes from the 2nd to the 4th, version 3.0.0 by the 5th, everything ends on the 7th.
 
 ## How it goes together
 
-1. `git.cpp` lists what changed and reads files as git objects. Nothing is checked out.
+1. `git.cpp` lists what changed and reads files as git objects. Nothing is checked out. It starts git by its full path, found in the whole folders of `PATH`: `CreateProcessW` with a bare name would first try the folder of the program and the one it runs in, which is the repository.
 2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp`, `unreal.cpp`, `xcode.cpp`, `swiftpackage.cpp`, `packages.cpp`, `csharp.cpp`, `tasks.cpp` and `older.cpp` (project files of Eclipse, Keil and others as well) read one file each and know nothing about other files.
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
@@ -282,7 +282,7 @@ For a new version:
 2. Put the lines of the three `.txt` files into `downloads.txt`, `source` and `version` once. They have to be the same in all three.
 3. Tag that commit and attach the three `.tar.gz` files to the release.
 
-While the repository is private, the release page answers 404 without a token and the action compiles. The download from there has to be tried once the repository is public.
+The download from the release page has not been tried yet.
 
 ## Measuring
 
