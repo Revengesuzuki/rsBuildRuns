@@ -5,7 +5,7 @@ Older versions are described on the [release page](https://github.com/Revengesuz
 ## 0.25.3, 31 December 2026
 
 - The files of a commit can look like a repository of their own, with `HEAD`, `objects` and settings. When `-C` or `working-directory` named a folder with such files, git read that one instead, and the report could say that nothing was new. The program now stops with exit code 2, and the action does not let git use such a folder. The top folder of a checkout, which is the default, was never affected. Everybody who sets `working-directory` to a folder further down should update.
-- A changed variable was not seen when more than 400 others stood behind the same command. The same went for the name of a setting, or the word `DOWNLOAD`, that came from one of more than 200 calls of a function, and for a name that a variable with more than 200 values gives. The limit is now 20,000, and above it the file counts as not read.
+- A changed variable was not seen when more than 400 others stood behind the same command. The same went for the name of a setting, or the word `DOWNLOAD`, that came from one of more than 200 calls of a function. The limit is now 20,000, and above it the file counts as not read.
 - On Windows, a folder or a branch with letters outside the code page of the system was not found.
 - When the program is stopped in the middle, git stops with it on Linux and Windows.
 

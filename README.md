@@ -132,7 +132,7 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - A path that starts with a variable nothing here sets, such as `include(${X}/a.cmake)`, is not reported, wherever it may lead.
 - When the program or address depends on something only known while the build runs, the command is marked `cannot tell`.
 - It does not work out which branch of an `if` is taken. A variable set in three places has three possible values, and a change to any of them is reported.
-- When the word for an operation or a part of a name comes from a variable with more than seven different values, the first five and the last two are tried. A path that is put together from variables is tried in up to 200 ways.
+- When the word for an operation or a part of a name comes from a variable with more than seven different values, the first five and the last two are tried. A path or the name of a setting that is put together from variables is tried in up to 200 ways.
 - A second copy of a command that is already in the same file is not reported.
 - A changed script is only noticed when the command names it. What the script itself starts is not followed. Of a program that the build makes and runs, its own source files and those of the libraries in it are listed. What `file(GLOB)` puts into a library is not known here. For a C# project, the files in its folder are taken to be its sources.
 - Commands that come with a NuGet package, a fetched project or a submodule are not read. A `packages.lock.json` that is new is compared with nothing. Another version of the .NET SDK in `global.json` is not mentioned.
