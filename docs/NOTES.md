@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.25.3, 31 December 2026. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. What is next: versions go up in order. 1.0.0, 2.0.0 and 3.0.0 each bring one large thing that somebody who uses the program notices. Fixes, checks and texts get a small number.
+1.0.0. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. Versions go up in order. 1.0.0, 2.0.0 and 3.0.0 each bring one large thing that somebody who uses the program notices. Fixes, checks and texts get a small number.
 
 ## How it goes together
 
@@ -13,7 +13,21 @@ For whoever picks this up next. The README says what the program does, this says
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
 
+5. `folder.cpp` puts the files of a folder in the place of git, as if all of them were new. `when.cpp` says when each command runs.
+
+## Plan
+
+**1.0.0, `--folder`.** Campaigns that hide a command in the project files of a whole repository go on, and the program could not help there: with one commit there is nothing to compare. Other scanners that were found look for suspicious words in single files. None of them follows variables from file to file, reads CMake as well as MSBuild, or says when a command runs. It does not judge, for the same reason as before.
+
+**2.0.0, saying yes.** A pull request with a command that is fine stays red until it is merged. Somebody with the right to do so should be able to accept exactly the commands that were shown, without a token for the action, and another command after that has to turn it red again.
+
+**3.0.0, what a new version brings.** When a pull request moves a submodule or a `GIT_TAG`, only that is reported. What the build of that dependency runs now and did not before is the question behind it.
+
 ## Decisions
+
+- `whenOpened` in `when.cpp` was made by hooking a target in front of each target of the .NET SDK and building what an editor asks for, with `DesignTimeBuild` set. When an SDK changes that, make it again. `CompileDependsOn` in a project of the new kind is overwritten by the SDK, so what it names is listed as opened and does not run. It does in one of the old kind.
+- A build file inside of `.git` is read with `--folder`, since `include(.git/x.cmake)` works. Branches called `x.cmake` have files of that name in `refs`, and those are left out by what is in them.
+- With `--folder` an absolute link into the folder counts as one that stays in it, as junctions of Windows always are absolute.
 
 - A finding needs a new text or a new value. Whether a command looks harmful is never judged.
 - `add_test` is left out because it does not run in the build.
