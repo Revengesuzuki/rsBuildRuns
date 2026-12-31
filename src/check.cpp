@@ -167,17 +167,26 @@ static bool behind(Source& git, const std::string& tree, const Listing& all, Mor
         if (most.left) --most.left; else most.out = true;
         return !most.out;
     };
-    for (auto& e : all.build) if (std::string n = named(e.path); !n.empty()) {
+    // both lists are in order, so what lies in the folder is in one piece
+    auto part = [&](const auto& list, auto path) {
+        auto from = [&](const std::string& p) { return std::partition_point(list.begin(), list.end(), [&](const auto& e) { return path(e) < p; }); };
+        std::vector<std::pair<decltype(list.begin()), decltype(list.begin())>> out;
+        if (to.empty()) return out = {{list.begin(), list.end()}};
+        const auto one = from(to), in = from(to + "/");
+        out = {{one, std::find_if(one, list.end(), [&](const auto& e) { return path(e) != to; })}, {in, std::partition_point(in, list.end(), [&](const auto& e) { return startsWith(path(e), to + "/"); })}};
+        return out;
+    };
+    for (auto [e, end] : part(all.build, [](const Source::Entry& x) -> const std::string& { return x.path; })) for (; e != end; ++e) if (std::string n = named(e->path); !n.empty()) {
         if (!one()) return true;
         names.insert(n);
         // a makefile is one by its name, and the link has another
-        if (buildFile(n)) more.build.push_back({e.mode, e.id, std::move(n)});
+        if (buildFile(n)) more.build.push_back({e->mode, e->id, std::move(n)});
     }
-    for (auto& p : *all.others) if (std::string n = named(p); !n.empty()) {
+    for (auto [e, end] : part(*all.others, [](const std::string& x) -> const std::string& { return x; })) for (; e != end; ++e) if (std::string n = named(*e); !n.empty()) {
         if (!one()) return true;
         names.insert(n);
         if (!buildFile(n)) more.others.push_back(std::move(n));
-        else for (auto& e : git.list(tree, p)) { more.build.push_back({e.mode, e.id, n}); more.only.insert(n); }
+        else for (auto& x : git.list(tree, *e)) { more.build.push_back({x.mode, x.id, n}); more.only.insert(n); }
     }
     return any;
 }

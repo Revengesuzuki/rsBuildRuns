@@ -51,7 +51,7 @@ void limit(std::chrono::seconds time, size_t megabytes) {
             if (!late && taken() >> 20 < megabytes) continue;
             if (finished.exchange(true)) return;
             const std::string most = late ? std::to_string(time.count()) + " seconds" : std::to_string(megabytes) + " MB of memory";
-            std::fprintf(stderr, "rsbuildruns: comparing these two takes more than %s, so they were not checked\n", most.c_str());
+            std::fprintf(stderr, "rsbuildruns: this takes more than %s, so nothing was checked\n", most.c_str());
             std::fflush(stderr);
             std::_Exit(2);
         }

@@ -74,15 +74,18 @@ static std::string content(const fs::path& p) {
     return s;
 }
 
-// A branch or a tag can be called a.cmake, and git keeps files of that name in refs and logs. All they hold is ids of commits.
+// A branch or a tag can be called a.cmake, and git keeps files of that name in refs and logs. An id stands alone there,
+// or two of them at the start of a line, which is no code in any of the languages that are read.
 static bool branch(const fs::path& p, const std::string& name) {
     if ((name.find("/refs/") == std::string::npos && !startsWith(name, "refs/")) || !buildFile(name)) return false;
     std::ifstream in(p, std::ios::binary);
-    std::string start(41, '\0');
-    if (!in.read(start.data(), 41)) return false;
-    // logs has more in a line behind it, all of it written by git
-    std::error_code ec;
-    return start.find_first_not_of("0123456789abcdef") >= 40 && (start[40] == '\n' ? fs::file_size(p, ec) == 41 : start[40] == ' ' && (("/" + name).find("/logs/") != std::string::npos));
+    std::string start(130, '\0');
+    in.read(start.data(), 130);
+    start.resize(static_cast<size_t>(in.gcount()));
+    auto id = [&](size_t from) { return std::min(start.find_first_not_of("0123456789abcdef", from), start.size()) - from; };
+    const size_t n = id(0);
+    if (n != 40 && n != 64) return false;
+    return start.substr(n) == "\n" || (start.size() > 2 * n + 1 && start[n] == ' ' && id(n + 1) == n && start[2 * n + 1] == ' ');
 }
 
 Folder::Folder(const std::string& path) {
@@ -101,7 +104,7 @@ Folder::Folder(const std::string& path) {
         const fs::path at = name.empty() ? top : top / fromUtf8(name);
         fs::directory_iterator it(at, ec);
         if (ec) { unread.push_back({name.empty() ? "." : name, 0, "a folder that cannot be listed"}); continue; }
-        bool head = false, config = false, objects = false;
+        bool head = false, refs = false, config = false, objects = false, elsewhere = false;
         for (; it != fs::directory_iterator(); it.increment(ec)) {
             std::string file;
             try { file = utf8(it->path().filename()); }
@@ -110,8 +113,11 @@ Folder::Folder(const std::string& path) {
             const Kind kind = kindOf(*it);
             const std::string l = lower(file);
             head = head || l == "head";
-            config = config || l == "config";
-            objects = objects || l == "objects" || l == "commondir";
+            refs = refs || l == "refs";
+            config = config || l == "config" || l == "hooks";
+            objects = objects || l == "objects";
+            elsewhere = elsewhere || l == "commondir";
+            if (l == ".git" && kind == Kind::file) gitFile(it->path(), full);
             if (kind == Kind::folder) todo.push_back(full);
             else if (kind == Kind::link) {
                 links.emplace(full, target(it->path(), full, all));
@@ -123,7 +129,8 @@ Folder::Folder(const std::string& path) {
         }
         if (ec) unread.push_back({name.empty() ? "." : name, 0, "a folder that cannot be listed to its end"});
         // .git, or one that lies among the files. Git takes that for the repository of everything in it.
-        if (head && config && objects) repository(at, name.empty() ? "." : name);
+        // With commondir, HEAD lies in one folder and the rest in another.
+        if ((objects && config && (head || refs)) || (head && elsewhere)) repository(at, name.empty() ? "." : name);
     }
     std::sort(files.begin(), files.end(), [](const Entry& a, const Entry& b) { return a.path < b.path; });
 }
@@ -147,6 +154,25 @@ std::string Folder::blob(const std::string& id) {
     return content(top / fromUtf8(path));
 }
 
+// Does what git reads as a path lead out of the folder that is looked at?
+static bool leadsOut(const std::string& to, const std::string& from) {
+    if (to.empty()) return false;
+    if (to[0] == '/' || to[0] == '\\' || (to.size() > 1 && to[1] == ':')) return true;
+    std::string all = (from.empty() ? "" : from + "/") + to;
+    std::replace(all.begin(), all.end(), '\\', '/');
+    all = straight(all);
+    return all == ".." || startsWith(all, "../");
+}
+static std::string firstLine(const std::string& s) { return s.substr(0, s.find_first_of("\r\n")); }
+
+// "gitdir: ../.git/modules/x" in the place of a folder
+void Folder::gitFile(const fs::path& at, const std::string& name) {
+    try {
+        const std::string to = firstLine(content(at));
+        if (startsWith(to, "gitdir: ") && leadsOut(to.substr(8), name.size() > 5 ? name.substr(0, name.size() - 5) : "")) beyond.push_back(name + " names a repository outside of this folder, " + to.substr(8, 300) + ". Its settings and hooks were not read");
+    } catch (const FileError& e) { unread.push_back({name, 0, e.what()}); }
+}
+
 void Folder::repository(const fs::path& at, const std::string& name) {
     std::error_code ec;
     // git follows a link here, and this does not
@@ -161,9 +187,12 @@ void Folder::repository(const fs::path& at, const std::string& name) {
             ofGit.back().file = name + "/" + file;
         }
     } catch (const FileError& e) { unread.push_back({name + "/" + file, 0, e.what()}); }
+    if (!linked("commondir") && fs::is_regular_file(at / "commondir", ec)) try {
+        if (leadsOut(firstLine(content(at / "commondir")), name == "." ? "" : name)) unread.push_back({name + "/commondir", 0, "the settings of this repository are in a place outside of the folder"});
+    } catch (const FileError& e) { unread.push_back({name + "/commondir", 0, e.what()}); }
     std::vector<std::string> hooks;
     if (!linked("hooks")) for (fs::directory_iterator it(at / "hooks", ec), end; !ec && it != end; it.increment(ec))
-        if (const fs::path file = it->path().filename(); (!file.has_extension() || file.extension() == ".exe") && kindOf(*it) != Kind::folder) hooks.push_back(utf8(file));
+        if (const fs::path file = it->path().filename(); (!file.has_extension() || lower(utf8(file.extension())) == ".exe") && kindOf(*it) != Kind::folder) hooks.push_back(utf8(file));
     std::sort(hooks.begin(), hooks.end());
     for (auto& h : hooks) {
         Command c;
@@ -183,13 +212,20 @@ std::vector<Command> gitSettings(const std::string& text) {
         const std::string v = lower(value);
         auto is = [&](std::initializer_list<const char*> names) { return std::any_of(names.begin(), names.end(), [&](const char* n) { return k == n; }); };
         const std::string& s = section;
+        // git starts the program that such an address names
+        auto ext = [](const std::string& url) { return startsWith(lower(url), "ext::"); };
         const bool starts = (s == "core" && is({"hookspath", "sshcommand", "pager", "editor", "askpass", "gitproxy", "alternaterefscommand"})) ||
             // on and off mean the one that is built in
             (s == "core" && k == "fsmonitor" && v != "true" && v != "false" && v != "1" && v != "0" && v != "yes" && v != "no" && v != "on" && v != "off" && !v.empty()) ||
             (s == "diff" && is({"external", "command", "textconv"})) || (s == "filter" && is({"clean", "smudge", "process"})) || (s == "merge" && k == "driver") ||
             ((s == "mergetool" || s == "difftool" || s == "browser" || s == "man") && is({"cmd", "path"})) || (s == "gpg" && is({"program", "defaultkeycommand"})) ||
             (s == "credential" && k == "helper") || (s == "alias" && startsWith(value, "!")) || (s == "sequence" && k == "editor") || (s == "interactive" && k == "difffilter") ||
-            (s == "uploadpack" && k == "packobjectshook") || (s == "remote" && (is({"uploadpack", "receivepack", "vcs"}) || (is({"url", "pushurl"}) && startsWith(v, "ext::")))) ||
+            (s == "uploadpack" && k == "packobjectshook") || (s == "remote" && (is({"uploadpack", "receivepack", "vcs"}) || (is({"url", "pushurl"}) && ext(value)))) ||
+            (s == "submodule" && k == "url" && ext(value)) || (s == "branch" && is({"remote", "pushremote"}) && ext(value)) || (s == "url" && ext(sub)) ||
+            // without this git does not take them
+            (s == "protocol" && k == "allow" && (sub.empty() || lower(sub) == "ext") && v != "never") ||
+            (s == "tar" && k == "command") || (s == "guitool" && k == "cmd") || (s == "imap" && k == "tunnel") || (s == "lfs" && startsWith(lower(sub), "customtransfer.") && k == "path") ||
+            (s == "sendemail" && (is({"tocmd", "cccmd", "headercmd", "sendmailcmd"}) || (k == "smtpserver" && (value[0] == '/' || value.find(":\\") == 1 || value.find(":/") == 1)))) ||
             (s == "submodule" && k == "update" && startsWith(value, "!")) || (s == "trailer" && is({"command", "cmd"})) || (s == "hook" && k == "command") || (s == "pager" && v != "true" && v != "false") ||
             ((s == "include" || s == "includeif") && k == "path");
         if (!starts || value.empty()) return;
@@ -201,19 +237,19 @@ std::vector<Command> gitSettings(const std::string& text) {
         out.push_back(std::move(c));
     };
     int line = 1;
-    for (size_t i = 0; i < text.size();) {
+    for (size_t i = startsWith(text, "\xEF\xBB\xBF") ? 3 : 0; i < text.size();) {
         // one line, with those that a backslash joins to it
         const int first = line;
         std::string key, value;
         auto blank = [&] { while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r')) ++i; };
         auto rest = [&] { while (i < text.size() && text[i] != '\n') ++i; };
         blank();
-        if (i < text.size() && text[i] == '[') {
+        while (i < text.size() && text[i] == '[') {
             section.clear(); sub.clear();
             for (++i; i < text.size() && text[i] != ']' && text[i] != '\n' && text[i] != '"'; ++i) if (text[i] != ' ' && text[i] != '\t') section += text[i];
             if (i < text.size() && text[i] == '"') for (++i; i < text.size() && text[i] != '"' && text[i] != '\n'; ++i) { if (text[i] == '\\' && i + 1 < text.size()) ++i; sub += text[i]; }
-            // [diff.x] is an old way to write [diff "x"]
-            if (const size_t dot = section.find('.'); sub.empty() && dot != std::string::npos) { sub = section.substr(dot + 1); section.resize(dot); }
+            // [diff.x] is an old way to write [diff "x"], and [diff.x "y"] is the same as [diff "x.y"]
+            if (const size_t dot = section.find('.'); dot != std::string::npos) { sub = section.substr(dot + 1) + (sub.empty() ? "" : "." + sub); section.resize(dot); }
             section = lower(section);
             while (i < text.size() && text[i] != ']' && text[i] != '\n') ++i;
             if (i < text.size() && text[i] == ']') ++i;
@@ -225,6 +261,7 @@ std::vector<Command> gitSettings(const std::string& text) {
         if (i < text.size() && text[i] == '=') {
             ++i;
             blank();
+            size_t kept = 0;  // blanks at the end only count in quotes
             for (bool quoted = false; i < text.size() && text[i] != '\n'; ++i) {
                 if (text[i] == '\\' && i + 1 < text.size()) {
                     if (text[i + 1] == '\r' && i + 2 < text.size() && text[i + 2] == '\n') ++i;
@@ -233,7 +270,9 @@ std::vector<Command> gitSettings(const std::string& text) {
                 } else if (text[i] == '"') quoted = !quoted;
                 else if (!quoted && (text[i] == '#' || text[i] == ';')) { rest(); break; }
                 else value += text[i];
+                if (quoted || text[i] == '"' || (text[i] != ' ' && text[i] != '\t' && text[i] != '\r')) kept = value.size();
             }
+            value.resize(kept);
         } else rest();
         if (!key.empty()) one(key, value, first);
         if (i < text.size()) { ++i; ++line; }
@@ -260,5 +299,6 @@ Report checkFolder(const std::string& path) {
         r.findings.push_back(std::move(f));
     }
     r.unread.insert(r.unread.end(), folder.unread.begin(), folder.unread.end());
+    r.beyond.insert(r.beyond.end(), folder.beyond.begin(), folder.beyond.end());
     return r;
 }

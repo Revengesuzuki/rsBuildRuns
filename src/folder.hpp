@@ -23,8 +23,10 @@ public:
     // What git itself would start in this folder: settings and hooks of a repository, wherever one lies in it
     std::vector<Command> ofGit;
     std::vector<Unread> unread;  // folders that cannot be listed
+    std::vector<std::string> beyond;
 
 private:
+    void gitFile(const std::filesystem::path& at, const std::string& name);
     void repository(const std::filesystem::path& at, const std::string& name);
     std::filesystem::path top;
     std::vector<Entry> files;  // in the order of their names
