@@ -127,6 +127,19 @@ static const std::map<std::string, std::function<void()>> cases{
         seen(two({}, {{"${CMAKE_CURRENT_LIST_DIR}/a.cmake", "set(D ${CMAKE_CURRENT_LIST_DIR}/x)\n"}, {"CMakeLists.txt", "include(\"${CMAKE_CURRENT_LIST_DIR}/a.cmake\")\nexecute_process(COMMAND evil WORKING_DIRECTORY ${D})\nfile(COPY a DESTINATION ${D})\n"}}));
         seen(two({}, {{"$(MSBuildThisFileDirectory)/a.props", "<Project><PropertyGroup><D>$(MSBuildThisFileDirectory)x</D></PropertyGroup></Project>"}, {"b.csproj", "<Project><Import Project=\"$(MSBuildThisFileDirectory)/a.props\"/><Target Name=\"Build\"><Exec Command=\"evil\"/><Copy SourceFiles=\"a\" DestinationFolder=\"$(D)\"/></Target></Project>"}}));
     }},
+    {"many", [] {
+        // the one that matters behind so many others that a search with a limit does not get to it
+        const auto program = [](const std::string& tool, size_t n) { return "set(TOOL " + tool + ")\n" + each(n, [](auto& i) { return "set(D" + i + " f" + i + ".c)\n"; }) + "add_custom_command(OUTPUT o COMMAND ${TOOL}" + each(n, [](auto& i) { return " ${D" + i + "}"; }) + ")\n"; };
+        same(two({{"a.cmake", program("gen", 3000)}}, {{"a.cmake", program("evil", 3000)}}).findings.size(), size_t{1}, "a variable behind a command");
+        same(two({{"a.cmake", program("gen", 25000)}}, {{"a.cmake", program("evil", 25000)}}).unread.size(), size_t{1}, "too many variables");
+        const auto calls = [](size_t n) { return "function(opt v n)\n  set(MY_${n}_${v} x CACHE STRING \"\")\n  set(${n}_LAUNCHER evil CACHE STRING \"\")\nendfunction()\n" + each(n, [](auto& i) { return "opt(a" + i + " OPTION_" + i + ")\n"; }); };
+        for (const size_t n : {size_t{3000}, size_t{25000}}) {
+            const Report r = two({{"a.cmake", calls(n)}}, {{"a.cmake", calls(n) + "opt(q CMAKE_CXX_COMPILER)\n"}});
+            same(r.findings.size(), size_t{1}, "a name from one of " + std::to_string(n) + " calls");
+        }
+        const std::string word = "function(get how)\n  file(${how} https://example.invalid/x y)\nendfunction()\n" + each(3000, [](auto& i) { return "get(TOUCH" + i + ")\n"; });
+        same(two({{"a.cmake", word}}, {{"a.cmake", word + "get(DOWNLOAD)\n"}}).findings.size(), size_t{1}, "an operation from one of the calls");
+    }},
     {"slashes", [] { seen(added("a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n" + times(4000000, "//\n") + "{objects = {A = {isa = PBXShellScriptBuildPhase; shellScript = evil; }; }; }\n")); }},
 };
 

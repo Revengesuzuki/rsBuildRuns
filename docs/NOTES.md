@@ -4,11 +4,11 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.25.2, 31 December 2026. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. Open work until 1 January 2027, only checks and fixes from the 2nd to the 4th, version 3.0.0 by the 5th, everything ends on the 7th.
+0.25.3, 31 December 2026. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. What is next: versions go up in order. 1.0.0, 2.0.0 and 3.0.0 each bring one large thing that somebody who uses the program notices. Fixes, checks and texts get a small number.
 
 ## How it goes together
 
-1. `git.cpp` lists what changed and reads files as git objects. Nothing is checked out. It starts git by its full path, found in the whole folders of `PATH`: `CreateProcessW` with a bare name would first try the folder of the program and the one it runs in, which is the repository.
+1. `git.cpp` lists what changed and reads files as git objects. Nothing is checked out. It starts git by its full path, found in the whole folders of `PATH`: `CreateProcessW` with a bare name would first try the folder of the program and the one it runs in, which is the repository. `ownRepository()` refuses a folder whose files look like a repository inside of another one: on its way up git takes the first it finds, with the settings in it. `safe.bareRepository` does the same in the action, but git knows that one only since 2.38.
 2. `xml.cpp` with `msbuild.cpp`, `cmake.cpp`, `presets.cpp`, `globaljson.cpp`, `dotnettools.cpp`, `unreal.cpp`, `xcode.cpp`, `swiftpackage.cpp`, `packages.cpp`, `csharp.cpp`, `tasks.cpp` and `older.cpp` (project files of Eclipse, Keil and others as well) read one file each and know nothing about other files.
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
@@ -279,6 +279,7 @@ For whoever picks this up next. The README says what the program does, this says
 - What a file can grow to is limited where it grows: `replaceIn()` for a text, `KnownValues::over` for the values of a file, `Extracted::room()` for the conditions around commands, `Project::cut()` for the values behind them. The limits are far above what LLVM, the .NET runtime and OpenCV need: all three gave the same report with and without them.
 - `limits.cpp` is for all that the others do not catch: a thread looks at the clock and the memory every 50 milliseconds and ends the program with exit code 2. Known to end there: thousands of functions with the same name that are called thousands of times, an `include` that thousands of files answer to, written thousands of times, and a variable with thousands of values in a thousand files.
 - `behind()` in `check.cpp` gets the files as git has them, never with the names that other links gave. Otherwise each link to the top doubles them.
+- `mostNames` in `project.cpp` is for the variables behind a command and for what the calls of a function hand to a parameter. It used to be 400 and 200, and what came later was left out without a word. A search that stops has to say so. `spell()` in `cmake.cpp` still stops after 200 names without a word, which the README says: with 20,000 one commit of OpenCV took more than 4 GB.
 - Whoever reaches a limit sets `Extracted::cut`. The commands that were found stay findings, and the file is listed as not read.
 - Follow a chain with a list, not with a function that calls itself. A file can have a chain of 100,000 variables, and the stack of Windows is small.
 - `leads()` in `check.cpp` resolves a symbolic link step by step, because `..` behind a link goes up from where the link leads. A link that did not change counts as changed when it goes through one that did.

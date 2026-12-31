@@ -311,6 +311,21 @@ int main(int argc, char** argv) {
     check(shell("git clone --depth 1 --branch work \"" + url + "\" \"" + shallow.string() + "\"" + quiet) == 0, "shallow clone");
     same(run("HEAD~1 HEAD", shallow), 2, "shallow clone");
     check(says("fetch more history"), "says what to do");
+
+    // files of a commit that look like a repository
+    const fs::path fake = shallow / "sub";
+    fs::create_directories(fake / "objects");
+    fs::copy(root / ".git" / "refs", fake / "refs", fs::copy_options::recursive);
+    fs::copy(root / ".git" / "objects", fake / "objects", fs::copy_options::recursive);
+    std::ofstream(fake / "HEAD") << "ref: refs/heads/main\n";
+    same(run("one one", fake), 2, "a repository among the files");
+    check(says("look like a repository inside of another one"), "says so");
+    same(run("one one", root / ".git"), 0, "the folder .git itself");
+
+    // a name that is not in ASCII
+    const fs::path named = root.parent_path() / u8"b\u00fc";
+    check(shell("git clone \"" + url + "\" \"" + named.string() + "\"" + quiet) == 0, "clone with another name");
+    same(run("HEAD HEAD", named), 0, "a folder with a letter that is not in ASCII");
     otherGit(fs::absolute(argv[3]));
     return done();
 }
