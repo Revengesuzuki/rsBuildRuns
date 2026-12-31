@@ -33,7 +33,7 @@ public:
     struct Entry {
         std::string mode, id, path;
     };
-    std::vector<Entry> list(const std::string& tree);
+    std::vector<Entry> list(const std::string& tree, const std::string& path = {});  // all of them, or one
     std::string blob(const std::string& id);
 
 private:

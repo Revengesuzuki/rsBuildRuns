@@ -224,9 +224,11 @@ std::vector<ChangedFile> Git::changed(const std::string& from, const std::string
     return out;
 }
 
-std::vector<Git::Entry> Git::list(const std::string& tree) {
+std::vector<Git::Entry> Git::list(const std::string& tree, const std::string& path) {
     int code = 0;
-    const std::string o = run({"ls-tree", "-r", "-z", "--full-tree", tree}, code);
+    std::vector<std::string> args{"ls-tree", "-r", "-z", "--full-tree", tree};
+    if (!path.empty()) args.insert(args.end(), {"--", ":(literal)" + path});
+    const std::string o = run(std::move(args), code);
     if (code) throw GitError("git could not list the files of " + tree);
     std::vector<Entry> out;
     for (size_t i = 0; i < o.size();) {

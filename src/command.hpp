@@ -6,6 +6,7 @@
 #include <climits>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -84,6 +85,7 @@ struct Call {
     int line = 0;
     int function = -1;
     std::string condition;
+    bool again = false;  // the same call with a keyword that was in a variable
 };
 // A package a project asks for, or a .NET tool
 extern const char* const withoutBuild;  // behind the version of a package whose build files are left out
@@ -111,6 +113,19 @@ struct Link {
     bool apart = false;     // a solution or a workspace, which only says that the project is built. The path starts in its folder.
 };
 
+// A statement of CMake with a variable where a word such as DOWNLOAD or the name of a setting could stand. Other files or a call can say which.
+struct Open {
+    struct Arg {
+        std::string text;
+        bool quoted = false, bracket = false;
+    };
+    std::string name;
+    std::vector<Arg> args;
+    std::set<std::string> names;  // those variables
+    int line = 0, function = -1;
+    std::string condition;
+};
+
 // One file on its own, before anything is looked up in other files
 struct Extracted {
     std::vector<Command> commands = {};
@@ -119,6 +134,7 @@ struct Extracted {
     std::vector<Link> links = {};
     std::vector<Function> functions = {};
     std::vector<Call> calls = {};
+    std::vector<Open> open = {};
     std::vector<Package> packages = {}, tools = {};
     std::vector<Locked> locked = {};
     // files that a function makes from others, and out of what
@@ -133,6 +149,10 @@ struct Extracted {
     int errorLine = 0;
     bool notScript = false;  // a template such as config.h.cmake that CMake itself could not run
     bool other = false;      // a .json file that turned out not to hold CMake presets
+    // variables that the file uses and does not set, by their keys. When another file has a word for one of them, the text is read once more with it.
+    std::set<std::string> asks = {};
+    std::shared_ptr<const std::string> raw = {};
+    mutable std::map<std::string, std::shared_ptr<const Extracted>> with = {};  // what came out, by those values
 };
 
 Extracted extract(const std::string& path, const std::string& raw);
@@ -140,6 +160,8 @@ Extracted extractMsbuild(const std::string& text);
 Extracted extractResponseFile(const std::string& text);
 Extracted extractSolution(const std::string& text);
 Extracted extractCmake(const std::string& path, const std::string& text);
+// The commands of such a statement, once its variables have these values
+std::vector<Command> readOpen(const Open& o, const std::map<std::string, std::string>& values, bool port);
 Extracted extractPresets(const std::string& path, const std::string& text);
 Extracted extractGlobalJson(const std::string& text);
 Extracted extractTools(const std::string& text);
@@ -153,6 +175,7 @@ Extracted extractEnvironment(const std::string& text);  // .env
 // then the first value of each and so on.
 class KnownValues {
 public:
+    static constexpr size_t front = 5;  // this many from the start, and two from the end
     KnownValues(const Vars& vars, size_t turn, const std::string& open, const std::string& close) : vars(vars), turn(turn), open(open), close(close) {}
     // Puts them in their place. False when there is none. A value in quotes loses them, unless they are needed to tell where it ends.
     bool fill(std::string& text, bool quotes = false);
@@ -165,7 +188,13 @@ private:
     std::map<std::string, const Value*> chosen = {};
 };
 // Reads a file a few times more with that done, and keeps what was not seen before. read gives false when it changed nothing.
-void readAgain(Extracted& out, const std::string& open, const std::string& close, const std::function<bool(KnownValues&, Extracted&)>& read);
+// known: with the values of other files in it as well, those for asks
+void readAgain(Extracted& out, const std::string& open, const std::string& close, const std::function<bool(KnownValues&, Extracted&)>& read, const Vars* known = nullptr);
+// The same for a file that asks for them, and what a value has to look like for that
+void cmakeAgain(Extracted& out, const std::string& path, const Vars& known);
+void msbuildAgain(Extracted& out, const Vars& known);
+bool wordOfCmake(const std::string& value);
+bool wordOfMsbuild(const std::string& value);
 // One configuration for the debugger of VS Code or Visual Studio: what it starts apart from the program that is debugged
 struct Debugger {
     struct Part {

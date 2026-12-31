@@ -130,6 +130,10 @@ struct Editor {
             c.text = c.decides = c.text + " " + tidy(v);
         } else add(kind, v, line);
     }
+    // ${command:cmake.buildKit} in a task or for the debugger. A plain word leads to nothing but another file of the project.
+    void answers(const std::string& command, const std::string& v, int line) {
+        if (v.find_first_of("/\\;&|$`<>()\"'\n") != std::string::npos) out.cache.push_back({v, line, "command:cmake." + command, path, Value::Scope::cache});
+    }
     void setting(const std::string& name, const std::string& v, int line) {
         out.cache.push_back({tidy(v), line, name, path, Value::Scope::cache});
         variable("setting ", name, v, line);
@@ -140,6 +144,7 @@ struct Editor {
     }
     // {"buildType": {"choices": {"debug": {"settings": {"X": "y"}, "env": {"X": "y"}}}}}
     void variant(const std::vector<std::string>& way, const std::string& v, int line) {
+        if (way.size() == 4 && way[1] == "choices" && way[3] == "buildType") answers("buildType", v, line);
         if (way.size() < 5 || way[1] != "choices") return;
         if (way[3] == "settings") { if (way.back() != "type") setting(way[4], v, line); }
         else if (way[3] == "env") environment("environment of a variant,", way[4], v, line);
@@ -203,7 +208,8 @@ struct Editor {
         if (at.size() < 2) return;
         const std::string& f = at[1];
         const std::string& name = at.back().empty() ? at[at.size() - 2] : at.back();
-        if (f == "cmakeSettings" && at.size() > 2) { if (at.back() != "type") setting(at[2], v, line); }
+        if (f == "name" && at.size() == 2) answers("buildKit", v, line);
+        else if (f == "cmakeSettings" && at.size() > 2) { if (at.back() != "type") setting(at[2], v, line); }
         else if (f == "environmentVariables") environment("setting environment", name, v, line);
         else if (f == "compilers" || f == "toolchainFile" || f == "environmentSetupScript") add("setting " + (name == f ? f : f + " " + name), v, line);
         else if (f == "preferredGenerator" && name == "toolset" && ownToolset(v)) add("setting toolset", v, line);
@@ -347,7 +353,7 @@ struct Editor {
 };
 }  // namespace
 
-Extracted extractPresets(const std::string& path, const std::string& text) {
+static Extracted readPresets(const std::string& path, const std::string& text, KnownValues* known) {
     Extracted out;
     out.vars = Vars(Vars::Style::presets);
     auto add = [&](const std::string& kind, const std::string& value, int line) -> Command* {
@@ -427,7 +433,14 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
         // the words of one preset have nothing to do with those of the next
         if (at != list) { last.clear(); list = at; }
         const std::string& field = at[2];
-        if (field == "name" && at.size() == 3) { out.vars.add("presetName", v, line); names[now] = v; }
+        if (field == "name" && at.size() == 3) {
+            out.vars.add("presetName", v, line);
+            names[now] = v;
+            static const std::map<std::string, std::string> asked{{"configurePresets", "activeConfigurePresetName"}, {"buildPresets", "activeBuildPresetName"}, {"packagePresets", "activePackagePresetName"}, {"workflowPresets", "activeWorkflowPresetName"}};
+            // tools/${command:cmake.activeConfigurePresetName}/gdb in a task of VS Code. A plain name leads to nothing but another file of the project.
+            for (auto& [of, command] : asked)
+                if (at[0] == of && v.find_first_of("/\\;&|$`<>()\"'\n") != std::string::npos) out.cache.push_back({v, line, "command:cmake." + command, path, Value::Scope::cache});
+        }
         else if (field == "inherits") uses.push_back({v, {now, line}});
         else if (field == "vendor" && at.size() > 4) {
             // what Visual Studio reads
@@ -475,7 +488,12 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
     Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
         const Place place{at.empty() ? "" : at[0], at.size() > 1 ? (*nth)[1] : 0};
         if (at.size() > 2 && at[2] == "condition" && endsWith(at[0], "Presets")) condition(at, v, place);
-        else { now = place; read(at, v, line); }
+        else {
+            now = place;
+            std::string t;
+            if (known && v.find("$env{") != std::string::npos && !known->fill(t = v)) t.clear();
+            read(at, t.empty() ? v : t, line);
+        }
         of.resize(out.commands.size(), place);
     }};
     nth = &j.nth;
@@ -506,5 +524,15 @@ Extracted extractPresets(const std::string& path, const std::string& text) {
         out.error = yaml ? y.error : j.error;
         out.errorLine = yaml ? y.line : j.line;
     }
+    return out;
+}
+
+Extracted extractPresets(const std::string& path, const std::string& text) {
+    Extracted out = readPresets(path, text, nullptr);
+    // "CMAKE_VS_GLOBALS": "$env{X}", with X in the environment of the preset
+    if (text.find("$env{") != std::string::npos) readAgain(out, "$env{", "}", [&](KnownValues& known, Extracted& more) {
+        more = readPresets(path, text, &known);
+        return more.error.empty() && !more.other;
+    });
     return out;
 }

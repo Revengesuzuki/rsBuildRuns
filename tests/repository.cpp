@@ -156,6 +156,47 @@ int main(int argc, char** argv) {
     commit("thirteen");
     same(run("twelve thirteen", root), 0, "the same event with other code");
     same(run("thirteen eleven", root), 0, "the event is gone");
+    // a submodule under a name that build files have
+    git("update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,sub.cmake");
+    git("commit -m sub");
+    git("tag sub");
+    same(run("thirteen sub", root), 0, "a submodule called sub.cmake");
+    check(says("sub.cmake is a submodule"), "and it is named");
+    git("reset --hard thirteen");
+#ifndef _WIN32
+    // symbolic links: to a folder, out of the repository, and with the file behind it changed
+    auto link = [&](const char* to, const char* at) { fs::remove_all(root / at); fs::create_symlink(to, root / at); };
+    put("c/CMakeLists.txt", "include(in/a.cmake)\nexecute_process(COMMAND python3 ${CMAKE_SOURCE_DIR}/c/in/run.py)\n");
+    put("c/in/a.cmake", "message(a)\n");
+    put("c/in/run.py", "1\n");
+    put("c/plain/a.cmake", "message(a)\n");
+    put("c/plain/run.py", "2\n");
+    put("c/evil/a.cmake", "execute_process(COMMAND evil)\n");
+    put("c/text.txt", "message(a)\n");
+    commit("link0");
+    link("evil", "c/in");
+    commit("link1");
+    same(run("link0 link1", root), 1, "a folder that becomes a link to another one");
+    check(says("c/in/a.cmake:1  execute_process, new"), "under the name that the link gives");
+    link("plain", "c/in");
+    commit("link2");
+    same(run("link0 link2", root), 0, "a link to a folder with the same build file");
+    check(says("c/in/run.py"), "but another script");
+    put("c/plain/run.py", "3\n");
+    commit("link3");
+    same(run("link2 link3", root), 0, "the script behind a link");
+    check(says("c/in/run.py"), "is named as the command does");
+    link("/nowhere/at/all", "c/in");
+    commit("link4");
+    same(run("link3 link4", root), 2, "a link out of the repository");
+    check(says("leads out of the repository"), "says so");
+    link("../text.txt", "c/plain/CMakeLists.txt");
+    commit("link5");
+    put("c/text.txt", "execute_process(COMMAND evil)\n");
+    commit("link6");
+    same(run("link4 link5", root), 0, "a build file that is a link");
+    same(run("link5 link6", root), 1, "the text behind it");
+#endif
     git("checkout --detach main3");
 
     // a clone without the history it needs must not look clean

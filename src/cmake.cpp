@@ -185,6 +185,15 @@ std::string unescape(const Arg& a) {
     }
     return o;
 }
+// Where the value ends in set(X a b CACHE STRING "help" FORCE). CMake only knows CACHE and PARENT_SCOPE in their place at the end, elsewhere they are words like others.
+size_t valueEnd(const std::vector<Arg>& a) {
+    const size_t n = a.size();
+    if (n > 1 && a[n - 1].t == "PARENT_SCOPE") return n - 1;
+    const size_t last = n > 4 && a[n - 1].t == "FORCE" ? n - 1 : n;
+    for (size_t e = last > 3 ? last - 3 : 1; e < last; ++e) if (a[e].t == "CACHE") return e;
+    return n;
+}
+
 bool wholeVar(const Arg& a) { return startsWith(a.t, "${") && a.t.find('}') == a.t.size() - 1; }
 
 const Words executeWords{"COMMAND", "WORKING_DIRECTORY", "TIMEOUT", "RESULT_VARIABLE", "RESULTS_VARIABLE", "OUTPUT_VARIABLE", "ERROR_VARIABLE",
@@ -224,6 +233,7 @@ public:
             define(c);
             filledIn();
             if (!block(c) && (!only || (*only)[static_cast<size_t>(at)])) look(c);
+            if (!only) open(c);
             ++at;
         }
         spell();
@@ -233,6 +243,26 @@ public:
 
 private:
     using Scope = Value::Scope;
+    // Keeps what could be another command, or give a value to a setting, for all that this file says
+    void open(const Statement& c) {
+        const auto& a = c.a;
+        std::vector<size_t> words;
+        if (c.name == "set" || c.name == "file" || c.name == "install" || c.name == "cmake_language") words = {0};
+        else if (c.name == "list") words = {1};
+        else if (c.name == "string") words = {0, 1};
+        else if (c.name == "set_property" || (startsWith(c.name, "set_") && endsWith(c.name, "_properties"))) {
+            size_t i = 0;
+            while (i < a.size() && a[i].t != "PROPERTY" && a[i].t != "PROPERTIES") ++i;
+            if (i < a.size() && a[i].t == "PROPERTIES") for (size_t k = i + 1; k < a.size(); k += 2) words.push_back(k);
+            else for (size_t k = 0; k < a.size() && k < 2; ++k) words.push_back(k);
+            if (i < a.size() && a[i].t == "PROPERTY") words.push_back(i + 1);
+        }
+        Open o{c.name, {}, {}, c.line + shift, function, condition()};
+        for (size_t w : words) if (w < a.size() && !a[w].bracket && a[w].t.find("${") != std::string::npos) for (auto& n : out.vars.names(a[w].t)) o.names.insert(n);
+        if (o.names.empty()) return;
+        for (auto& x : a) o.args.push_back({x.t, x.quoted, x.bracket});
+        out.open.push_back(std::move(o));
+    }
     void builtIn(Statement& c) const {
         // After somebody defined execute_process() again, the real one is called _execute_process()
         static const Words more{"execute_process", "exec_program", "add_custom_command", "add_custom_target", "try_run", "try_compile", "cmake_language", "variable_watch"};
@@ -291,11 +321,13 @@ private:
         auto text = [&](size_t i) { return i < a.size() ? shown(a[i]) : std::string(); };
         // set() in a function stays there, in a macro it does not
         const Scope here = depth || (function >= 0 && !out.functions[static_cast<size_t>(function)].macro) ? Scope::local : Scope::file;
-        auto has = [&](const char* w) { return std::any_of(a.begin(), a.end(), [&](const Arg& x) { return x.t == w; }); };
         if (filled(c, here)) return;
         // the help text of a cache entry is not part of its value
         if (c.name == "set" && a.size() > 1 && startsWith(a[0].t, "ENV{")) out.vars.add(a[0].t, text(1), a[0].line + shift, Scope::cache);
-        else if (c.name == "set" && a.size() > 1) out.vars.add(a[0].t, until(1, {"CACHE", "PARENT_SCOPE"}), a[0].line + shift, has("CACHE") ? Scope::cache : has("PARENT_SCOPE") ? Scope::file : here);
+        else if (c.name == "set" && a.size() > 1) {
+            const size_t e = valueEnd(a);
+            out.vars.add(a[0].t, join(a, 1, e), a[0].line + shift, e == a.size() ? here : a[e].t == "CACHE" ? Scope::cache : Scope::file);
+        }
         else if (c.name == "unset") out.vars.add(a[0].t, "(unset)", c.line + shift, here);
         else if (c.name == "option") out.vars.add(a[0].t, a.size() > 2 ? a[2].t : "OFF", c.line + shift, Scope::cache);
         else if (c.name == "find_program" || c.name == "find_file" || c.name == "find_path" || c.name == "find_library")
@@ -960,7 +992,7 @@ private:
         const std::string bare = env ? n.substr(4, n.size() - 5) : n;
         size_t e = from;
         std::string raw;
-        for (; e < a.size() && a[e].t != "CACHE" && a[e].t != "PARENT_SCOPE"; ++e) raw += (raw.empty() ? "" : ";") + a[e].t;
+        for (const size_t end = valueEnd(a); e < end; ++e) raw += (raw.empty() ? "" : ";") + a[e].t;
         const std::string v = join(a, from, e);
         if (env ? environmentSetting(bare, v) : buildSetting(n) || uncheckedSetting(n, v) || (port && portProgram(n))) { setting(n, a, from); return; }
         // what a triplet hands to every package
@@ -1010,8 +1042,7 @@ private:
     }
 
     void setting(const std::string& name, const std::vector<Arg>& a, size_t from) {
-        size_t e = from;
-        while (e < a.size() && a[e].t != "CACHE" && a[e].t != "PARENT_SCOPE") ++e;
+        const size_t e = std::max(from, valueEnd(a));
         const std::string v = join(a, from, e);
         if (v.empty() || v == "\"\"") return;
         Command* c = add("tool setting " + name, v, a[from].line, startsWith(name, "ExternalData_URL_") ? Command::Class::download : Command::Class::run);
@@ -2008,26 +2039,10 @@ std::vector<std::string> loadingOptions(const std::string& text, bool flags) {
     return out;
 }
 
-Extracted extractCmake(const std::string& path, const std::string& text) {
-    Extracted out;
-    const std::string p = lower(path);
-    Lexer lex{text};
-    if (!lex.run()) {
-        // config.h.cmake is a header to fill in. CMake could not run it either.
-        std::string name = p.substr(p.find_last_of('/') + 1);
-        name.erase(name.rfind(".cmake") == std::string::npos ? 0 : name.rfind(".cmake"));
-        for (auto* e : {".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".in", ".xml", ".pc", ".rc", ".json", ".plist", ".py", ".sh", ".txt", ".yml", ".html",
-                ".iss", ".iss6", ".ini", ".cfg", ".conf", ".desktop", ".service", ".pod", ".md", ".yaml", ".nsi", ".nsh", ".wxs", ".qrc", ".bat", ".ps1", ".spec", ".java", ".cs", ".js", ".css", ".svg", ".tex"})
-            out.notScript = out.notScript || endsWith(name, e);
-        out.error = lex.error;
-        out.errorLine = lex.line;
-        return out;
-    }
-    const bool port = forPorts(path);
-    Script(out, port).read(lex.calls);
-    // file(${how} a DESTINATION b) and set(${name} x): CMake fills in the variables before it looks at a word, so it is read once more like that
+// file(${how} a DESTINATION b) and set(${name} x): CMake fills in the variables before it looks at a word, so it is read once more like that
+static void again(Extracted& out, const std::vector<Statement>& calls, bool port, const Vars* with) {
     readAgain(out, "${", "}", [&](KnownValues& known, Extracted& more) {
-        std::vector<Statement> all = lex.calls;
+        std::vector<Statement> all = calls;
         std::vector<bool> changed(all.size());
         static const Words not_{"if", "elseif", "while", "function", "macro", "foreach", "endif", "endfunction", "endmacro", "endforeach", "endwhile", "else"};
         bool any = false;
@@ -2048,6 +2063,71 @@ Extracted extractCmake(const std::string& path, const std::string& text) {
         for (size_t i = 0; any && i < all.size(); ++i) changed[i] = changed[i] || all[i].name == "file";
         if (any) Script(more, port, &changed).read(all);
         return any;
-    });
+    }, with);
+}
+
+std::vector<Command> readOpen(const Open& o, const std::map<std::string, std::string>& values, bool port) {
+    Statement c{o.name, {}, o.line};
+    for (auto& x : o.args) {
+        Arg b{x.text, o.line, x.quoted, x.bracket};
+        if (x.bracket) { c.a.push_back(std::move(b)); continue; }
+        const bool whole = !x.quoted && wholeVar(b);
+        bool any = false;
+        for (auto& [n, v] : values) for (size_t p = 0; (p = b.t.find("${" + n + "}", p)) != std::string::npos; p += v.size()) { b.t.replace(p, n.size() + 3, v); any = true; }
+        if (!whole || !any) { c.a.push_back(std::move(b)); continue; }
+        for (auto& w : words(b.t)) { c.a.push_back(b); c.a.back().t = w; }
+    }
+    Extracted out;
+    Script(out, port).read({c});
+    for (auto& k : out.commands) {
+        k.again = true;
+        for (auto& [n, v] : values) k.notes.push_back("${" + n + "} is " + v + " here, from a call or another file");
+        k.line = o.line;
+        k.function = o.function;
+        k.condition = o.condition;
+    }
+    return std::move(out.commands);
+}
+
+Extracted extractCmake(const std::string& path, const std::string& text) {
+    Extracted out;
+    const std::string p = lower(path);
+    Lexer lex{text};
+    if (!lex.run()) {
+        // config.h.cmake is a header to fill in. CMake could not run it either.
+        std::string name = p.substr(p.find_last_of('/') + 1);
+        name.erase(name.rfind(".cmake") == std::string::npos ? 0 : name.rfind(".cmake"));
+        for (auto* e : {".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".in", ".xml", ".pc", ".rc", ".json", ".plist", ".py", ".sh", ".txt", ".yml", ".html",
+                ".iss", ".iss6", ".ini", ".cfg", ".conf", ".desktop", ".service", ".pod", ".md", ".yaml", ".nsi", ".nsh", ".wxs", ".qrc", ".bat", ".ps1", ".spec", ".java", ".cs", ".js", ".css", ".svg", ".tex"})
+            out.notScript = out.notScript || endsWith(name, e);
+        out.error = lex.error;
+        out.errorLine = lex.line;
+        return out;
+    }
+    const bool port = forPorts(path);
+    Script(out, port).read(lex.calls);
+    again(out, lex.calls, port, nullptr);
+    std::set<std::string> own;
+    for (auto& f : out.functions) own.insert(f.params.begin(), f.params.end());
+    for (auto& c : lex.calls) for (auto& a : c.a) if (!a.bracket && a.t.find("${") != std::string::npos)
+        for (auto& n : out.vars.names(a.t)) if (!out.vars.find(n) && !own.count(n) && n.find_first_of("/{") == std::string::npos && !startsWith(n, "ARG")) out.asks.insert(n);
+    if (!out.asks.empty()) out.raw = std::make_shared<const std::string>(text);
     return out;
+}
+
+void cmakeAgain(Extracted& out, const std::string& path, const Vars& known) {
+    Lexer lex{*out.raw};
+    if (lex.run()) again(out, lex.calls, forPorts(path), &known);
+}
+
+// A keyword of a command or the name of a setting. Values such as ON are everywhere and are neither.
+bool wordOfCmake(const std::string& value) {
+    static const Words no{"ON", "OFF", "TRUE", "FALSE", "YES", "NO", "NOTFOUND", "CXX", "ASM", "CUDA", "HIP", "OBJC", "OBJCXX", "RC", "NONE", "UNKNOWN"};
+    if (startsWith(value, "ENV{") || startsWith(value, "CACHE{")) return true;
+    for (auto* head : {"CMAKE_", "CPACK_", "FETCHCONTENT_", "ExternalData_", "VCPKG_", "VS_"}) if (startsWith(value, head) && value.size() < 80) return true;
+    if (value.size() < 2 || value.size() > 80 || no.count(value) || !std::all_of(value.begin(), value.end(), [](unsigned char c) { return std::isalnum(c) || c == '_'; })) return false;
+    // Python3_EXECUTABLE has a name of its own in front
+    const size_t last = value.rfind('_');
+    const std::string_view tail = std::string_view(value).substr(last == std::string::npos ? 0 : last + 1);
+    return tail.size() > 1 && std::isupper(static_cast<unsigned char>(tail[0])) && std::none_of(tail.begin(), tail.end(), [](unsigned char c) { return std::islower(c); });
 }

@@ -385,6 +385,32 @@ bool plainChange(const ValueChange& c, const Targets& own) {
     return fine(a, b) && fine(b, a);
 }
 
+// A call that names the same libraries in another order, DEPENDS b a in place of DEPENDS a b. Tools that format CMake files sort such lists.
+bool sorted(const Command& was, const Command& now) {
+    if (now.kind.size() < 3 || !endsWith(now.kind, "()") || was.text.find('"') != std::string::npos || now.text.find('"') != std::string::npos) return false;
+    auto keyword = [](const std::string& w) { return w.size() > 1 && std::isupper(static_cast<unsigned char>(w[0])) && w.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string::npos; };
+    auto parts = [&](const std::string& text) {
+        std::vector<std::vector<std::string>> out(1);
+        for (auto& w : words(text)) {
+            if (keyword(w)) out.emplace_back();
+            out.back().push_back(w);
+        }
+        return out;
+    };
+    auto a = parts(was.text), b = parts(now.text);
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i] == b[i]) continue;
+        const std::string head = a[i].empty() ? "" : a[i][0];
+        if (b[i].empty() || b[i][0] != head || !(endsWith(head, "DEPENDS") || endsWith(head, "DEPENDENCIES") || endsWith(head, "DEPS") || endsWith(head, "LIBRARIES") || endsWith(head, "LIBS"))) return false;
+        if (std::any_of(b[i].begin(), b[i].end(), [](const std::string& w) { return w[0] == '-' || w.find_first_of("/\\<>;|&`") != std::string::npos; })) return false;
+        std::sort(a[i].begin(), a[i].end());
+        std::sort(b[i].begin(), b[i].end());
+        if (a[i] != b[i]) return false;
+    }
+    return true;
+}
+
 // A package source that is asked for fewer packages than before
 bool narrower(const Command& was, const Command& now) {
     const auto a = words(was.text), b = words(now.text);
@@ -770,7 +796,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                 if (before) {
                     f.was = before->text;
                     f.changes = valueChanges(*before, c);
-                    less = narrower(*before, c);
+                    less = narrower(*before, c) || sorted(*before, c);
                     rewrite = plainRewrite(*before, c) && std::all_of(f.changes.begin(), f.changes.end(), [&](const ValueChange& v) { return plainChange(v, own); });
                     if (!rewrite) f.changes.clear();
                 }

@@ -76,6 +76,12 @@ Extracted extractCsharp(const std::string& text) {
             if (plain) xml += "<PropertyGroup><" + property + ">" + quoted(tidy(d.value.substr(eq + 1))) + "</" + property + "></PropertyGroup>";
         } else if (d.name == "sdk") xml += "<Sdk Name=\"" + name + "\"" + version + "/>";
         else if (d.name == "package") xml += "<ItemGroup><PackageReference Include=\"" + name + "\"" + version + "/></ItemGroup>";
+        // from SDK 10.0.300 on: more files for the same program, and another program of this kind. The lines in them count as well.
+        else if (d.name == "ref" || d.name == "include") {
+            const std::string l = lower(d.value);
+            const bool data = endsWith(l, ".resx") || endsWith(l, ".json") || endsWith(l, ".razor") || endsWith(l, ".cshtml");
+            if (!data) xml += "<Import Project=\"" + quoted(d.value) + "\"/>";
+        }
         else if (d.name == "project") xml += "<ItemGroup><ProjectReference Include=\"" + quoted(d.value) + "\"/></ItemGroup>";
     }
     return extractMsbuild(xml + "</Project>");

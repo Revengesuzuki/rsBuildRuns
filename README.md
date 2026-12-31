@@ -37,7 +37,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v0.23.0
+      - uses: Revengesuzuki/rsBuildRuns@v0.24.0
 ```
 
 New commands show up on the changed lines and in the job summary, and the step fails so that somebody looks. With `report-only: true` it lists them and passes. On events other than `pull_request`, set `base` and `head` yourself.
@@ -64,7 +64,7 @@ build/rsbuildruns main...their-branch
 | 1 | There are new or changed commands |
 | 2 | Something could not be checked: a file that does not parse, a commit this clone does not have |
 
-A file that cannot be read never counts as clean.
+A file that cannot be read never counts as clean. Neither does a symbolic link that leads out of the repository. Behind one that leads to another place in it, the build files and scripts are compared like those that were there before.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
@@ -88,11 +88,11 @@ In all of them, options that load a plugin into the compiler or the linker, star
 
 **Unreal** (`.uproject`, `.uplugin`): `PreBuildSteps`, `PostBuildSteps` and other lists of steps, plugin folders outside the repository, an engine that is taken from a folder, programs, folders and other computers in `BuildConfiguration.xml`, code for Gradle in `.xml` files with `_UPL` in their name or `UPL` or `APL` at its end, what a script for BuildGraph spawns, which commands of AutomationTool it calls and which other scripts it includes, and the C# projects that UnrealBuildTool and AutomationTool build and load as plug-ins of their own.
 
-**VS Code and Visual Studio folders** (`.vscode/tasks.json`, `launch.json`, `.code-workspace`, `tasks.vs.json`, `launch.vs.json`): the command of a task with its arguments, shell and folder, also when only one system gets another one, what an extension is told by a task of its own kind, tasks that start as soon as the folder is opened, commands that a task asks for its input, and environment variables like those above. A setting that a task uses, `${config:my.tool}`, is followed, and so are `${env.X}` and `${cmake.X}` of Visual Studio. From `launch.json` and `launch.vs.json` the debugger, its arguments and scripts, the program for its connection, what it runs before the program, code that it loads, a script for OpenOCD, a build with Go or cargo in front of it, commands for an input, and commands in a terminal. From `settings.json`, `cmake-kits.json` and `cmake-variants.yaml` in `.vscode` what the CMake extension hands to CMake: its cache variables, arguments, environment, compilers, toolchain files and the program it takes for CMake. Also the shell and the environment that every task gets, the scripts and the `make` of the Makefile extension, and a compiler in the repository that the C++ extension starts to ask for its folders. Of all other extensions the settings whose name says that they hold a program, a command, options or the environment, when the value is a program of the project, an option that starts something or a variable like those above. The names were compared with 78 extensions for C++, C#, Rust, Go, Swift, Java, Python and other languages. In a file `.env`, in any folder, the variables that start a program or load code, and a setting that names another file of that kind.
+**VS Code and Visual Studio folders** (`.vscode/tasks.json`, `launch.json`, `.code-workspace`, `tasks.vs.json`, `launch.vs.json`): the command of a task with its arguments, shell and folder, also when only one system gets another one, what an extension is told by a task of its own kind, tasks that start as soon as the folder is opened, commands that a task asks for its input, and environment variables like those above. A setting that a task uses, `${config:my.tool}`, is followed, and so are `${env.X}`, `${cmake.X}` and other namespaces of Visual Studio. The same goes for the answers that `inputs` in `launch.json` offers. From `launch.json` and `launch.vs.json` the debugger, its arguments and scripts, the program for its connection, what it runs before the program, code that it loads, a script for OpenOCD, a build with Go or cargo in front of it, commands for an input, and commands in a terminal. From `settings.json`, `cmake-kits.json` and `cmake-variants.yaml` in `.vscode` what the CMake extension hands to CMake: its cache variables, arguments, environment, compilers, toolchain files and the program it takes for CMake. Also the shell and the environment that every task gets, the scripts and the `make` of the Makefile extension, and a compiler in the repository that the C++ extension starts to ask for its folders. Of all other extensions the settings whose name says that they hold a program, a command, options or the environment, when the value is a program of the project, an option that starts something or a variable like those above. The names were compared with 78 extensions for C++, C#, Rust, Go, Swift, Java, Python and other languages. In a file `.env`, in any folder, the variables that start a program or load code, and a setting that names another file of that kind.
 
 **Projects of other environments** (`.cproject`, `.project`, `.externalToolBuilders`, `language.settings.xml` and the environment in `.settings` of Eclipse, `.uvprojx`, `.uvproj`, `.uvoptx`, `.uvopt` and `.uvmpw` of Keil, `.ewp`, `.ewd`, `.eww`, `.custom_argvars` and `.mac` of IAR, `.emProject` of Embedded Studio, `nbproject/configurations.xml` of MPLAB X and NetBeans, `.cbp` of Code::Blocks, `.project` of CodeLite, and the `.workspace` of both): the steps before and after the build, a make, compiler or command line that the project names itself, options that load a plugin into the compiler or have a command in them, commands that start a program from the debugger, a library that the debugger loads or a program that writes to the board, a program that Eclipse asks for the folders of the compiler, and the variables such a step uses.
 
-A word that decides what a command does can stand in a variable of the same file, as in `file(${how} a DESTINATION b)` or `<Import Project="$(P)"/>`. Paths such as `a/x/../b` and letters written as `%65` in a project are read like the plain ones.
+A word that decides what a command does can stand in a variable, as in `file(${how} a DESTINATION b)` or `<Import Project="$(P)"/>`. That variable can get its value in the same file, in another one, in a preset, or from the call of a function. Paths such as `a/x/../b` and letters written as `%65` in a project are read like the plain ones.
 
 To follow a variable it reads the other build files too: parent folders, included files, `Directory.Build.props` and the projects that import a `.targets` file. Properties of CMake targets, files and folders are followed in the same way, and so is the text of a script that a build file writes and a command starts. When your project wraps `execute_process` or a download in its own CMake function, a call of that function is reported when its arguments decide what runs, where it runs or which options it gets.
 
@@ -134,7 +134,7 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - For a command that was there before, only on/off values, numbers and single words are looked at in its condition. If it waits for a file to exist or for a version such as `3.20`, nothing says that it can run now.
 - `find_package`, and `include` of a name that CMake looks up, can run code that is installed on your computer. Only a new folder to look in is reported, and not when it is below `/usr`, `/opt/homebrew` or `/opt/local`. A path that starts with a variable nothing here sets is not reported either.
 - `RunCommand` and other settings for `dotnet run` are left out, they do not build anything.
-- Of `.cs` files only the changed ones are opened, and only the lines that start with `#:` are read. A property that such a file takes from an unchanged one is not followed.
+- Of `.cs` files only the changed ones are opened, and only the lines that start with `#:` are read. A property that such a file takes from an unchanged one is not followed, and neither is a pattern such as `lib/**/*.cs` behind `#:include`.
 - Which target or scheme of Xcode somebody builds is not known, so a script phase counts in all of them. What Xcode only does when it starts or tests the finished program is left out, apart from the scripts and the debugger file of a scheme. Test plans are not read for the same reason. `Package.swift` is a program, and only the calls named above are read in it. Names are filled in with everything the manifest gives them, whatever the order. What a call does to a text is not worked out. The sources of plug-ins and macros are not read.
 - Shell or Python scripts are not read. When a build file writes one, its text is compared like the value of a variable.
 - `.ini` files of Unreal and Keil are not read. `BuildConfiguration.xml` is only seen when it is in the repository, and most people have theirs elsewhere.
@@ -150,30 +150,30 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/measured-light.webp"><img align="right" width="110" src="docs/images/art/measured-dark.webp" alt=""></picture>
 
-Nothing was built for this, only read. 71,088 commits from about one year of 621 public projects went through it, most of the projects in C++ or C#. 6,378 of the commits had a new or changed command, about one in 11.
+Nothing was built for this, only read. 73,020 commits from about one year of 648 public projects went through it, most of the projects in C++ or C#. 6,736 of the commits had a new or changed command, about one in 11.
 
-The projects came in 23 groups of 27. All but the first group were set aside and only used once that version was finished:
+The projects came in 24 groups of 27. All but the first group were set aside and only used once that version was finished:
 
-| | Twenty-first 27 (0.21.0) | Twenty-second 27 (0.22.0) | Twenty-third 27 (0.23.0) |
+| | Twenty-second 27 (0.22.0) | Twenty-third 27 (0.23.0) | Twenty-fourth 27 (0.24.0) |
 |---|---|---|---|
-| Commits that touch a build file | 2,257 | 4,711 | 3,666 |
-| Of those, commits with a new or changed command | 263 (11.7%) | 592 (12.6%) | 403 (11.0%) |
-| Findings | 604 | 3,227 | 985 |
-| Of 50 findings picked at random, commands or downloads that had changed | 49 | 48 | 48 |
+| Commits that touch a build file | 4,711 | 3,666 | 1,932 |
+| Of those, commits with a new or changed command | 592 (12.6%) | 403 (11.0%) | 358 (18.5%) |
+| Findings | 3,227 | 985 | 843 |
+| Of 50 findings picked at random, commands or downloads that had changed | 48 | 48 | 48 |
 
-Two projects have three quarters of the findings in the twenty-second group. In one commit each, one changed the build of all its libraries and the other brought hundreds of test scripts that start its programs. In all groups, between 39 and 50 of 50 were right, and most of the kinds that were wrong are fixed. That says nothing about whether anyone would have minded.
+Two projects have three quarters of the findings in the twenty-second group and two have half of those in the twenty-fourth. In the twenty-second one, in one commit each, one changed the build of all its libraries and the other brought hundreds of test scripts that start its programs. In all groups, between 39 and 50 of 50 were right, and most of the kinds that were wrong are fixed. That says nothing about whether anyone would have minded.
 
-Most of what 0.19.0 to 0.23.0 read for the first time, such as the projects of Code::Blocks, the settings of VS Code and the parts of the .NET SDK, brought two findings or none in that year. So nobody knows yet how often it is wrong there.
+Most of what 0.19.0 to 0.24.0 read for the first time, such as the projects of Code::Blocks, the settings of VS Code and the parts of the .NET SDK, brought two findings or none in that year. So nobody knows yet how often it is wrong there.
 
 ## What it misses
 
-`tests/misses.cpp` puts a new or changed command into the build files of a real project, one at a time and in memory only. On the twenty-third group that made 1,643 changes of 30 kinds. 1,573 were findings, 52 were new packages listed by name, and 16 were another folder for a command that only works on files. Two went unseen, and neither changes what the build runs: a variable that no command uses, and a folder that a second one further down replaces.
+`tests/misses.cpp` puts a new or changed command into the build files of a real project, one at a time and in memory only. On the twenty-fourth group that made 1,354 changes of 25 kinds. 1,325 were findings, 26 were new packages listed by name, and two were another folder for a command that only works on files. One went unseen and does not change what the build runs, a folder that a second one further down replaces.
 
-Those are plain changes. The same file has a list of 2,644 ways to hide a command. The program finds 2,507 of them, lists 124 without failing the check and says for nine that it could not read the file. Four are missed. They were written version by version, and each time the version before missed many of the new ones: 0.22.0 found none of the 161 that were written for 0.23.0. So somebody who looks for a 2,645th way will probably find one.
+Those are plain changes. The same file has a list of 2,717 ways to hide a command. The program finds 2,580 of them, lists 125 without failing the check and says for nine that it could not read the file. Three are missed. They were written version by version, and each time the version before missed many of the new ones: 0.23.0 found none of the 73 that are new in 0.24.0. So somebody who looks for a 2,718th way will probably find one.
 
 [docs/MEASURED.md](docs/MEASURED.md) has all groups, what was wrong in them, and which of the ways were tried with the real tools first.
 
-The tests pass on Linux, Windows and macOS. The measurements were made on Linux, and the action has only been tried on an Ubuntu runner, where it compiled the program. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page has not been tried yet. That is enough for Windows projects too, because the files are read and never built.
+The tests pass on Linux. Those of 0.23.0 also passed on Windows and macOS, this version has not been tried there yet. The measurements were made on Linux, and the action has only been tried on an Ubuntu runner, where it compiled the program. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page has not been tried yet. That is enough for Windows projects too, because the files are read and never built.
 
 ## Why build files
 

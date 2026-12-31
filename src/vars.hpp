@@ -40,12 +40,14 @@ public:
 
     void add(std::string_view name, std::string value, int line, Value::Scope scope = Value::Scope::file, bool more = false, const std::string& target = {});
     void add(const std::string& name, const Value& v) { values[key(name)].push_back(v); }
+    void insert(const std::string& name, const Value& v);  // in the order of the lines
     // The last value of this one belongs right behind the one before it
     void glue(std::string_view name) { if (auto it = values.find(key(name)); it != values.end()) it->second.back().glued = true; }
     // The last value of this one is what a command made of something, with the way behind " with "
     void work(std::string_view name) { if (auto it = values.find(key(name)); it != values.end()) it->second.back().worked = true; }
     const std::vector<Value>* find(std::string_view name) const;
     const Values& all() const { return values; }
+    size_t count() const { size_t n = 0; for (auto& [k, vs] : values) n += vs.size(); return n; }
     std::string key(std::string_view name) const;
 
     // Names used directly in the text. Nested ones like ${a${b}} give only the inner name.

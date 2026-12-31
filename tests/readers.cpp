@@ -758,6 +758,11 @@ static void namedArguments() {
     same(added("sample(a FILES a.cpp ${more})"), 0u, "a variable inside a list");
     same(added("set(more b.cpp TOOL other)\nsample(a FILES a.cpp ${more})"), 1u, "unless it brings the program along");
     same(added("sample(a ${more})"), 1u, "a variable that may hold a program");
+    // a tool that formats CMake files sorts such lists
+    same(changed("env_run(run x DEPENDS lib_b lib_a lib_c)", "env_run(run x DEPENDS lib_a lib_b lib_c)"), 0u, "the same libraries in another order");
+    same(changed("env_run(run x DEPENDS lib_b lib_a)", "env_run(run x DEPENDS lib_a evil)"), 1u, "another one among them");
+    same(changed("env_run(run x lib_b lib_a)", "env_run(run lib_a lib_b x)"), 1u, "arguments in another order");
+    same(changed("env_run(run DEPENDS -b -a)", "env_run(run DEPENDS -a -b)"), 1u, "options in another order");
     same(added("outer(a WITH other)"), 1u, "a program through two functions");
     same(added("env_run(other a)"), 1u, "a program behind cmake -E env");
     same(added("script(gen.py fast)"), 1u, "a script for an interpreter");
