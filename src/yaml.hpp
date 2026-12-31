@@ -7,6 +7,7 @@
 #include <cctype>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "text.hpp"
@@ -43,6 +44,7 @@ struct Yaml {
         }
         size_t i = 0;
         if (rows.empty()) return true;
+        last = rows.size();
         if (!block(i, rows[0].indent)) return false;
         if (i < rows.size()) { line = rows[i].line; return fail("a line that is not where it should be"); }
         return true;
@@ -56,6 +58,7 @@ struct Yaml {
     };
     std::vector<Row> rows = {};
     std::vector<std::string> raw = {};
+    size_t last = 0;  // the rows that are looked at end here
 
     bool fail(const char* e) { if (error.empty()) error = e; return false; }
     // without the comment and the blanks at the end
@@ -117,7 +120,7 @@ struct Yaml {
     // Everything from row i on that is at least this far to the right
     bool block(size_t& i, size_t indent) {
         if (path.size() > 100) return fail("more than 100 nested levels");
-        while (i < rows.size() && rows[i].indent == indent) {
+        while (i < last && rows[i].indent == indent) {
             const std::string t = rows[i].text;
             line = rows[i].line;
             if (t[0] == '\t') return fail("a tab in front of a line");
@@ -127,7 +130,7 @@ struct Yaml {
                 const size_t at = t.find_first_not_of(" \t", 1);
                 if (at == std::string::npos) {
                     ++i;
-                    if (i < rows.size() && rows[i].indent > indent && !block(i, rows[i].indent)) return false;
+                    if (i < last && rows[i].indent > indent && !block(i, rows[i].indent)) return false;
                 } else {
                     // what follows is a block of its own, a few letters further to the right
                     std::string k;
@@ -148,7 +151,7 @@ struct Yaml {
                 if (at == std::string::npos) {
                     ++i;
                     // a list may start right below the name
-                    if (i < rows.size() && (rows[i].indent > indent || (rows[i].indent == indent && item(rows[i].text)))) {
+                    if (i < last && (rows[i].indent > indent || (rows[i].indent == indent && item(rows[i].text)))) {
                         const size_t to = rows[i].indent;
                         if (to > indent ? !block(i, to) : !list(i, to)) return false;
                     }
@@ -156,16 +159,15 @@ struct Yaml {
                 path.pop_back();
             }
         }
-        return i >= rows.size() || rows[i].indent < indent || fail("a line that is not where it should be");
+        return i >= last || rows[i].indent < indent || fail("a line that is not where it should be");
     }
     // A list that is no further to the right than its name ends where the next name comes
     bool list(size_t& i, size_t indent) {
         size_t end = i;
-        while (end < rows.size() && (rows[end].indent > indent || (rows[end].indent == indent && item(rows[end].text)))) ++end;
-        std::vector<Row> rest(rows.begin() + static_cast<long>(end), rows.end());
-        rows.resize(end);
+        while (end < last && (rows[end].indent > indent || (rows[end].indent == indent && item(rows[end].text)))) ++end;
+        const size_t before = std::exchange(last, end);
         const bool good = block(i, indent);
-        rows.insert(rows.end(), rest.begin(), rest.end());
+        last = before;
         return good;
     }
     // The value behind a name or a dash, in row i
@@ -181,7 +183,7 @@ struct Yaml {
                 if (in != std::string::npos && in <= indent) break;
                 all += (all.empty() ? "" : std::string(1, join)) + (in == std::string::npos ? "" : raw[r].substr(in));
             }
-            while (i < rows.size() && static_cast<size_t>(rows[i].line) <= r) ++i;
+            while (i < last && static_cast<size_t>(rows[i].line) <= r) ++i;
             onString(path, all, at + 1);
             return true;
         }
@@ -189,8 +191,9 @@ struct Yaml {
             // it goes on until its bracket is closed
             size_t e = 0;
             ++i;
-            while (!closed(t)) {
-                if (i >= rows.size()) return fail("a bracket that is never closed");
+            Brackets open;
+            while (!open.closed(t)) {
+                if (i >= last) return fail("a bracket that is never closed");
                 t += " " + rows[i++].text;
             }
             if (!flow(t, e, at)) return false;
@@ -205,20 +208,24 @@ struct Yaml {
             onString(path, o, at);
             return true;
         }
-        for (++i; i < rows.size() && rows[i].indent > indent; ++i) t += " " + rows[i].text;
+        for (++i; i < last && rows[i].indent > indent; ++i) t += " " + rows[i].text;
         onString(path, t, at);
         return true;
     }
-    static bool closed(const std::string& t) {
+    // Are all brackets closed? Asked again when the text has grown, it goes on where it stopped.
+    struct Brackets {
         int depth = 0;
         char quote = 0;
-        for (size_t i = 0; i < t.size(); ++i) {
-            if (quote) { if (t[i] == '\\' && quote == '"') ++i; else if (t[i] == quote) quote = 0; }
-            else if (t[i] == '"' || t[i] == '\'') quote = t[i];
-            else depth += t[i] == '{' || t[i] == '[' ? 1 : t[i] == '}' || t[i] == ']' ? -1 : 0;
+        size_t i = 0;
+        bool closed(const std::string& t) {
+            for (; i < t.size(); ++i) {
+                if (quote) { if (t[i] == '\\' && quote == '"') ++i; else if (t[i] == quote) quote = 0; }
+                else if (t[i] == '"' || t[i] == '\'') quote = t[i];
+                else depth += t[i] == '{' || t[i] == '[' ? 1 : t[i] == '}' || t[i] == ']' ? -1 : 0;
+            }
+            return depth <= 0;
         }
-        return depth <= 0;
-    }
+    };
     bool flow(const std::string& t, size_t& i, int at) {
         auto blanks = [&] { while (i < t.size() && (t[i] == ' ' || t[i] == '\t')) ++i; };
         if (path.size() > 100) return fail("more than 100 nested levels");

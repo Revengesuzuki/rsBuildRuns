@@ -53,6 +53,7 @@ Extracted extractTasks(const std::string& text) {
     Extracted out;
     std::map<int, Task> tasks;  // -1: what stands outside of the list and counts for each of them
     const std::vector<int>* nth = nullptr;
+    size_t offered = 0;  // by the inputs, wherever they are asked for
     std::vector<std::pair<int, std::pair<std::string, int>>> waits;
     std::map<int, int> usual;
     out.vars = Vars(Vars::Style::editor);
@@ -178,7 +179,10 @@ Extracted extractTasks(const std::string& text) {
             if (!w.args.empty()) one += " " + w.args;
             // as the program it matters what is offered, and behind it when a shell would make more of it than a word
             for (auto& [k, in] : inputs) if (const size_t p = in.id.empty() || in.values.empty() ? std::string::npos : one.find("${input:" + in.id + "}"); p != std::string::npos)
-                if (p < program || in.values.find_first_of(" ;&|`$<>\n") != std::string::npos) one += " (" + in.values + ")";
+                if (p < program || in.values.find_first_of(" ;&|`$<>\n") != std::string::npos) {
+                    if ((offered += in.values.size()) > (16u << 20)) { out.cut = "what its inputs offer is too long to put into every task"; continue; }
+                    one += " (" + in.values + ")";
+                }
             if (!w.shell.empty()) one = w.shell + " " + one;
             if (w.folder != first.folder) one += " in " + w.folder;
             if (one == usual) continue;

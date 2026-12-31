@@ -160,7 +160,9 @@ bool KnownValues::fill(std::string& text, bool quotes) {
             if (!v) continue;
             std::string value = v->text;
             if (!quotes && value[0] == '"') if (const auto w = words(value); w.size() == 1) value = w[0];
-            for (size_t p = at; (p = text.find(how, p)) != std::string::npos; p += value.size()) text.replace(p, how.size(), value);
+            const size_t before = text.size();
+            if (over || !replaceIn(text, how, value, std::max(before, size_t{20000}), at)) { over = true; return any; }
+            if (text.size() > before && (grown += text.size() - before) > (64u << 20)) over = true;
             done = false;
             any = true;
             break;
@@ -206,7 +208,9 @@ void readAgain(Extracted& out, const std::string& open, const std::string& close
     for (size_t turn = 0; turn <= (most > KnownValues::front ? KnownValues::front + 2 : most); ++turn) {
         Extracted more;
         KnownValues in(known, turn, open, close);
-        if (!read(in, more)) { if (turn) break; continue; }
+        const bool changed = read(in, more);
+        if (in.over && out.cut.empty()) out.cut = "with the values of its variables filled in it is too long to follow";
+        if (!changed) { if (turn) break; continue; }
         // the same functions, or their numbers would mean others
         const bool same = more.functions.size() == out.functions.size();
         for (auto& c : more.commands) if ((same || c.function < 0) && had.insert(key(c)).second) {

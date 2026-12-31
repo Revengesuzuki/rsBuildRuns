@@ -722,25 +722,42 @@ Values Project::callers(int file, const Command& c) {
 std::string Project::unresolved(int file, const std::string& text, std::set<std::string>& done, const Function* fn) {
     const Vars& v = read(file).vars;
     const bool cm = typeOf(file) == FileType::cmake;
-    const auto names = namesIn(file, text);
-    if (v.nested(text) && names.size() == v.names(text).size()) return text;
-    for (auto& n : names) {
+    // one for each variable that is looked into, since a chain of them can be longer than the stack
+    struct Level {
+        std::vector<std::string> names;
+        size_t name = 0;                            // the next one
+        const std::vector<Value>* values = nullptr;  // of the one before it
+        size_t value = 0;
+    };
+    std::vector<Level> levels;
+    std::string found;
+    auto enter = [&](const std::string& t) {
+        auto names = namesIn(file, t);
+        if (v.nested(t) && names.size() == v.names(t).size()) found = t;
+        else levels.push_back({std::move(names)});
+    };
+    enter(text);
+    while (found.empty() && !levels.empty()) {
+        Level& l = levels.back();
+        if (l.values && l.value < l.values->size()) { enter((*l.values)[l.value++].text); continue; }
+        l.values = nullptr;
+        if (l.name >= l.names.size()) { levels.pop_back(); continue; }
+        const std::string& n = l.names[l.name++];
         const std::string k = v.key(n);
         if (!done.insert(k).second) continue;
-        const auto vs = lookup(file, k);
-        if (vs.empty()) {
-            if (startsWith(k, "ENV{")) continue;
-            if (cm ? cmakeOwn(k) : msbuildOwn(k)) continue;
-            if (fn) {
-                if (k == "ARGN" || k == "ARGV" || std::find(fn->params.begin(), fn->params.end(), k) != fn->params.end()) continue;
-                if (std::any_of(fn->parses.begin(), fn->parses.end(), [&](const Function::Parse& p) { return startsWith(k, p.prefix + "_"); })) continue;
-            }
-            return cm ? "${" + n + "}" : "$(" + n + ")";
+        const auto& vs = lookup(file, k);
+        if (!vs.empty()) { l.values = &vs; l.value = 0; continue; }
+        if (startsWith(k, "ENV{")) continue;
+        if (cm ? cmakeOwn(k) : msbuildOwn(k)) continue;
+        if (fn) {
+            if (k == "ARGN" || k == "ARGV" || std::find(fn->params.begin(), fn->params.end(), k) != fn->params.end()) continue;
+            if (std::any_of(fn->parses.begin(), fn->parses.end(), [&](const Function::Parse& p) { return startsWith(k, p.prefix + "_"); })) continue;
         }
-        for (auto& x : vs)
-            if (auto w = unresolved(file, x.text, done, fn); !w.empty()) return startsWith(w, "${PROPERTY/") ? "${" + n + "}" : w;
+        found = cm ? "${" + n + "}" : "$(" + n + ")";
     }
-    return "";
+    // a property has no name that somebody would know, the variable it came from has
+    for (; !levels.empty(); levels.pop_back()) if (levels.back().values && startsWith(found, "${PROPERTY/")) found = "${" + levels.back().names[levels.back().name - 1] + "}";
+    return found;
 }
 
 // The values a variable gets in this function, or else outside of every function
@@ -1066,7 +1083,7 @@ static bool workedOut(std::string& value, const std::string& how) {
     else if (op == "TRANSFORM" && w.size() > 2 && value.find_first_of(" ;") == std::string::npos) {
         if (w[1] == "APPEND") value += w[2];
         else if (w[1] == "PREPEND") value = w[2] + value;
-        else if (w[1] == "REPLACE" && w.size() > 3 && w[2].find_first_of("$^*+?()[]|\\") == std::string::npos && !w[2].empty()) for (size_t at = 0; (at = value.find(w[2], at)) != std::string::npos; at += w[3].size()) value.replace(at, w[2].size(), w[3]);
+        else if (w[1] == "REPLACE" && w.size() > 3 && w[2].find_first_of("$^*+?()[]|\\") == std::string::npos && !w[2].empty()) return replaceIn(value, w[2], w[3], 5000);
         else return false;
     }
     else return false;
@@ -1080,7 +1097,8 @@ static std::vector<std::string> replaced(const std::string& text) {
         std::string value = text.substr(0, join), by = text.substr(join + 11);
         if (by == "\"\"") by.clear();
         if (value.find('"') != std::string::npos || value.find(" with ") != std::string::npos || by.find('"') != std::string::npos) return {text};
-        for (size_t at = 0; (at = value.find_first_of(" ;", at)) != std::string::npos; at += by.size()) value.replace(at, 1, by);
+        std::replace(value.begin(), value.end(), ' ', ';');
+        if (!replaceIn(value, ";", by, 5000)) return {text};
         return {value};
     }
     const size_t with = text.find(" with "), to = text.rfind(" -> ");
@@ -1098,7 +1116,7 @@ static std::vector<std::string> replaced(const std::string& text) {
     std::string value = text.substr(0, with);
     const std::string what = text.substr(with + 6, to - with - 6), by = text.substr(to + 4);
     if (what.empty() || what.find_first_of(" $^*+?()[]|") != std::string::npos || value.find(' ') != std::string::npos) return {text};
-    for (size_t at = 0; (at = value.find(what, at)) != std::string::npos; at += by.size()) value.replace(at, what.size(), by);
+    if (!replaceIn(value, what, by, 5000)) return {text};
     // what a variable in it holds can have that part as well
     if (value.find('$') != std::string::npos) return {value, text};
     return {value};
@@ -1184,8 +1202,7 @@ std::set<std::string> Project::fill(int file, const std::string& text) {
             }
             for (auto& x : more) for (size_t i = 0; i < plain && values.size() < plain + 10; ++i) if (x != how && x.find(' ') == std::string::npos) {
                 std::string one = x;
-                for (size_t p = 0; (p = one.find(how, p)) != std::string::npos; p += values[i].size()) one.replace(p, how.size(), values[i]);
-                values.push_back(std::move(one));
+                if (replaceIn(one, how, values[i], 5000)) values.push_back(std::move(one));
             }
             for (auto& x : values) {
                 // the variables in front of "with JOIN" and "with X -> Y" come first
@@ -1359,7 +1376,10 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
     const Extracted& e = read(file);
     const Function* fn = c.function >= 0 ? &e.functions[static_cast<size_t>(c.function)] : nullptr;
     c.file = path(file);
-    c.values = behind(file, c.matters.empty() ? c.text : c.matters);
+    if (!cut(file)) c.values = behind(file, c.matters.empty() ? c.text : c.matters);
+    // each command keeps a copy of all that is behind it
+    for (auto& [n, vs] : c.values) for (auto& v : vs) kept += sizeof(Value) + v.text.size() + v.file.size();
+    if (kept > (256u << 20)) { over.insert(file); c.values.clear(); }
     if (c.cls == Command::Class::files) {
         bool plain = !e.vars.find("CMAKE_COMMAND");
         for (auto& [n, vs] : c.values)
@@ -1393,8 +1413,8 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         if (!plain) c.cls = Command::Class::run;
     }
     if (!c.folder.empty())
-        for (auto& [n, vs] : behind(file, c.folder)) c.values.emplace(n, vs);
-    behindNames(file, c);
+        if (!cut(file)) for (auto& [n, vs] : behind(file, c.folder)) c.values.emplace(n, vs);
+    if (!cut(file)) behindNames(file, c);
     // each target of Xcode has settings of its own
     if (!c.targets.empty()) for (auto it = c.values.begin(); it != c.values.end();) {
         auto& vs = it->second;

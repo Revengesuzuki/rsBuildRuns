@@ -75,23 +75,47 @@ static Listing earlier(const Listing& now, const std::vector<ChangedFile>& chang
     return l;
 }
 
-// Where a symbolic link leads, from the top of the repository, also through other links. Nothing when that is somewhere else.
+// Where a symbolic link leads, from the top of the repository, also through other links. Nothing when that is somewhere else or in a circle.
 static std::optional<std::string> leads(Git& git, const std::vector<Git::Entry>& links, const Git::Entry& link) {
-    auto next = [&](const Git::Entry& l) -> std::optional<std::string> {
-        const std::string to = git.blob(l.id);
-        if (to.empty() || to[0] == '/' || to[0] == '\\' || (to.size() > 1 && to[1] == ':')) return {};
-        const size_t slash = l.path.rfind('/');
-        return straight((slash == std::string::npos ? "" : l.path.substr(0, slash + 1)) + to);
+    // step by step as the system does it: .. behind a link goes up from where that link leads
+    std::vector<std::string> todo, at;  // todo: the next one last
+    auto put = [&](const std::string& path) {
+        size_t end = path.size();
+        for (size_t i = path.size() + 1; i--;) if (!i || path[i - 1] == '/' || path[i - 1] == '\\') {
+            if (end > i) todo.push_back(path.substr(i, end - i));
+            end = i ? i - 1 : 0;
+        }
     };
-    auto at = next(link);
-    for (int steps = 0; at && steps < 20; ++steps) {
-        if (*at == ".." || startsWith(*at, "../")) return {};
-        const auto l = std::find_if(links.begin(), links.end(), [&](const Git::Entry& e) { return *at == e.path || startsWith(*at, e.path + "/"); });
-        if (l == links.end()) return at;
-        const std::string rest = at->substr(l->path.size());
-        if (at = next(*l); at) at = straight(*at + rest);
+    auto enter = [&](const Git::Entry& l) {
+        const std::string to = git.blob(l.id);
+        if (to.empty() || to[0] == '/' || to[0] == '\\' || (to.size() > 1 && to[1] == ':')) return false;
+        put(to);
+        return true;
+    };
+    auto path = [&] {
+        std::string all;
+        for (auto& x : at) all += (all.empty() ? "" : "/") + x;
+        return all;
+    };
+    if (!enter(link)) return {};
+    for (size_t from = 0, slash; (slash = link.path.find('/', from)) != std::string::npos; from = slash + 1) at.push_back(link.path.substr(from, slash - from));
+    for (int steps = 0; !todo.empty();) {
+        const std::string one = todo.back();
+        todo.pop_back();
+        if (one == ".") continue;
+        if (one == "..") {
+            if (at.empty()) return {};
+            at.pop_back();
+            continue;
+        }
+        at.push_back(one);
+        const std::string here = path();
+        const auto l = std::lower_bound(links.begin(), links.end(), here, [](const Git::Entry& e, const std::string& p) { return e.path < p; });
+        if (l == links.end() || l->path != here) continue;
+        if (++steps > 40 || !enter(*l)) return {};
+        at.pop_back();
     }
-    return at;
+    return path();
 }
 
 // What lies behind a link that changed, under the names it gives to the files. False when there is nothing.
@@ -131,13 +155,22 @@ static Snapshot snapshot(Git& git, const Listing& files, ReadCache& cache, const
 }
 
 // Symbolic links. What lies behind a changed one is read under the names it gives to the files, when there was something else at that place before.
-static void follow(Git& git, const std::string& from, const std::string& to, const std::vector<ChangedFile>& changed, Listing& now, Listing& had, const std::vector<const ChangedFile*>& linked, std::vector<FileChange>& changes, std::vector<std::string>& others, std::vector<Unread>& unread, std::vector<std::string>& beyond) {
+static void follow(Git& git, const std::string& from, const std::string& to, const std::vector<ChangedFile>& changed, Listing& now, Listing& had, std::vector<const ChangedFile*> linked, std::vector<FileChange>& changes, std::vector<std::string>& others, std::vector<Unread>& unread, std::vector<std::string>& beyond) {
     auto below = [](const Listing& all, const std::string& p) {
         auto in = [&](const std::string& f) { return f == p || startsWith(f, p + "/"); };
         return std::any_of(all.build.begin(), all.build.end(), [&](const Git::Entry& e) { return in(e.path); }) || std::any_of(all.others->begin(), all.others->end(), in);
     };
-    std::set<std::string> was, is;
+    // one that did not change can lead somewhere else, when it goes through one that did
     std::set<std::string_view> done;
+    std::vector<ChangedFile> through;
+    if (!linked.empty()) {
+        for (auto* c : linked) done.insert(c->newPath);
+        for (auto& l : now.links) if (!done.count(l.path)) try {
+            if (leads(git, now.links, l) != leads(git, had.links, l)) through.push_back({l.mode, l.mode, l.id, l.id, 'M', l.path, l.path});
+        } catch (const GitError&) {}  // said below
+        for (auto& c : through) linked.push_back(&c);
+    }
+    std::set<std::string> was, is;
     std::vector<std::pair<const ChangedFile*, std::string>> leading;
     for (auto* c : linked) {
         done.insert(c->newPath);
@@ -149,7 +182,7 @@ static void follow(Git& git, const std::string& from, const std::string& to, con
         if (c->newMode != "120000") continue;
         try {
             if (const auto at = leads(git, now.links, {c->newMode, c->newId, c->newPath})) leading.emplace_back(c, *at);
-            else unread.push_back({c->newPath, 0, "a symbolic link that leads out of the repository"});
+            else unread.push_back({c->newPath, 0, "a symbolic link that leads out of the repository, or in a circle"});
         } catch (const GitError&) { unread.push_back({c->newPath, 0, "a symbolic link that this partial clone does not have"}); }
     }
     for (auto& [c, at] : leading) {
@@ -159,7 +192,7 @@ static void follow(Git& git, const std::string& from, const std::string& to, con
         if (!any) {
             if (buildFile(c->newPath)) unread.push_back({c->newPath, 0, "a symbolic link to something that is not in the repository"});
             else beyond.push_back(c->newPath + " is a symbolic link to " + at + ", which is not in the repository");
-        } else if (names.count(c->newPath) || !was.empty() || below(had, c->newPath)) {
+        } else if (names.count(c->newPath) || c->oldMode == "120000" || std::any_of(names.begin(), names.end(), [&](const std::string& n) { return was.count(n) > 0; }) || below(had, c->newPath)) {
             now = std::move(with);
             is.insert(names.begin(), names.end());
         } else if (builds) beyond.push_back(c->newPath + " is a new symbolic link to " + (at.empty() ? "the top folder" : at) + ". The build files there were read under their own names only");

@@ -14,6 +14,7 @@
 #include <string_view>
 
 #include "text.hpp"
+#include "xml.hpp"
 
 static constexpr struct {
     std::string_view tail;
@@ -93,13 +94,13 @@ bool unreadName(const std::string& path) {
 
 // Is <Project> the outermost element?
 static bool isProject(const std::string& text) {
-    size_t at = text.find('<');
-    while (at != std::string::npos && at + 1 < text.size() && (text[at + 1] == '?' || text[at + 1] == '!')) {
-        const bool comment = text.compare(at, 4, "<!--") == 0;
-        at = text.find(comment ? "-->" : ">", at);
-        if (at != std::string::npos) at = text.find('<', at);
-    }
-    return at != std::string::npos && lower(text.substr(at, 8)) == "<project" && at + 8 < text.size() && std::string(" \t\r\n/>").find(text[at + 8]) != std::string::npos;
+    if (text.find('<') == std::string::npos) return false;
+    const XmlResult x = parseXml(text);
+    if (x.error.empty()) return std::any_of(x.root.kids.begin(), x.root.kids.end(), [](const XmlNode& k) { return k.is("Project"); });
+    // one that cannot be read may still be meant as one
+    const std::string l = lower(text);
+    for (size_t at = 0; (at = l.find("<project", at)) != std::string::npos; ++at) if (at + 8 < l.size() && std::string(" \t\r\n/>").find(l[at + 8]) != std::string::npos) return true;
+    return false;
 }
 
 Extracted extract(const std::string& path, const std::string& raw) {
@@ -200,9 +201,10 @@ std::vector<ValueChange> valueChanges(const Values& was, const Values& now, bool
         if (inBoth && (!a || !b)) continue;
         ValueChange c{b ? b->front().name : a->front().name, "", 0, "", ""};
         for (auto& t : ta) if (!tb.count(t)) c.before += (c.before.empty() ? "" : " | ") + t;
+        std::set<std::string_view> said;
         if (b) for (auto& x : *b) if (!ta.count(x.text)) {
             if (!c.line) { c.line = x.line; c.file = x.file; }
-            if ((" | " + c.after + " | ").find(" | " + x.text + " | ") == std::string::npos) c.after += (c.after.empty() ? "" : " | ") + x.text;
+            if (said.insert(x.text).second) c.after += (c.after.empty() ? "" : " | ") + x.text;
         }
         // one of several values went away, nothing new can run
         if (!c.line && !tb.empty()) continue;
@@ -600,6 +602,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         if (!unrelated(before, ch.before) || !unrelated(after, ch.after)) ++rep.buildFiles;
         if (ch.after.empty()) continue;
         for (auto& f : good.files) {
+            if (f.path == ch.after && f.read->error.empty() && !f.read->cut.empty()) rep.unread.push_back({f.path, 0, f.read->cut});
             if (f.path != ch.after || (f.read->error.empty() && !f.read->notScript)) continue;
             bad.insert(f.path);
             if (f.read->notScript) rep.beyond.push_back(f.path + (fileType(f.path) == FileType::vcpkg ? " is a template, vcpkg could not read it either" : " is a template for another kind of file, not a CMake script"));
@@ -684,6 +687,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         below(p.old < 0 ? nullptr : &was, p.old);
         pairs.push_back(std::move(p));
     }
+    for (auto& p : pairs) if (now.cut(p.file) || (p.old >= 0 && was.cut(p.old))) rep.unread.push_back({now.path(p.file), 0, "there is more behind the variables of its commands than can be compared"});
     // files that are gone, for what moved out of them
     for (auto& ch : changes) {
         if (!ch.after.empty() || ch.before.empty()) continue;
@@ -710,11 +714,17 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     };
 
     std::set<std::string> fresh;  // commands reported anyway
+    size_t pairsLeft = 2000000;   // how many commands are still compared word by word
     for (auto& p : pairs) {
         std::map<std::string, std::map<std::string, const Command*>> old;  // with the conditions around them
         std::set<std::string> here, said;
         for (auto& c : p.was) old[key(c)].emplace(c.condition, &c);
         for (auto& c : p.now) here.insert(key(c));
+        std::map<std::string, std::vector<const Command*>> written, left;  // by kind and text, and those that are gone by their kind
+        for (auto& c : p.was) {
+            written[c.kind + '\x1f' + shownText(c)].push_back(&c);
+            if (!here.count(key(c))) left[c.kind].push_back(&c);
+        }
         for (auto& c : p.now) {
             const std::string k = key(c);
             if (auto o = old.find(k); o != old.end()) {
@@ -761,11 +771,10 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
             Finding f;
             const Command* same = nullptr;
             bool rewrite = false, less = false;
-            for (auto& o : p.was) {
-                if (o.kind != c.kind || shownText(o) != shownText(c)) continue;
-                if (o.folder == c.folder) { same = &o; break; }
+            if (const auto all = written.find(c.kind + '\x1f' + shownText(c)); all != written.end()) for (auto* o : all->second) {
+                if (o->folder == c.folder) { same = o; break; }
                 // one that is still there did not change its folder, this is another one
-                if (!here.count(key(o))) same = &o;
+                if (!here.count(key(*o))) same = o;
             }
             if (same) {
                 f.sameText = true;
@@ -789,16 +798,20 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
             } else {
                 double best = 0.5;
                 const Command* before = nullptr;
-                for (auto& o : p.was) {
-                    if (o.kind != c.kind || here.count(key(o))) continue;
-                    if (const double l = likeness(o, c); l >= best) { best = l; before = &o; }
+                // with this many the command counts as new, and nothing is said about the one it replaces
+                if (const auto all = left.find(c.kind); all != left.end() && all->second.size() <= pairsLeft) {
+                    pairsLeft -= all->second.size();
+                    for (auto* o : all->second) if (const double l = likeness(*o, c); l >= best) { best = l; before = o; }
                 }
                 if (before) {
                     f.was = before->text;
                     f.changes = valueChanges(*before, c);
                     less = narrower(*before, c) || sorted(*before, c);
+                    // that says nothing about a value which changed as well
+                    const bool other = less && std::any_of(f.changes.begin(), f.changes.end(), [](const ValueChange& v) { return !v.after.empty(); });
+                    less = less && !other;
                     rewrite = plainRewrite(*before, c) && std::all_of(f.changes.begin(), f.changes.end(), [&](const ValueChange& v) { return plainChange(v, own); });
-                    if (!rewrite) f.changes.clear();
+                    if (!rewrite && !other) f.changes.clear();
                 }
             }
             f.command = c;

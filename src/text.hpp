@@ -24,6 +24,9 @@ size_t longestPadding(std::string_view s);
 // UTF-8 text without its byte order mark. UTF-16 is converted. Nothing for binary data.
 std::optional<std::string> decode(const std::string& raw);
 
+// Puts one text in the place of another, everywhere from this place on. False, and nothing changed, when the result would be longer than most.
+bool replaceIn(std::string& text, std::string_view what, std::string_view by, size_t most, size_t from = 0);
+
 // Control characters, bidi marks and zero-width characters written out as \x1B or \u202E.
 std::string printable(std::string_view s, bool keepNewlines = false);
 
