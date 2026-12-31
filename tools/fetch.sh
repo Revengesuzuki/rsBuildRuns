@@ -27,4 +27,5 @@ file=$folder/$name
 curl --fail --silent --show-error --location --proto '=https,file' --proto-redir '=https' --retry 2 --max-time 60 --output "$file" "$from/$name" || none "$name could not be downloaded"
 [ "$(sha256 < "$file")" = "$want" ] || { rm "$file"; none "$name is not the file that was published"; }
 (cd "$folder" && tar -xzf "$name")  # tar takes the D: of a Windows path for a host name
-"$folder/rsbuildruns" --version || none "$name does not run here"
+# nor may it stay there, where the action would take it for the one it compiles
+"$folder/rsbuildruns" --version || { rm -f "$folder/rsbuildruns" "$folder/rsbuildruns.exe"; none "$name does not run here"; }
