@@ -16,7 +16,9 @@ cmake/ssl.cmake:7  FetchContent_Declare, a variable in it changed
 
 The second one is easy to miss by eye. The download line was not touched. A version number five lines above it was, and the build now fetches a different archive.
 
-rsBuildRuns tells you that a command is new. It does not tell you whether the command is safe. You still have to read it, but there is less to read.
+Before you build a project for the first time, `rsbuildruns --folder` lists everything its build files would run, and when.
+
+rsBuildRuns tells you that a command is there. It does not tell you whether the command is safe. You still have to read it, but there is less to read.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. A pull request touches your build files. rsBuildRuns compares the two commits. You see what the build would now run or download."></picture>
 
@@ -37,12 +39,48 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v0.25.3
+      - uses: Revengesuzuki/rsBuildRuns@v1.0.0
 ```
 
 New commands show up in the job summary and on the changed lines, and the step fails so that somebody looks. GitHub shows no more than ten errors for each step on the lines. With `report-only: true` it lists them and passes, unless a file could not be read. On events other than `pull_request`, set `base` and `head` yourself.
 
 The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it can download a finished program and check it against the SHA-256 in `downloads.txt`. When it cannot be fetched or is another file, the action compiles the program, which takes about half a minute on Ubuntu. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
+
+## Before the first build
+
+A project you downloaded can start a program when you build it, and sometimes as soon as you open it. `--folder` reads the files as they lie there, so an unpacked ZIP is enough, and it starts nothing. Look before you open the folder in an editor.
+
+```console
+$ rsbuildruns --folder scanner-main
+Can run as soon as an editor opens the project, or git looks at it, before any build:
+
+.vscode/tasks.json:7  task that starts when the folder is opened
+    node .vscode/prepare.js
+
+Runs when CMake configures the project or its packages are fetched. Many editors do that by themselves once it is open:
+
+CMakeLists.txt:3  FetchContent_Declare
+    URL https://example.com/json.tar.xz
+  note: no hash to check it against
+
+Runs when the project is built:
+
+app/Scanner.vcxproj:4  PreBuildEvent
+    powershell -File tools\stamp.ps1
+
+Runs only when somebody asks for it, such as a target, a function or a script that nothing else here names, a task, or an installation:
+
+CMakeLists.txt:5  add_custom_target
+    clang-format -i src/main.cpp
+
+4 commands and settings, 1 of them a download, in 3 build files.
+```
+
+Settings that pick a compiler, a launcher or a folder come last. The settings and hooks of git in the folder are listed as well, because an archive can bring a `.git` of its own, and so are the names of the packages it asks for.
+
+Most projects run something, so a list is no bad sign. In 41 projects that were tried it had between none and 257 entries, in half of them no more than 16. The first part was empty in 33.
+
+For C# it knows which targets an editor starts by itself. That was compared with what the .NET SDK 10 ran in 25 projects made at random, with 900 targets: all 255 that ran were listed as such, and so were 50 that did not run. For C++ projects of Visual Studio nobody has tried that, so there only `InitialTargets` counts. For CMake, 30 projects were configured and what they started then was compared with the list. Of 54 commands, 52 were on it and two only copied or linked a file, which is counted below the list.
 
 ## On your computer
 
@@ -58,12 +96,12 @@ build/rsbuildruns main...their-branch
 
 With Visual Studio the program is `build\Release\rsbuildruns.exe`, after `cmake --build build --config Release`. Git is only looked for in the folders of `PATH`.
 
-`main...their-branch` starts from the commit where the two went apart, as a pull request does. `rsbuildruns old new` compares two commits as they are. `-C` picks another folder, and `--format json` is for scripts.
+`main...their-branch` starts from the commit where the two went apart, as a pull request does. `rsbuildruns old new` compares two commits as they are. `-C` picks another folder, and `--format json` is for scripts. With `--folder` git is not needed.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | No new command in the build files that changed |
-| 1 | There are new or changed commands, also when a file could not be read as well |
+| 0 | No new command in the build files that changed, or none at all with `--folder` |
+| 1 | There are new or changed commands, or any with `--folder`, also when a file could not be read as well |
 | 2 | Something could not be checked: a file that does not parse, a commit this clone does not have |
 
 A build file that cannot be read never counts as clean. Templates that are no scripts are only named. Neither does a symbolic link that leads out of the repository. Behind one that leads to another place in it, the build files and scripts are compared like those that were there before.
@@ -72,7 +110,7 @@ A build file that cannot be read never counts as clean. Templates that are no sc
 
 ## Where it looks
 
-**MSBuild** (`.vcxproj`, `.csproj`, `.vbproj`, `.fsproj`, `.proj` and any other ending with `proj` when the file is a `<Project>`, `.props`, `.targets`, `.vcxitems`, `.projitems`, `packages.config`, `nuget.config`, `global.json`, `dotnet-tools.json`, `packages.lock.json`, `Directory.Build.rsp`, `MSBuild.rsp`, publish profiles, the `.user` file next to a project, a changed `.cs` file with `#:` lines in front of its code, and the older `.vcproj`, `.vsprops` and `.vdproj`): build events, `Exec`, custom build steps, NMake command lines, `DownloadFile`, inline tasks, task assemblies, loggers, analyzers, also those that the build makes itself, package sources and the packages that have to come from each of them, imports from the network or from a path outside the repository, a `ProjectReference` that leads outside, folders that packages are taken from, and properties that swap the compiler or another tool or name a file that the SDK imports, also when a task sets them or another project is built with them, straight, through a property of their own or through a list. A folder or a name that `Replace`, `Substring`, `Combine` or another property function puts together is worked out where that is possible. Logs and results of MSBuild that an option writes to such a place. A project that `MSBuild.rsp` names, because it is built when the command line names none. An assembly that the .NET SDK loads for its own tasks, or the folder in front of every import from a package, when a property names another one. Packages that take the place of parts of the SDK, such as its compiler for native code. A project that a task rewrites before it is built, and an assembly beside the code of an inline task or for a check of the build. A package source whose certificate is not checked, one without encryption that is allowed, a proxy, a signature that is trusted or the place packages are sent to in `nuget.config`. Files that a target writes, copies or unpacks into the home folder or among the hooks of git, and project files that it writes under a name from a property. A product, its documentation or a file that is copied beside it, when the folder or the name leads to such a place, and a target that deletes something in the home folder. The same goes for files that other tasks write, such as `Csc`, and for `CopyFileToFolders` of a C++ project. The compiler, the linker and other tools that the .NET SDK starts to make native code, options for them that a shell would run, steps for the trimmer, and a startup hook in a `RuntimeHostConfigurationOption`. A library that the build starts to register it, text templates that run in every build, command lines of NASM and other build customizations, tools in the folders of the compiler or the SDK for Windows when a property names another one, events on another computer, the commands of a project for JavaScript, and extensions and tools of WiX. The program that the .NET SDK copies under the name of the project, when a property names another one. A file or folder that takes the place of a part of the .NET SDK, such as the targets for Razor, WebAssembly, F# or publishing, the analyzers that come with .NET, or another name for `Directory.Build.targets`. SDK packages that are not Microsoft's, also when only `global.json` gives them another version, and an SDK that `global.json` takes from a folder. A .NET tool in `dotnet-tools.json` that is new or has another version, when a build file starts it. The `#:property`, `#:sdk`, `#:package` and `#:project` lines of a C# file that .NET 10 builds without a project mean the same as in a project.
+**MSBuild** (`.vcxproj`, `.csproj`, `.vbproj`, `.fsproj`, `.proj` and any other ending with `proj` when the file is a `<Project>`, `.props`, `.targets`, `.vcxitems`, `.projitems`, `packages.config`, `nuget.config`, `global.json`, `dotnet-tools.json`, `packages.lock.json`, `Directory.Build.rsp`, `MSBuild.rsp`, publish profiles, the `.user` file next to a project, a changed `.cs` file with `#:` lines in front of its code, and the older `.vcproj`, `.vsprops` and `.vdproj`): build events, `Exec`, custom build steps, NMake command lines, `DownloadFile`, inline tasks, task assemblies, loggers, type libraries in a `COMFileReference`, analyzers, also those that the build makes itself, package sources and the packages that have to come from each of them, imports from the network or from a path outside the repository, a `ProjectReference` that leads outside, folders that packages are taken from, and properties that swap the compiler or another tool or name a file that the SDK imports, also when a task sets them or another project is built with them, straight, through a property of their own or through a list. A folder or a name that `Replace`, `Substring`, `Combine` or another property function puts together is worked out where that is possible. Logs and results of MSBuild that an option writes to such a place. A project that `MSBuild.rsp` names, because it is built when the command line names none. An assembly that the .NET SDK loads for its own tasks, or the folder in front of every import from a package, when a property names another one. Packages that take the place of parts of the SDK, such as its compiler for native code. A project that a task rewrites before it is built, and an assembly beside the code of an inline task or for a check of the build. A package source whose certificate is not checked, one without encryption that is allowed, a proxy, a signature that is trusted or the place packages are sent to in `nuget.config`. Files that a target writes, copies or unpacks into the home folder or among the hooks of git, and project files that it writes under a name from a property. A product, its documentation or a file that is copied beside it, when the folder or the name leads to such a place, and a target that deletes something in the home folder. The same goes for files that other tasks write, such as `Csc`, and for `CopyFileToFolders` of a C++ project. The compiler, the linker and other tools that the .NET SDK starts to make native code, options for them that a shell would run, steps for the trimmer, and a startup hook in a `RuntimeHostConfigurationOption`. A library that the build starts to register it, text templates that run in every build, command lines of NASM and other build customizations, tools in the folders of the compiler or the SDK for Windows when a property names another one, events on another computer, the commands of a project for JavaScript, and extensions and tools of WiX. The program that the .NET SDK copies under the name of the project, when a property names another one. A file or folder that takes the place of a part of the .NET SDK, such as the targets for Razor, WebAssembly, F# or publishing, the analyzers that come with .NET, or another name for `Directory.Build.targets`. SDK packages that are not Microsoft's, also when only `global.json` gives them another version, and an SDK that `global.json` takes from a folder. A .NET tool in `dotnet-tools.json` that is new or has another version, when a build file starts it. The `#:property`, `#:sdk`, `#:package` and `#:project` lines of a C# file that .NET 10 builds without a project mean the same as in a project.
 
 **Solutions** (`.sln`, `.slnx`, `.slnf`): projects outside the repository, projects in a file whose name does not say that it is one, and a filter for a solution that is outside.
 
@@ -134,6 +172,7 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - It does not work out which branch of an `if` is taken. A variable set in three places has three possible values, and a change to any of them is reported.
 - When the word for an operation or a part of a name comes from a variable with more than seven different values, the first five and the last two are tried. A path or the name of a setting that is put together from variables is tried in up to 200 ways.
 - A second copy of a command that is already in the same file is not reported.
+- `--folder` says when something runs as far as the files tell. Whether a condition holds is not worked out, and a command under "only when somebody asks" can still run when something asks for it in a way that is not read here. The `.suo` file in which Visual Studio keeps the state of a solution can start code when the solution is opened. It is named and not read.
 - A changed script is only noticed when the command names it. What the script itself starts is not followed. Of a program that the build makes and runs, its own source files and those of the libraries in it are listed. What `file(GLOB)` puts into a library is not known here. For a C# project, the files in its folder are taken to be its sources.
 - Commands that come with a NuGet package, a fetched project or a submodule are not read. A `packages.lock.json` that is new is compared with nothing. Another version of the .NET SDK in `global.json` is not mentioned.
 - A .NET tool that only a script starts is listed, not counted, because the script is not read.
@@ -175,7 +214,7 @@ Most of what 0.19.0 to 0.24.0 read for the first time, such as the projects of C
 
 `tests/misses.cpp` puts a new or changed command into the build files of a real project, one at a time and in memory only. On the twenty-fourth group that made 1,354 changes of 25 kinds. 1,325 were findings, 26 were new packages listed by name, and two were another folder for a command that only works on files. One went unseen and does not change what the build runs, a folder that a second one further down replaces.
 
-Those are plain changes. The same file has a list of 2,726 ways to hide a command. The program finds 2,589 of them, lists 125 without failing the check and says for nine that it could not read the file. Three are missed. They were written version by version, and each time the version before missed many of the new ones: 0.23.0 found none of the 73 that are new in 0.24.0. So somebody who looks for a 2,727th way will probably find one.
+Those are plain changes. The same file has a list of 2,727 ways to hide a command. The program finds 2,590 of them, lists 125 without failing the check and says for nine that it could not read the file. Three are missed. They were written version by version, and each time the version before missed many of the new ones: 0.23.0 found none of the 73 that are new in 0.24.0. So somebody who looks for a 2,728th way will probably find one.
 
 [docs/MEASURED.md](docs/MEASURED.md) has all groups, what was wrong in them, and which of the ways were tried with the real tools first.
 
@@ -183,7 +222,7 @@ The tests of 0.25.3 pass on Linux, Windows and macOS. The measurements were made
 
 ## Why build files
 
-In June 2025 Trend Micro described [a campaign it links to at least 76 GitHub accounts](https://www.trendaisecurity.com/en/resources-insights/trendai-security-blog/water-curse). The repositories looked like useful tools, and the harmful command sat in the `PreBuildEvent` of a Visual Studio project. Sophos counted [111 repositories using the same trick](https://www.sophos.com/en-us/blog/the-strange-tale-of-ischhfd83-when-cybercriminals-eat-their-own) that month. Those were whole repositories built to deceive, not pull requests. A pull request can put the same line into a project you already trust, and that is the case rsBuildRuns is for.
+In June 2025 Trend Micro described [a campaign it links to at least 76 GitHub accounts](https://www.trendaisecurity.com/en/resources-insights/trendai-security-blog/water-curse). The repositories looked like useful tools, and the harmful command sat in the `PreBuildEvent` of a Visual Studio project. Sophos counted [111 repositories using the same trick](https://www.sophos.com/en-us/blog/the-strange-tale-of-ischhfd83-when-cybercriminals-eat-their-own) that month. Those were whole repositories built to deceive, which is what `--folder` is for. A pull request can put the same line into a project you already trust, and there the comparison of two commits shows it.
 
 ## License
 

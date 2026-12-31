@@ -2,6 +2,22 @@
 
 Older versions are described on the [release page](https://github.com/Revengesuzuki/rsBuildRuns/releases).
 
+## 1.0.0
+
+`rsbuildruns --folder <folder>` lists everything that the build files of a project run or download, for a project that you want to build for the first time. Until now the program could only say what is new between two commits.
+
+- It needs no git and no history. The files are read as they lie there, and nothing is started.
+- The list is in the order in which things run: as soon as an editor opens the project, when it is configured, when it is built, and only when somebody asks. Settings that pick a tool come last.
+- It lists the settings and hooks of git that start a program, in `.git` and in any other repository among the files.
+- `--format json` has the same with a field `when`.
+
+Also new, for both ways to use it:
+
+- A type library in a `COMFileReference` is reported, because Windows loads it when the project is opened or built.
+- A `.suo` file of Visual Studio is named when it is new.
+- Files behind a symbolic link that only count as build files under the name of the link are read.
+- A line break in an argument is written out in error messages, so that it cannot start a line with `::` in the log of GitHub.
+
 ## 0.25.3, 31 December 2026
 
 - The files of a commit can look like a repository of their own, with `HEAD`, `objects` and settings. When `-C` or `working-directory` named a folder with such files, git read that one instead, and the report could say that nothing was new. The program now stops with exit code 2, and the action does not let git use such a folder. The top folder of a checkout, which is the default, was never affected. Everybody who sets `working-directory` to a folder further down should update.

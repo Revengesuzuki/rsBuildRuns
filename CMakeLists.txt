@@ -3,7 +3,7 @@
 # Additional terms: see NOTICE
 
 cmake_minimum_required(VERSION 3.20)
-project(rsBuildRuns VERSION 0.25.3 LANGUAGES CXX)
+project(rsBuildRuns VERSION 1.0.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
@@ -15,6 +15,7 @@ add_library(buildruns STATIC
     src/compare.cpp
     src/csharp.cpp
     src/dotnettools.cpp
+    src/folder.cpp
     src/git.cpp
     src/globaljson.cpp
     src/limits.cpp
@@ -29,6 +30,7 @@ add_library(buildruns STATIC
     src/tasks.cpp
     src/older.cpp
     src/vars.cpp
+    src/when.cpp
     src/xcode.cpp
     src/xml.cpp)
 target_include_directories(buildruns PUBLIC src)
