@@ -1417,6 +1417,25 @@ static void whenItRuns() {
     same(times({{"CMakeLists.txt", "function(f x)\n  execute_process(COMMAND ${x})\nendfunction()\nf(a)\n"}}), "cc", "and one that is called");
     same(times({{"CMakeLists.txt", "function(f x)\n  add_custom_command(OUTPUT y COMMAND ${x})\nendfunction()\nf(a)\n"}}), "bb", "one with a step of the build in it");
     same(times({{"a.cmake", "execute_process(COMMAND a)\n"}, {"b.cmake", "execute_process(COMMAND b)\n"}, {"FindC.cmake", "execute_process(COMMAND c)\n"}, {"CMakeLists.txt", "include(b.cmake)\n"}}), "cac", "scripts that are included or not");
+    // a script that is brought in without its whole name in an include()
+    auto script = [](const std::string& name, const std::string& top) { return Files{{name, "execute_process(COMMAND a)\n"}, {"CMakeLists.txt", "project(x)\n" + top}}; };
+    same(times({{"CMakePresets.json", "{\"version\":3,\"configurePresets\":[{\"name\":\"a\",\"toolchainFile\":\"t.cmake\"}]}"}, {"t.cmake", "execute_process(COMMAND a)\n"}}), "cc", "a toolchain in a preset");
+    same(times(script("t.cmake", "set(CMAKE_TOOLCHAIN_FILE ${CMAKE_SOURCE_DIR}/t.cmake)\n")), "sc", "one in a variable");
+    same(times(script("p.cmake", "set(CMAKE_PROJECT_INCLUDE p.cmake)\n")), "sc", "one that project() includes");
+    same(times(script("m/e.cmake", "file(GLOB all m/*.cmake)\nforeach(f ${all})\n  include(${f})\nendforeach()\n")), "c", "all scripts of a folder");
+    same(times(script("m/x-a.cmake", "foreach(m a b)\n  include(m/x-${m}.cmake)\nendforeach()\n")), "c", "a part of the name in a loop");
+    same(times(script("m/y-a.cmake", "foreach(m a b)\n  include(m/x-${m}.cmake)\nendforeach()\n")), "a", "another name");
+    same(times(script("m/CMakeDetermineFOOCompiler.cmake", "enable_language(FOO)\n")), "c", "what CMake looks for by itself");
+    same(times(script("a-config-version.cmake", "")), "c", "the version of a package");
+    same(times(script("z.cmake", "execute_process(COMMAND ${CMAKE_COMMAND} -P z.cmake)\n")), "cc", "a script that a command starts");
+    same(times(script("z.cmake", "add_custom_target(q ALL COMMAND ${CMAKE_COMMAND} -P z.cmake)\n")), "bb", "in the build");
+    same(times(script("z.cmake", "set(s z.cmake)\nadd_custom_target(q COMMAND ${CMAKE_COMMAND} -P ${s})\n")), "aa", "only when somebody asks");
+    auto function = [](const std::string& name, const std::string& more) { return Files{{"CMakeLists.txt", "function(" + name + ")\n  execute_process(COMMAND a)\nendfunction()\n" + more}}; };
+    same(times(function("Message", "message(x)\n")), "c", "a function in the place of a command of CMake");
+    same(times(function("f", "variable_watch(V f)\n")), "cc", "one that a variable calls");
+    same(times(target("BeforeTargets='CoreCompile' Condition=\"'$(DesignTimeBuild)' != 'x'\"")), "o", "a condition that only looks as if it stays out");
+    same(times(target("BeforeTargets='CoreCompile' Condition=\"'$(DesignTimeBuild)' != 'true' or '1' == '1'\"")), "o", "another one");
+    same(times(target("BeforeTargets='CoreCompile' Condition=\" $(DesignTimeBuild) != True and '$(A)' == ''\"")), "b", "without quotes");
     same(found(diff("a.csproj", "<Project/>", "<Project><ItemGroup>\n<COMFileReference Include='files\\a.tlb'/></ItemGroup></Project>")), "2 COMFileReference | files\\a.tlb\n", "a type library");
 
     auto git = [](const std::string& t) {
@@ -1427,6 +1446,13 @@ static void whenItRuns() {
     same(git("[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.invalid/a\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n"), "", "what a clone has");
     same(git("[Core] FSMonitor=\"a \\\"b\\\"\" ; more\n# [x]\n[diff \"q \\\"r\"]\n  textconv = c \\\n  d\n  external\n[core]\nfsmonitor = true\n"), "1 core.FSMonitor | a \"b\"\n4 diff.q \"r.textconv | c d\n", "the ways to write it");
     same(git("[filter.x]\nclean=a\n[alias]\nst=status\nx=!a\n[remote \"o\"]\nurl=ext::sh -c a\n[include]\npath=../b\n[includeIf \"gitdir:x\"]\r\npath=c\r\n"), "2 filter.x.clean | a\n5 alias.x | !a\n7 remote.o.url | ext::sh -c a\n9 include.path | ../b\n11 includeif.gitdir:x.path | c\n", "more of them");
+    same(git("\xEF\xBB\xBF[core]\nfsmonitor=a\n"), "2 core.fsmonitor | a\n", "a mark in front of the text");
+    same(git("[a][core]fsmonitor=a\n"), "1 core.fsmonitor | a\n", "two names in a line");
+    same(git("[filter.x \"y\"]\nclean=a\n"), "2 filter.x.y.clean | a\n", "a part of the name in front of the quotes");
+    same(git("[core]\r\nfsmonitor = false\r\n[core]\nfsmonitor = false  # a\nfsmonitor = \"a \" \n[pager]\nlog=false \t\n"), "5 core.fsmonitor | a\n", "blanks and comments behind a value");
+    same(git("[tar \"x\"]\ncommand=a\n[lfs \"customtransfer.x\"]\npath=b\n[url \"ext::sh -c c\"]\ninsteadOf=https://\n[sendemail]\nsmtpServer=/d\ntoCmd=e\n[imap]\ntunnel=f\n[guitool \"x\"]\ncmd=g\n[submodule \"x\"]\nurl=ext::h\n[branch \"m\"]\nremote=ext::i\n[protocol \"ext\"]\nallow=always\n"),
+        "2 tar.x.command | a\n4 lfs.customtransfer.x.path | b\n6 url.ext::sh -c c.insteadOf | https://\n8 sendemail.smtpServer | /d\n9 sendemail.toCmd | e\n11 imap.tunnel | f\n13 guitool.x.cmd | g\n15 submodule.x.url | ext::h\n17 branch.m.remote | ext::i\n19 protocol.ext.allow | always\n", "settings that few use");
+    same(git("[sendemail]\nsmtpserver=mail.example.invalid\n[protocol \"ext\"]\nallow=never\n[tar \"x\"]\nremote=true\n"), "", "and others with such names");
     for (const std::string t : {"[", "[a", "[a \"", "[core]\nfsmonitor=\\", "[core]\nfsmonitor=\"", "a=b", "[]\n=", "[core]fsmonitor"}) git(t);
 }
 

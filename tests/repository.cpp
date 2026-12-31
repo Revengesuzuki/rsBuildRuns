@@ -191,6 +191,35 @@ static void wholeFolder() {
     put("data/config", "[core]\n\tfsmonitor = echo among\n");
     look();
     check(says("data/config:2  git setting core.fsmonitor") && says("echo among"), "a repository among the files");
+    // git needs no settings to start a hook, and they can lie in another folder than HEAD
+    put("bare/.git/HEAD", "ref: refs/heads/main\n");
+    put("bare/.git/objects/x", "");
+    put("bare/.git/refs/x", "");
+    put("bare/.git/hooks/post-checkout", "#!/bin/sh\n");
+    put("bare/.git/hooks/pre-commit.EXE", "x");
+    put("two/.git/HEAD", "ref: refs/heads/main\n");
+    put("two/.git/commondir", "../rest\n");
+    put("two/.git/config.worktree", "[core]\n\tpager = echo worktree\n");
+    put("two/rest/objects/x", "");
+    put("two/rest/refs/x", "");
+    put("two/rest/config", "[core]\n\tfsmonitor = echo common\n");
+    put("away/.git/HEAD", "ref: refs/heads/main\n");
+    put("away/.git/commondir", "//example.invalid/share\n");
+    put("tree/.git", "gitdir: /somewhere/else\n");
+    put("own/config", "[core]\n\tfsmonitor = echo nothing\n");
+    put("own/objects/x", "");
+    look();
+    check(says("bare/.git/hooks/post-checkout") && says("bare/.git/hooks/pre-commit.EXE"), "hooks of a repository without settings");
+    check(says("two/rest/config:2  git setting core.fsmonitor") && says("two/.git/config.worktree:2  git setting core.pager"), "settings in another folder than HEAD");
+    check(says("away/.git/commondir  the settings of this repository are in a place outside of the folder"), "settings outside");
+    check(says("tree/.git names a repository outside of this folder"), "a working tree of a repository outside");
+    check(!says("echo nothing"), "a folder that git would not take for a repository");
+    // git writes the ids of commits in such files, and this is none
+    const std::string id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    put("logs/refs/x.cmake", id + " ()\nexecute_process(COMMAND echo in a log)\n");
+    put("logs/refs/y.cmake", id + " " + id + " a <b> 1 +0000\tcommit: c\n");
+    look();
+    check(says("echo in a log") && !says("logs/refs/y.cmake"), "a script that looks like a log of git");
 }
 
 int main(int argc, char** argv) {
