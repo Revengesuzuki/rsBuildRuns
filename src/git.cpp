@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <system_error>
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -19,6 +21,38 @@
 #include <unistd.h>
 #include <cerrno>
 #endif
+
+// Git by its full path. Only whole folders in PATH count, because "." and an empty one stand for the folder this
+// runs in, and what lies there comes from the repository that is looked at. Windows alone would even look there first.
+static std::filesystem::path findGit() {
+    using Path = std::filesystem::path;
+#ifdef _WIN32
+    const wchar_t* const all = _wgetenv(L"PATH");
+    const wchar_t between = L';';
+    const Path name = L"git.exe";
+#else
+    const char* const all = std::getenv("PATH");
+    const char between = ':';
+    const Path name = "git";
+#endif
+    const Path::string_type folders = all ? all : Path::string_type{};
+    for (size_t at = 0; at <= folders.size();) {
+        const size_t end = std::min(folders.find(between, at), folders.size());
+        Path::string_type folder = folders.substr(at, end - at);
+        at = end + 1;
+#ifdef _WIN32
+        std::erase(folder, L'"');
+#endif
+        const Path file = Path(folder) / name;
+        std::error_code ec;
+        if (!file.is_absolute() || !std::filesystem::is_regular_file(file, ec)) continue;
+#ifndef _WIN32
+        if (access(file.c_str(), X_OK) != 0) continue;
+#endif
+        return file;
+    }
+    throw GitError("cannot start git, no folder in PATH has it");
+}
 
 #ifdef _WIN32
 static std::wstring wide(const std::string& s) {
@@ -43,7 +77,7 @@ static std::wstring quoted(const std::wstring& a) {
 
 struct Git::Child {
     HANDLE process = nullptr, in = nullptr, out = nullptr;
-    explicit Child(const std::vector<std::string>& args) {
+    Child(const std::filesystem::path& program, const std::vector<std::string>& args) {
         std::wstring line;
         for (auto& a : args) line += (line.empty() ? L"" : L" ") + quoted(wide(a));
         SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
@@ -58,7 +92,7 @@ struct Git::Child {
         si.hStdOutput = outWrite;
         si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
         PROCESS_INFORMATION pi{};
-        const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+        const BOOL ok = CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
         CloseHandle(inRead);
         CloseHandle(outWrite);
         if (!ok) { CloseHandle(in); CloseHandle(out); throw GitError("cannot start git, is it installed?"); }
@@ -90,7 +124,7 @@ struct Git::Child {
 struct Git::Child {
     pid_t pid = -1;
     int in = -1, out = -1;
-    explicit Child(const std::vector<std::string>& args) {
+    Child(const std::filesystem::path& program, const std::vector<std::string>& args) {
         int a[2], b[2];
         if (pipe(a) != 0) throw GitError("cannot create a pipe");
         if (pipe(b) != 0) { close(a[0]); close(a[1]); throw GitError("cannot create a pipe"); }
@@ -102,7 +136,7 @@ struct Git::Child {
             dup2(a[0], 0);
             dup2(b[1], 1);
             for (int fd : {a[0], a[1], b[0], b[1]}) close(fd);
-            execvp(argv[0], argv.data());
+            execv(program.c_str(), argv.data());
             _exit(127);
         }
         close(a[0]);
@@ -151,13 +185,15 @@ static void setEnv(const char* name, const char* value) {
 #endif
 }
 
-Git::Git(std::string d) : dir(std::move(d)) {
+Git::Git(std::string d) : dir(std::move(d)), program(findGit()) {
 #ifndef _WIN32
     std::signal(SIGPIPE, SIG_IGN);
 #endif
     // Do not go online for objects a partial clone left out, say they are missing
     setEnv("GIT_NO_LAZY_FETCH", "1");
     setEnv("GIT_OPTIONAL_LOCKS", "0");
+    // and what git starts itself is not to come from the folder it runs in either
+    setEnv("NoDefaultCurrentDirectoryInExePath", "1");
 }
 Git::~Git() = default;
 
@@ -168,7 +204,7 @@ std::vector<std::string> Git::command(std::vector<std::string> args) const {
 }
 
 std::string Git::run(std::vector<std::string> args, int& code) const {
-    Child c(command(std::move(args)));
+    Child c(program, command(std::move(args)));
     std::string o;
     char b[65536];
     while (const size_t n = c.read(b, sizeof b)) o.append(b, n);
@@ -257,7 +293,7 @@ size_t Git::take(char* to, size_t n) {
 
 std::string Git::blob(const std::string& id) {
     if (!cat) {
-        cat = std::make_unique<Child>(command({"cat-file", "--batch"}));
+        cat = std::make_unique<Child>(program, command({"cat-file", "--batch"}));
         answer.clear();
         at = 0;
     }

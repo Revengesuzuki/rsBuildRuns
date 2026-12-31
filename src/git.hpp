@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #pragma once
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -41,6 +42,7 @@ private:
     std::vector<std::string> command(std::vector<std::string> args) const;
     std::string run(std::vector<std::string> args, int& code) const;
     std::string dir;
+    std::filesystem::path program;
     std::unique_ptr<Child> cat;
     size_t take(char* to, size_t n);
     std::string answer;  // of cat, read up to at
