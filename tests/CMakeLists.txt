@@ -28,7 +28,7 @@ foreach(case time memory)
     set_tests_properties(limits-${case} PROPERTIES TIMEOUT 50 PASS_REGULAR_EXPRESSION "so they were not checked")
 endforeach()
 
-foreach(case arguments at call chain changed comments condition conditions faas fill flow files folders iar includes items join list long more named nested number packages propagate replace returns slashes target tasks tools values versions wrappers xcconfig xcode)
+foreach(case arguments at call chain changed comments condition conditions directives escapes faas fill flow files folders iar includes items join list long more named nested number packages propagate replace returns slashes target tasks tools values versions wrappers xcconfig xcode)
     add_test(NAME hostile-${case} COMMAND hostile ${case})
     set_tests_properties(hostile-${case} PROPERTIES TIMEOUT 120)
 endforeach()
