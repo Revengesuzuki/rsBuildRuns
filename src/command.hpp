@@ -342,3 +342,5 @@ std::vector<std::string> swiftOptions(const std::string& text);
 bool rawFlags(const std::string& name);
 // Would a shell start something else when it reads these flags?
 bool shellInFlags(const std::string& flags);
+// "x with a|b -> c" without the pattern, which is no part of a value
+std::string withoutPatterns(const std::string& text);

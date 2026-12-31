@@ -1365,7 +1365,7 @@ bool Project::outside(int file, const std::string& raw, bool here, bool built) {
 }
 
 // "x with REPLACE a -> b" is x and b. What was looked for is no part of the value.
-static std::string withoutPatterns(const std::string& text) {
+std::string withoutPatterns(const std::string& text) {
     if (text.find(" with ") == std::string::npos && !startsWith(text, "with ")) return text;
     std::string out;
     // a text in quotes is one word, whatever is in it

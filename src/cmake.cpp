@@ -459,6 +459,7 @@ private:
             if (what == "REVERSE" && n > 2) return put(a[2].t, shown(a[1]) + " with REVERSE");
             if (what == "REPEAT" && n > 3) return put(a[3].t, shown(a[1]) + " with " + what + " " + a[2].t);
             if (what == "SUBSTRING" && n > 4) return put(a[4].t, shown(a[1]) + " with " + what + " " + join(a, 2, 4));
+            if (what == "REGEX" && n > 3 && a[1].t == "QUOTE") return put(a[2].t, join(a, 3, n));
             if (what == "REGEX" && n > 4 && startsWith(a[1].t, "MATCH")) return put(a[3].t, join(a, 4, n) + " with " + a[1].t + " " + shown(a[2]));
             if (what == "JSON" && n > 3) {
                 const size_t at = a[2].t == "ERROR_VARIABLE" ? 4 : 2;
@@ -516,12 +517,25 @@ private:
             if (what == "NORMAL_PATH" || what == "ABSOLUTE_PATH" || what == "RELATIVE_PATH") return put(e + 1 < n ? a[e + 1].t : a[1].t, from);
         } else if (c.name == "file" && n > 2) {
             if (what == "GLOB" || what == "GLOB_RECURSE") return put(a[1].t, join(a, 2, n) + " with " + what);
-            if (what == "TO_CMAKE_PATH" || what == "TO_NATIVE_PATH" || what == "REAL_PATH") return put(a[2].t, shown(a[1]));
+            if (what == "TO_CMAKE_PATH" || what == "TO_NATIVE_PATH" || what == "REAL_PATH" || what == "READ_SYMLINK") return put(a[2].t, shown(a[1]));
             if (what == "RELATIVE_PATH" && n > 3) return put(a[1].t, shown(a[3]));
             if (what == "READ" || what == "STRINGS") return put(a[2].t, shown(a[1]) + " with " + what);
         } else if (c.name == "execute_process") {
             // the text of the command itself does not say where its output goes
             for (size_t i = 0; i + 1 < n; ++i) if ((a[i].t == "OUTPUT_VARIABLE" || a[i].t == "ERROR_VARIABLE") && buildSetting(a[i + 1].t)) got.push_back({a[i + 1].t, "the output of " + join(a, what == "COMMAND" ? 1 : 0, i), a[i].line});
+        } else if (c.name == "cmake_parse_arguments" && function < 0 && n > 4 && what != "PARSE_ARGV") {
+            // outside of a function, where the words are all here
+            Words options, keywords;
+            for (auto& w : words(spaced(a[1].t))) options.insert(w);
+            for (size_t k = 2; k < 4; ++k) for (auto& w : words(spaced(a[k].t))) keywords.insert(w);
+            for (size_t i = 4; i < n; ++i) {
+                if (!keywords.count(a[i].t)) continue;
+                size_t e = i + 1;
+                while (e < n && !keywords.count(a[e].t) && !options.count(a[e].t)) ++e;
+                if (e > i + 1) put(what + "_" + a[i].t, join(a, i + 1, e));
+                i = e - 1;
+            }
+            return true;
         } else if (c.name == "cmake_dependent_option" && n > 2 && buildSetting(what)) {
             return put(what, shown(a[2]));
         } else if (c.name == "set_property" && what == "GLOBAL") {
@@ -1018,38 +1032,41 @@ private:
         const std::string bare = env ? n.substr(4, n.size() - 5) : n;
         size_t e = from;
         std::string raw;
-        for (const size_t end = valueEnd(a); e < end; ++e) raw += (raw.empty() ? "" : ";") + a[e].t;
+        const size_t end = c.name == "set" ? valueEnd(a) : a.size();
+        for (; e < end; ++e) raw += (raw.empty() ? "" : ";") + a[e].t;
         const std::string v = join(a, from, e);
-        if (env ? environmentSetting(bare, v) : buildSetting(n) || uncheckedSetting(n, v) || (port && portProgram(n))) { setting(n, a, from); return; }
+        if (env ? environmentSetting(bare, v) : buildSetting(n) || uncheckedSetting(n, v) || (port && portProgram(n))) { setting(n, a, from, end); return; }
         // what a triplet hands to every package
         if (startsWith(n, "VCPKG_CMAKE_CONFIGURE_OPTIONS")) handed(a, from, a.size(), n);
-        if (startsWith(n, "VCPKG_MESON_CONFIGURE_OPTIONS")) for (size_t i = from; i < e; ++i) if (mesonFile(a[i].t)) { setting(n, a, from); break; }
-        if (startsWith(n, "VCPKG_MAKE_CONFIGURE_OPTIONS")) for (size_t i = from; i < e; ++i) if (nativeSetting(a[i].t) && a[i].t.find('=') != std::string::npos) { setting(n, a, from); break; }
-        if (n == "VCPKG_INSTALL_OPTIONS" && vcpkgOptions(v)) setting(n, a, from);
+        if (startsWith(n, "VCPKG_MESON_CONFIGURE_OPTIONS")) for (size_t i = from; i < e; ++i) if (mesonFile(a[i].t)) { setting(n, a, from, end); break; }
+        if (startsWith(n, "VCPKG_MAKE_CONFIGURE_OPTIONS")) for (size_t i = from; i < e; ++i) if (nativeSetting(a[i].t) && a[i].t.find('=') != std::string::npos) { setting(n, a, from, end); break; }
+        if (n == "VCPKG_INSTALL_OPTIONS" && vcpkgOptions(v)) setting(n, a, from, end);
         if (searchFolder(bare)) search("search folder " + n, bare, v, v, a[from].line, "", bare.find("PKG_CONFIG") == std::string::npos && bare != "VCPKG_INSTALLED_DIR");
         else if (sourceFolder(n)) path("folder of fetched projects", v, a[from].line, false);
         else if (const std::string package = packageOf(bare); !package.empty()) search("search folder " + n, bare, v, v, a[from].line, package);
-        else if (n == "CMAKE_GENERATOR_TOOLSET" && ownToolset(v)) setting(n, a, from);
-        else if (n == "CMAKE_VS_GLOBALS") { for (size_t i = from; i < e; ++i) if (startingProperty(lower(a[i].t.substr(0, a[i].t.find('='))))) setting(n, a, i); }
+        else if (n == "CMAKE_GENERATOR_TOOLSET" && ownToolset(v)) setting(n, a, from, end);
+        else if (n == "CMAKE_VS_GLOBALS") { for (size_t i = from; i < e; ++i) if (startingProperty(lower(a[i].t.substr(0, a[i].t.find('='))))) setting(n, a, i, end); }
         else if (n == "CMAKE_FASTBUILD_ENV_OVERRIDES") {
             std::string list = v;
             std::replace(list.begin(), list.end(), ';', ' ');
-            for (auto& w : words(list)) if (const size_t eq = w.find('='); eq != std::string::npos && environmentSetting(w.substr(0, eq), w.substr(eq + 1))) { setting(n, a, from); break; }
+            for (auto& w : words(list)) if (const size_t eq = w.find('='); eq != std::string::npos && environmentSetting(w.substr(0, eq), w.substr(eq + 1))) { setting(n, a, from, end); break; }
         }
         else if (startsWith(n, "CMAKE_") && n.find("_OUTPUT_DIRECTORY") != std::string::npos) lands("folder for the product " + n, "", v, a[from].line, true);
-        else if (n == "PKG_CONFIG_ARGN" && pkgConfigOptions(v)) setting(n, a, from);
-        else if (n == "CMAKE_DOTNET_SDK" && ownSdk(v)) setting(n, a, from);
+        else if (n == "PKG_CONFIG_ARGN" && pkgConfigOptions(v)) setting(n, a, from, end);
+        else if (n == "CMAKE_DOTNET_SDK" && ownSdk(v)) setting(n, a, from, end);
         else if (n == "CMAKE_INSTALL_PREFIX" || n == "CMAKE_STAGING_PREFIX" || (startsWith(n, "CMAKE_INSTALL_") && endsWith(n, "DIR"))) lands("folder for the installation " + n, "", v, a[from].line, true);
-        else if (packageCommand(n, v) || (n == "CMAKE_JAVA_COMPILE_FLAGS" && javaPlugin(v))) setting(n, a, from);
+        else if (packageCommand(n, v) || (n == "CMAKE_JAVA_COMPILE_FLAGS" && javaPlugin(v))) setting(n, a, from, end);
         else if (startsWith(n, "CPACK_") && v.find("${") != std::string::npos) { if (Command* c = add("tool setting " + n, v, a[from].line)) { c->need = Command::Need::place; c->decides = v; } }
-        else if (n == "CMAKE_REQUIRED_LIBRARIES") shell(n, spaced(raw), v, a[from].line);
+        else if (n == "CMAKE_REQUIRED_LIBRARIES" || n == "CMAKE_REQUIRED_DEFINITIONS" || n == "CMAKE_REQUIRED_LINK_OPTIONS") inCommandLine(n, endsWith(n, "LIBRARIES") ? Raw::libraries : endsWith(n, "OPTIONS") ? Raw::options : Raw::flags, a, from, e);
         // CMake takes CFLAGS and the like over into its own variables
         else if (rawFlags(n) || (env && endsWith(bare, "FLAGS"))) shell(n, raw, v, a[from].line);
         // another variable or a target says it somewhere else
-        else if (moduleProgram(n) && !(e == from + 1 && wholeVar(a[from])) && v.find("::") == std::string::npos && !startsWith(v, "$<TARGET_FILE:")) setting(n, a, from);
+        else if (moduleProgram(n) && !(e == from + 1 && wholeVar(a[from])) && v.find("::") == std::string::npos && !startsWith(v, "$<TARGET_FILE:")) setting(n, a, from, end);
     }
     void shell(const std::string& name, const std::string& raw, const std::string& text, int line) {
-        if (!shellInFlags(raw)) return;
+        // a value that was filled in can say how a command made it from another one
+        const bool made = only && raw.find("->") != std::string::npos;
+        if (!shellInFlags(raw) || (made && (!shellInFlags(withoutPatterns(raw)) || !shellInFlags(withoutPatterns(text))))) return;
         if (Command* c = add("shell command in " + name, text, line)) c->decides = c->text;
     }
 
@@ -1067,8 +1084,8 @@ private:
         if (!there) { c->need = Command::Need::place; c->decides = isFolder ? to + "/" : to; c->from = from; }
     }
 
-    void setting(const std::string& name, const std::vector<Arg>& a, size_t from) {
-        const size_t e = std::max(from, valueEnd(a));
+    void setting(const std::string& name, const std::vector<Arg>& a, size_t from, size_t end = std::string::npos) {
+        const size_t e = std::max(from, std::min(end, a.size()));
         const std::string v = join(a, from, e);
         if (v.empty() || v == "\"\"") return;
         Command* c = add("tool setting " + name, v, a[from].line, startsWith(name, "ExternalData_URL_") ? Command::Class::download : Command::Class::run);
@@ -1312,6 +1329,7 @@ private:
                     for (auto& x : v) for (auto& w : words(spaced(x.t))) if (const size_t cut = w.rfind('_'); cut != std::string::npos && cut) out.packages.push_back({w.substr(0, cut), w.substr(cut + 1), x.line});
                 }
                 else if (rawFlags(a[i].t)) shell(a[i].t, join(v, 0, v.size()), join(v, 0, v.size()), v[0].line);
+                else rawProperty(a[i].t, v);
                 if (!pairs) break;
             }
         } else if (n == "cmake_parse_arguments" && function >= 0 && !a.empty()) {
@@ -1349,17 +1367,60 @@ private:
         return words.count(t) || startsWith(t, "SOURCE_FROM_") || endsWith(t, "_STANDARD") || endsWith(t, "_STANDARD_REQUIRED") || endsWith(t, "_EXTENSIONS") || (dot != std::string::npos && t.size() - dot < 5 && t.find('/', dot) == std::string::npos);
     }
 
-    // Texts that CMake puts into a command line as they are, outside of set()
-    void rawText(const Statement& c) {
-        const bool libraries = c.name == "target_link_libraries" || c.name == "link_libraries";
-        if (!libraries && c.name != "add_definitions") return;
-        for (auto& x : c.a) {
-            // a definition with a name and a value is quoted, a library without a - in front as well
-            size_t e = 2;
-            while (e < x.t.size() && (std::isalnum(static_cast<unsigned char>(x.t[e])) || x.t[e] == '_')) ++e;
-            if (libraries ? x.t[0] != '-' : startsWith(x.t, "-D") && (e == x.t.size() || x.t[e] == '=')) continue;
-            shell(c.name, libraries ? spaced(x.t) : x.t, x.t, x.line);
+    // Texts that CMake puts into a command line as they are, outside of set(). Of a definition that is the name, of an option only a word such as |.
+    enum class Raw { flags, definitions, libraries, options };
+    void inCommandLine(const std::string& name, Raw kind, const std::vector<Arg>& a, size_t from, size_t to) {
+        static const Words operators{"|", "||", "&&"};
+        for (size_t i = from; i < to; ++i) {
+            // a pattern of a value that was filled in, as in shell()
+            if (only && i > from && i + 1 < to && a[i - 1].t == "with" && a[i + 1].t == "->") continue;
+            const std::string t = only ? withoutPatterns(a[i].t) : a[i].t;
+            bool found = false;
+            // a list goes on behind a ; but \; is one that stays, and so does every one in add_definitions()
+            std::vector<std::string> items(1);
+            for (size_t k = 0; k < t.size(); ++k) {
+                if (t[k] == '\\' && k + 1 < t.size() && t[k + 1] == ';') { items.back() += ';'; ++k; }
+                else if (t[k] == ';' && kind != Raw::flags) items.emplace_back();
+                else items.back() += t[k];
+            }
+            for (auto& one : items) {
+                if (kind == Raw::options) {
+                    const auto all = words(startsWith(one, "SHELL:") ? one.substr(6) : "\"" + one + "\"");
+                    found = found || std::any_of(all.begin(), all.end(), [](const std::string& w) { return operators.count(w) > 0; });
+                    continue;
+                }
+                if (kind == Raw::flags) {
+                    // -DNAME=value is a definition, and its value is put into quotes
+                    size_t e = 2;
+                    while (e < one.size() && (std::isalnum(static_cast<unsigned char>(one[e])) || one[e] == '_')) ++e;
+                    if ((startsWith(one, "-D") || startsWith(one, "/D")) && (e == one.size() || one[e] == '=')) continue;
+                }
+                const std::string raw = kind == Raw::definitions ? one.substr(0, one.find('=')) : one;
+                found = found || (kind == Raw::flags ? shellInFlags(raw) : raw.find_first_of("`|&;") != std::string::npos || (kind == Raw::libraries && shellInFlags(raw)));
+            }
+            if (!found) continue;
+            if (Command* c = add("shell command in " + name, kind == Raw::options ? join(a, from, to) : t, a[i].line)) c->decides = c->text;
+            if (kind == Raw::options) return;
         }
+    }
+    void rawText(const Statement& c) {
+        const std::string& n = c.name;
+        if (n == "target_link_libraries" || n == "link_libraries") inCommandLine(n, Raw::libraries, c.a, 0, c.a.size());
+        else if (n == "add_definitions") inCommandLine(n, Raw::flags, c.a, 0, c.a.size());
+        else if (n == "target_compile_definitions" || n == "add_compile_definitions") inCommandLine(n, Raw::definitions, c.a, 0, c.a.size());
+        else if (n == "add_compile_options" || n == "add_link_options" || n == "target_compile_options" || n == "target_link_options") inCommandLine(n, Raw::options, c.a, 0, c.a.size());
+        else if (n == "try_compile") for (size_t i = 0; i < c.a.size(); ++i) {
+            const std::string& w = c.a[i].t;
+            if (w != "COMPILE_DEFINITIONS" && w != "LINK_LIBRARIES" && w != "LINK_OPTIONS") continue;
+            size_t e = i + 1;
+            while (e < c.a.size() && !(tryWord(c.a[e].t) && c.a[e].t.find('.') == std::string::npos)) ++e;
+            inCommandLine(n + " " + w, w == "LINK_OPTIONS" ? Raw::options : w == "LINK_LIBRARIES" ? Raw::libraries : Raw::flags, c.a, i + 1, e);
+        }
+    }
+    void rawProperty(const std::string& name, const std::vector<Arg>& v) {
+        if (name.find("COMPILE_DEFINITIONS") != std::string::npos) inCommandLine(name, Raw::definitions, v, 0, v.size());
+        else if (endsWith(name, "LINK_LIBRARIES") || startsWith(name, "LINK_INTERFACE_LIBRARIES") || startsWith(name, "IMPORTED_LINK_INTERFACE_LIBRARIES")) inCommandLine(name, Raw::libraries, v, 0, v.size());
+        else if (endsWith(name, "_OPTIONS")) inCommandLine(name, Raw::options, v, 0, v.size());
     }
     static std::string spaced(std::string list) {
         std::replace(list.begin(), list.end(), ';', ' ');
@@ -1945,18 +2006,22 @@ bool rawFlags(const std::string& n) {
 }
 
 bool shellInFlags(const std::string& t) {
-    if (t.find('`') != std::string::npos || t.find("&&") != std::string::npos || t.find("||") != std::string::npos) return true;
+    if (t.find_first_of("`|&") != std::string::npos || t.find("$$(") != std::string::npos) return true;
     // $(shell), but not the $(Macro) of Visual Studio
     for (size_t p = 0; (p = t.find("$(", p)) != std::string::npos; ++p) {
         const size_t e = t.find_first_of(" )", p);
         if (e != std::string::npos && t[e] == ' ') return true;
     }
     for (size_t p = 0; (p = t.find(';', p)) != std::string::npos; ++p) {
-        const size_t b = t.find_first_not_of("; ", p);
+        const size_t b = t.find_first_not_of("; \"'\\", p);
         if (b == std::string::npos) break;
         const std::string w = t.substr(b, t.find_first_of("; ", b) - b);
         // -Wall and /W4 are options that somebody put into a list
-        if (std::isalnum(static_cast<unsigned char>(w[0])) || w[0] == '.' || (w[0] == '/' && w.find('/', 1) != std::string::npos)) return true;
+        if (std::isalnum(static_cast<unsigned char>(w[0])) || std::string_view("_.~{(![").find(w[0]) != std::string_view::npos || (w[0] == '/' && w.find('/', 1) != std::string::npos)) return true;
+        // $X and $$X are for the shell, ${X} and $<...> for CMake
+        if (w[0] == '$' && w.size() > 1 && (w[1] == '$' || w[1] == '_' || (std::isalpha(static_cast<unsigned char>(w[1])) && !startsWith(w, "$ENV{") && !startsWith(w, "$CACHE{")))) return true;
+        // ${X}/evil
+        if (const size_t close = w.find('}'); w[0] == '$' && w.find('{') < 7 && close != std::string::npos && close + 1 < w.size() && (std::isalnum(static_cast<unsigned char>(w[close + 1])) || std::string_view("/._").find(w[close + 1]) != std::string_view::npos)) return true;
     }
     return false;
 }
@@ -1970,7 +2035,9 @@ static bool linkerPlugin(const std::string& w, bool flags) {
         const std::string one = w.substr(from, e - from);
         // -plugin x, --plugin=x, and /thinlto-distributor:x for the linker of LLVM that works like the one of Visual Studio
         const size_t dash = std::min(one.find_first_not_of(one[0] == '/' ? "/" : "-"), one.size()), end = std::min(one.find_first_of("=:", dash), one.size());
-        const std::string name = one.substr(dash, end - dash);
+        std::string name = one.substr(dash, end - dash);
+        // ld takes --audi for --audit
+        if (dash == 2 && name.size() > 3) for (auto* full : {"plugin", "error-handling-script", "dynamic-linker", "audit", "depaudit", "dependency-file", "out-implib", "output-def"}) if (startsWith(full, name)) name = full;
         if (dash && end < one.size() ? starts.count(name) > 0 || (writes.count(name) && runsThere(one.substr(end + 1))) : dash && (name == "plugin" || name == "lto_library" || (e < w.size() && starts.count(name)))) return true;
         const std::string value = end < one.size() ? one.substr(end + 1) : e < w.size() ? w.substr(e + 1, w.find(',', e + 1) - e - 1) : "";
         if (dash && end == one.size() && writes.count(name) && runsThere(value)) return true;
