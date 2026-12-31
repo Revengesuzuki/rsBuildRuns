@@ -457,7 +457,10 @@ static Extracted readPresets(const std::string& path, const std::string& text, K
             if (buildSetting(at[3]) || packageCommand(at[3], v)) add("preset setting " + at[3], v, line);
             else if (startsWith(at[3], "CPACK_") && v.find("$env{") != std::string::npos) if (Command* c = add("preset setting " + at[3], v, line)) c->need = Command::Need::place;
         }
-        else if (at.size() == 3 && (field == "toolchainFile" || field == "cmakeExecutable" || field == "configFile")) add("preset " + field, v, line);
+        else if (at.size() == 3 && (field == "toolchainFile" || field == "cmakeExecutable" || field == "configFile")) {
+            add("preset " + field, v, line);
+            if (field == "toolchainFile") out.cache.push_back({tidy(v), line, "CMAKE_TOOLCHAIN_FILE", path, Value::Scope::cache});
+        }
         else if (at.size() == 3 && field == "installDir") lands("folder for the installation in a preset", v, line, true);
         else if (field == "binaryDir" || field == "packageDirectory" || field == "graphviz" || (field == "trace" && at.size() == 4 && at[3] == "redirect")) lands("preset " + field, v, line, endsWith(field, "ir") || endsWith(field, "Directory"));
         else if (field == "toolset" && (at.size() == 3 || (at.size() == 4 && at[3] == "value"))) { if (ownToolset(v)) add("preset toolset", v, line); }

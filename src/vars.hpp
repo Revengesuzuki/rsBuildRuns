@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #pragma once
+#include <climits>
 #include <map>
 #include <string>
 #include <string_view>
@@ -24,6 +25,8 @@ struct Value {
     bool glued = false;  // with nothing in between, as string(APPEND) does
     bool settled = false;  // nothing here is a condition for it, so a value from before that line is gone
     bool up = false;  // set(... PARENT_SCOPE) outside of a function, for the folder above
+    bool late = false;  // set when a function, a macro or a target runs, so its line says nothing about the order
+    int until = INT_MAX;  // settled only up to here, where the loop around it ends
     bool worked = false;  // " with REPLACE" and the like in the text stand for what a command did, the file does not say it that way
 };
 using Values = std::map<std::string, std::vector<Value>>;
@@ -51,6 +54,11 @@ public:
     const Values& all() const { return values; }
     // Says that the values from here on are, or are not, behind a condition
     void sure(bool is) { settles = is; }
+    // Says that the values from here on are, or are not, set at a time that their line does not tell
+    void running(bool is) { runs = is; }
+    // Around a loop or a block: what is settled in it holds no longer than to its end
+    void opens() { marks.push_back(inside.size()); }
+    void ends(int line);
     // The last value of this one is for the folder above
     void raise(std::string_view name) { if (auto it = values.find(key(name)); it != values.end()) { it->second.back().up = true; it->second.back().settled = false; } }
     size_t count() const { size_t n = 0; for (auto& [k, vs] : values) n += vs.size(); return n; }
@@ -62,6 +70,8 @@ public:
 
 private:
     Style style = Style::cmake;
-    bool settles = false;
+    bool settles = false, runs = false;
+    std::vector<size_t> marks = {};
+    std::vector<std::pair<std::string, size_t>> inside = {};  // what was settled since then
     Values values;
 };

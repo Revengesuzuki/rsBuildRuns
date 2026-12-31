@@ -122,6 +122,9 @@ struct Link {
     bool above = false;     // the next file of that name in a folder further up
     std::string targets = {};  // the task that builds the project asks for these, and nothing else is known about it
     bool apart = false;     // a solution or a workspace, which only says that the project is built. The path starts in its folder.
+    bool hands = false;     // only says that properties are set for that project
+    bool seen = false;      // only says that the variables of that file count here
+    bool late = false;      // in a function, or kept for the end of the folder, so the line says nothing about the order
 };
 
 // A statement of CMake with a variable where a word such as DOWNLOAD or the name of a setting could stand. Other files or a call can say which.
@@ -264,6 +267,8 @@ bool goStarts(const std::string& options);
 bool ownScript(const std::string& name);
 // Does this command for lldb or gdb start a program, run a script or load code?
 bool debuggerStarts(const std::string& command);
+// A keyword of add_custom_command or ExternalProject_Add
+bool commandWord(const std::string& t);
 // Could this word start something, or reach outside the project, when a shell sees it?
 bool shellWord(const std::string& t);
 // The words of a command line that say what runs: the program, the one behind "cmake -E env", the script of an interpreter

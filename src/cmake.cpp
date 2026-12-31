@@ -23,6 +23,7 @@ struct Statement {
     std::string name;
     std::vector<Arg> a;
     int line = 0;
+    bool late = false;  // cmake_language(DEFER) keeps it for the end of the folder
 };
 using Words = std::set<std::string>;
 
@@ -249,6 +250,8 @@ public:
             filledIn();
             if (!block(c) && (!only || (*only)[static_cast<size_t>(at)])) look(c);
             if (!only) open(c);
+            // a template has the variables of the file that fills it in
+            if (c.name == "configure_file" && !c.a.empty() && endsWith(c.a[0].t, ".cmake.in")) { out.links.push_back({c.a[0].t, c.line}); out.links.back().seen = true; }
             ++at;
         }
         spell();
@@ -302,6 +305,7 @@ private:
             // what it calls can be one of these again
             while (c.name == "cmake_language" || (c.name == "_cmake_language" && !own)) {
                 const size_t i = calledAt(c.a, from);
+                c.late = c.late || (from < c.a.size() && c.a[from].t == "DEFER");
                 if (i + 1 >= c.a.size() || c.a[i].t != "CALL" || c.a[i + 1].t.find('$') != std::string::npos) break;
                 c.name = lower(c.a[i + 1].t);
                 from = i + 2;
@@ -341,7 +345,8 @@ private:
         auto text = [&](size_t i) { return i < a.size() ? shown(a[i]) : std::string(); };
         // set() in a function stays there, in a macro it does not
         const Scope here = depth || (function >= 0 && !out.functions[static_cast<size_t>(function)].macro) ? Scope::local : Scope::file;
-        out.vars.sure(ifs.empty() && function < 0);
+        out.vars.sure(ifs.empty() && function < 0 && !c.late);
+        out.vars.running(function >= 0 || c.late);
         if (filled(c, here)) return;
         // the help text of a cache entry is not part of its value
         if (c.name == "set" && a.size() > 1 && startsWith(a[0].t, "ENV{")) out.vars.add(a[0].t, text(1), a[0].line + shift, Scope::cache);
@@ -1240,6 +1245,8 @@ private:
         }
         else if (n == "find_package" && !a.empty()) {
             out.sought.insert(lower(a[0].t));
+            // a module or a description of the package in the project itself
+            for (auto& file : {"Find" + a[0].t + ".cmake", a[0].t + "Config.cmake", a[0].t + "-config.cmake"}) { out.links.push_back({file, c.line}); out.links.back().seen = true; }
             // the files it looks for can have any name
             for (size_t i = 1; i < a.size(); ++i) if (a[i].t == "CONFIGS") for (++i; i < a.size() && a[i].t.find('.') != std::string::npos; ++i)
                 if (a[i].t.find('$') == std::string::npos && unreadName(a[i].t)) if (Command* k = add("find_package CONFIGS", a[i].t, a[i].line)) k->notes.push_back("run as CMake code, but its name is not one rsBuildRuns reads");
@@ -1309,6 +1316,7 @@ private:
             }
         } else if (n == "include" && !a.empty()) {
             out.links.push_back({a[0].t, c.line, condition()});
+            out.links.back().late = function >= 0 || c.late;
             if (!endsWith(a[0].t, "}") && unreadName(a[0].t))
                 if (Command* f = add("include", a[0].t, c.line)) { f->notes.push_back("included as CMake code, but its name is not one rsBuildRuns reads"); return; }
             path(n, a[0].t, c.line);
@@ -1509,6 +1517,9 @@ private:
         else if (n == "else" && !ifs.empty()) ifs.back().second = "else";
         else if (n == "while") ifs.push_back({join(c.a, 0, c.a.size()), ""});
         else if ((n == "endif" || n == "endwhile") && !ifs.empty()) ifs.pop_back();
+        else if (n == "foreach" || n == "block") { out.vars.opens(); return false; }
+        // a loop over nothing sets nothing, and what block() sets is gone behind it
+        else if (n == "endforeach" || n == "endblock") { out.vars.ends(c.line + shift); return false; }
         else if (n == "return") {
             // if(NOT DOCS) return() endif() is a condition for all that follows
             const std::string when = around();
@@ -1585,6 +1596,8 @@ private:
     int shift = 0, depth = 0;
 };
 }  // namespace
+
+bool commandWord(const std::string& t) { return customCommandWords.count(t) || projectWord(t); }
 
 bool interpreter(const std::string& p) {
     for (auto* w : {"python", "bash", "perl", "ruby", "node", "powershell", "pwsh"})
