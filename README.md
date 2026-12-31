@@ -214,7 +214,7 @@ Most of what 0.19.0 to 0.24.0 read for the first time, such as the projects of C
 
 `tests/misses.cpp` puts a new or changed command into the build files of a real project, one at a time and in memory only. On the twenty-fourth group that made 1,354 changes of 25 kinds. 1,325 were findings, 26 were new packages listed by name, and two were another folder for a command that only works on files. One went unseen and does not change what the build runs, a folder that a second one further down replaces.
 
-Those are plain changes. The same file has a list of 2,774 ways to hide a command. The program finds 2,637 of them, lists 125 without failing the check and says for nine that it could not read the file. Three are missed. They were written version by version, and each time the version before missed many of the new ones: 0.23.0 found none of the 73 that are new in 0.24.0. So somebody who looks for a 2,775th way will probably find one.
+Those are plain changes. The same file has a list of 2,835 ways to hide a command. The program finds 2,698 of them, lists 125 without failing the check and says for nine that it could not read the file. Three are missed. They were written version by version, and each time the version before missed many of the new ones: 0.23.0 found none of the 73 that are new in 0.24.0. So somebody who looks for a 2,836th way will probably find one.
 
 [docs/MEASURED.md](docs/MEASURED.md) has all groups, what was wrong in them, and which of the ways were tried with the real tools first.
 

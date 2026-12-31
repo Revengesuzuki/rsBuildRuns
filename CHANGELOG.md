@@ -32,6 +32,12 @@ Also new, for both ways to use it:
 - Files of a commit that look like a repository were not recognized when `HEAD` among them was a symbolic link to nothing.
 - `--folder` lists `gc.recentObjectsHook`, extensions of Git LFS and `instaweb.httpd` in the settings of git.
 - A line break in an argument is written out in error messages, so that it cannot start a line with `::` in the log of GitHub.
+- A value that a file sets itself hides what others say only where the variable is used behind it. In front of that line, behind a loop or `block()`, in a function that another file calls, or after a macro or a target of another file has run, a new value in another file was not seen.
+- What a macro or function is given is followed into the variables it sets for its caller, as in `set_tool(TOOL x)`. So is what a function or a loop has set when it calls another function, includes a file or adds a folder.
+- Files that `include()` in a loop, `file(GLOB)`, `find_package` or `<Import Project="x/*.targets" />` bring in count for the variables, and so does the toolchain of a preset. `@X@` in a `.cmake.in` is filled in.
+- Properties of targets, global properties and written scripts are seen when a folder below sets them.
+- Item lists and their metadata are followed when another file fills them, behind `cmd /c` and `&&`, and as `%(Tool)` without the name of the list. `<MSBuild Properties="X=y">` gives `X` to the project it builds.
+- `XslTransformation` with `UseTrustedSettings` or a compiled stylesheet, and `RoslynTargetsPath`, are reported.
 
 ## 0.25.3, 31 December 2026
 
