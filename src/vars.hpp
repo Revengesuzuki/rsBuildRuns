@@ -22,6 +22,8 @@ struct Value {
     std::string target = {};  // the only target it is for, in a project of Xcode
     bool more = false;  // put behind what was there, as list(APPEND) does
     bool glued = false;  // with nothing in between, as string(APPEND) does
+    bool settled = false;  // nothing here is a condition for it, so a value from before that line is gone
+    bool up = false;  // set(... PARENT_SCOPE) outside of a function, for the folder above
     bool worked = false;  // " with REPLACE" and the like in the text stand for what a command did, the file does not say it that way
 };
 using Values = std::map<std::string, std::vector<Value>>;
@@ -47,6 +49,10 @@ public:
     void work(std::string_view name) { if (auto it = values.find(key(name)); it != values.end()) it->second.back().worked = true; }
     const std::vector<Value>* find(std::string_view name) const;
     const Values& all() const { return values; }
+    // Says that the values from here on are, or are not, behind a condition
+    void sure(bool is) { settles = is; }
+    // The last value of this one is for the folder above
+    void raise(std::string_view name) { if (auto it = values.find(key(name)); it != values.end()) { it->second.back().up = true; it->second.back().settled = false; } }
     size_t count() const { size_t n = 0; for (auto& [k, vs] : values) n += vs.size(); return n; }
     std::string key(std::string_view name) const;
 
@@ -56,5 +62,6 @@ public:
 
 private:
     Style style = Style::cmake;
+    bool settles = false;
     Values values;
 };

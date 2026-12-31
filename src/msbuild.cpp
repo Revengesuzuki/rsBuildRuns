@@ -73,7 +73,7 @@ public:
 
     void read(const XmlNode& root) {
         for (auto& k : root.kids) if (auto* s = k.attr("Sdk")) script = script || lower(s->value).find("javascript.sdk") != std::string::npos;
-        properties(root);
+        properties(root, true);
         walk(root, nullptr, false, "");
         items(root);
         // <PackageReference Include="@(Mine)"/>
@@ -129,16 +129,23 @@ private:
                 if (Command* s = add("signature that is trusted", a->value + (k.attr("name") ? " of " + k.attr("name")->value : "") + owners, a->line)) s->notes.push_back("packages that are signed with it are taken");
         }
     }
-    void properties(const XmlNode& n) {
+    // sure: nothing around it is a condition
+    void properties(const XmlNode& n, bool sure) {
+        auto always = [](const XmlNode& k) { const auto* a = k.attr("Condition"); return !a || tidy(a->value).empty(); };
+        sure = sure && always(n) && !n.is("Target") && !n.is("Choose");
         if (n.is("PropertyGroup"))
             for (auto& k : n.kids) {
                 if (k.kids.empty() && !tidy(k.text).empty()) if (const auto list = itemName(tidy(k.text)); !list.empty()) lists.insert(lower(list));
-                if (k.kids.empty()) out.vars.add(k.name, k.text, k.textLine ? k.textLine : k.line);
+                if (k.kids.empty()) {
+                    out.vars.sure(sure && always(k));
+                    out.vars.add(k.name, k.text, k.textLine ? k.textLine : k.line);
+                    out.vars.sure(false);
+                }
                 // BeforeClCompileTargets and the like are such lists for a C++ project
                 if (endsWith(lower(k.name), "dependson")) out.targets.push_back({"", k.name.substr(0, k.name.size() - 9), k.text, ""});
                 if (endsWith(lower(k.name), "dependson") || (endsWith(lower(k.name), "targets") && k.text.find_first_of("/\\.") == std::string::npos)) use(k.text, k.name, k.textLine ? k.textLine : k.line);
             }
-        for (auto& k : n.kids) properties(k);
+        for (auto& k : n.kids) properties(k, sure);
     }
     // Item lists that a command starts with
     void items(const XmlNode& n) {

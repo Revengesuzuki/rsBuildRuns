@@ -452,7 +452,7 @@ bool onlySetting(Project& p, int file, const Finding& f, const Targets& own) {
     std::string all = f.command.text;
     for (auto& [n, vs] : p.behind(file, f.command.text)) for (auto& v : vs) all += " " + v.text;
     for (auto& w : words(all))
-        if (scriptName(lower(w)) && touches(w)) return false;
+        if ((scriptName(lower(w)) || w.find("://") != std::string::npos) && touches(w)) return false;
     return true;
 }
 
@@ -658,12 +658,20 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     for (auto& t : touchedOld) old.insert(was.find(t));
     const std::vector<bool> sees = now.seeing(touched), saw = was.seeing(old);
     const bool preset = std::any_of(changes.begin(), changes.end(), [](const FileChange& c) { return fileType(c.before) == FileType::presets || fileType(c.after) == FileType::presets; });
+    // an entry in the cache of CMake counts for every file that is read later. One in a toolchain is reported there.
+    auto entries = [](Project& p, const std::string& path) {
+        std::set<std::string> all;
+        if (const int f = p.find(path); p.configured(f))
+            for (auto& [n, vs] : p.read(f).vars.all()) if (n.find_first_of(" /") == std::string::npos) for (auto& v : vs) if (v.scope == Value::Scope::cache) all.insert(n + '\x1f' + v.text);
+        return all;
+    };
+    const bool cached = std::any_of(changes.begin(), changes.end(), [&](const FileChange& c) { return entries(was, c.before) != entries(now, c.after); });
     std::map<std::string, Command> hits;
     std::map<std::vector<std::string>, Command> libraries;
     for (int f = 0; f < static_cast<int>(now.size()); ++f) {
         const std::string& path = now.path(f);
         if (bad.count(path)) continue;
-        bool look = touched.count(f) > 0 || (preset && (now.typeOf(f) == FileType::cmake || now.typeOf(f) == FileType::tasks));
+        bool look = touched.count(f) > 0 || (preset && (now.typeOf(f) == FileType::cmake || now.typeOf(f) == FileType::tasks)) || (cached && now.typeOf(f) == FileType::cmake);
         const bool any = !now.read(f).commands.empty() || !now.read(f).calls.empty();
         if (!look && any && !changes.empty()) {
             look = now.enteredFrom(f, touched) || sees[static_cast<size_t>(f)];
@@ -696,7 +704,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         auto r = renamed.find(path);
         const std::string old = r == renamed.end() ? path : r->second;
         if (const int o = old.empty() ? -1 : was.find(old); o >= 0) {
-            if (!was.read(o).error.empty()) rep.beyond.push_back("the old version of " + path + " could not be read, so every command in it counts as new");
+            if (!was.read(o).error.empty() && touched.count(f)) rep.beyond.push_back("the old version of " + path + " could not be read, so every command in it counts as new");
             p.was = was.commands(o, wraps);
             p.old = o;
         }

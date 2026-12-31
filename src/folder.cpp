@@ -78,14 +78,17 @@ static std::string content(const fs::path& p) {
 // or two of them at the start of a line, which is no code in any of the languages that are read.
 static bool branch(const fs::path& p, const std::string& name) {
     if ((name.find("/refs/") == std::string::npos && !startsWith(name, "refs/")) || !buildFile(name)) return false;
-    std::ifstream in(p, std::ios::binary);
-    std::string start(130, '\0');
-    in.read(start.data(), 130);
-    start.resize(static_cast<size_t>(in.gcount()));
-    auto id = [&](size_t from) { return std::min(start.find_first_not_of("0123456789abcdef", from), start.size()) - from; };
+    std::string text;
+    try { text = content(p); } catch (const FileError&) { return false; }
+    // how long the id is that stands here
+    auto id = [&](size_t from) { return std::min(text.find_first_not_of("0123456789abcdef", from), text.size()) - from; };
     const size_t n = id(0);
     if (n != 40 && n != 64) return false;
-    return start.substr(n) == "\n" || (start.size() > 2 * n + 1 && start[n] == ' ' && id(n + 1) == n && start[2 * n + 1] == ' ');
+    if (text.substr(n) == "\n") return true;
+    // every line, or a file for a build could start like a log
+    for (size_t at = 0; at < text.size(); at = std::min(text.find('\n', at), text.size() - 1) + 1)
+        if (id(at) != n || at + 2 * n + 1 >= text.size() || text[at + n] != ' ' || id(at + n + 1) != n || text[at + 2 * n + 1] != ' ') return false;
+    return true;
 }
 
 Folder::Folder(const std::string& path) {
@@ -214,9 +217,10 @@ std::vector<Command> gitSettings(const std::string& text) {
         const std::string& s = section;
         // git starts the program that such an address names
         auto ext = [](const std::string& url) { return startsWith(lower(url), "ext::"); };
+        // on and off mean the one that is built in
+        const bool named = std::set<std::string>{"", "true", "false", "1", "0", "yes", "no", "on", "off"}.count(v) == 0;
         const bool starts = (s == "core" && is({"hookspath", "sshcommand", "pager", "editor", "askpass", "gitproxy", "alternaterefscommand"})) ||
-            // on and off mean the one that is built in
-            (s == "core" && k == "fsmonitor" && v != "true" && v != "false" && v != "1" && v != "0" && v != "yes" && v != "no" && v != "on" && v != "off" && !v.empty()) ||
+            (s == "core" && k == "fsmonitor" && named) ||
             (s == "diff" && is({"external", "command", "textconv"})) || (s == "filter" && is({"clean", "smudge", "process"})) || (s == "merge" && k == "driver") ||
             ((s == "mergetool" || s == "difftool" || s == "browser" || s == "man") && is({"cmd", "path"})) || (s == "gpg" && is({"program", "defaultkeycommand"})) ||
             (s == "credential" && k == "helper") || (s == "alias" && startsWith(value, "!")) || (s == "sequence" && k == "editor") || (s == "interactive" && k == "difffilter") ||
@@ -224,9 +228,9 @@ std::vector<Command> gitSettings(const std::string& text) {
             (s == "submodule" && k == "url" && ext(value)) || (s == "branch" && is({"remote", "pushremote"}) && ext(value)) || (s == "url" && ext(sub)) ||
             // without this git does not take them
             (s == "protocol" && k == "allow" && (sub.empty() || lower(sub) == "ext") && v != "never") ||
-            (s == "tar" && k == "command") || (s == "guitool" && k == "cmd") || (s == "imap" && k == "tunnel") || (s == "lfs" && startsWith(lower(sub), "customtransfer.") && k == "path") ||
+            (s == "gc" && k == "recentobjectshook") || (s == "instaweb" && k == "httpd") || (s == "tar" && k == "command") || (s == "guitool" && k == "cmd") || (s == "imap" && k == "tunnel") || (s == "lfs" && startsWith(lower(sub), "customtransfer.") && k == "path") || (s == "lfs" && startsWith(lower(sub), "extension.") && is({"clean", "smudge"})) ||
             (s == "sendemail" && (is({"tocmd", "cccmd", "headercmd", "sendmailcmd"}) || (k == "smtpserver" && (value[0] == '/' || value.find(":\\") == 1 || value.find(":/") == 1)))) ||
-            (s == "submodule" && k == "update" && startsWith(value, "!")) || (s == "trailer" && is({"command", "cmd"})) || (s == "hook" && k == "command") || (s == "pager" && v != "true" && v != "false") ||
+            (s == "submodule" && k == "update" && startsWith(value, "!")) || (s == "trailer" && is({"command", "cmd"})) || (s == "hook" && k == "command") || (s == "pager" && named) ||
             ((s == "include" || s == "includeif") && k == "path");
         if (!starts || value.empty()) return;
         Command c;

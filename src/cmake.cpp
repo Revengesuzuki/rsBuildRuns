@@ -341,12 +341,14 @@ private:
         auto text = [&](size_t i) { return i < a.size() ? shown(a[i]) : std::string(); };
         // set() in a function stays there, in a macro it does not
         const Scope here = depth || (function >= 0 && !out.functions[static_cast<size_t>(function)].macro) ? Scope::local : Scope::file;
+        out.vars.sure(ifs.empty() && function < 0);
         if (filled(c, here)) return;
         // the help text of a cache entry is not part of its value
         if (c.name == "set" && a.size() > 1 && startsWith(a[0].t, "ENV{")) out.vars.add(a[0].t, text(1), a[0].line + shift, Scope::cache);
         else if (c.name == "set" && a.size() > 1) {
             const size_t e = valueEnd(a);
             out.vars.add(a[0].t, join(a, 1, e), a[0].line + shift, e == a.size() ? here : a[e].t == "CACHE" ? Scope::cache : Scope::file);
+            if (e < a.size() && a[e].t == "PARENT_SCOPE" && function < 0) out.vars.raise(a[0].t);
         }
         else if (c.name == "unset") out.vars.add(a[0].t, "(unset)", c.line + shift, here);
         else if (c.name == "option") out.vars.add(a[0].t, a.size() > 2 ? a[2].t : "OFF", c.line + shift, Scope::cache);

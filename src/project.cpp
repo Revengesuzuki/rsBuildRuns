@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <functional>
 #include <string_view>
 
@@ -151,6 +152,10 @@ void Project::index() {
     for (auto* m : {&cache, &given}) m->clear();
     for (auto* m : {&asksFor, &getsCommand, &takesList, &sought}) m->clear();
     sets.clear();
+    raised.clear();
+    inConfigure.clear();
+    brings.assign(n, {});
+    broughtBy.assign(n, {});
     putsFiles.clear();
     lookedAt.clear();
     known.clear();
@@ -179,6 +184,7 @@ void Project::index() {
                 cache[name].push_back(v);
                 cache[name].back().file = files[i].path;
             }
+            if (type == FileType::cmake && std::any_of(vs.begin(), vs.end(), [](const Value& v) { return v.up; })) raised[name].push_back(f);
         }
     }
     if (others) for (auto& o : *others) if (o.find("bin/") != std::string::npos || endsWith(o, ".pc")) lookedAt.push_back(o);
@@ -378,7 +384,9 @@ int Project::below(int from, const std::string& raw) const {
 }
 
 void Project::connect() {
-    auto link = [&](int user, int used) {
+    // line: where in the file. What Directory.Build.targets says comes last, and what Directory.Build.props says first.
+    auto link = [&](int user, int used, int line = 0) {
+        brings[static_cast<size_t>(user)].emplace_back(line, used);
         includes[static_cast<size_t>(user)].push_back(used);
         users[static_cast<size_t>(used)].push_back(user);
     };
@@ -408,7 +416,7 @@ void Project::connect() {
             if (l.above) {
                 const bool next = startsWith(l.target, "../");
                 if (const int up = nearest(lower(lastPart(l.target)), !next); up >= 0) {
-                    link(f, up);
+                    link(f, up, l.line);
                     entries[static_cast<size_t>(up)].push_back({f, l.line, l.condition});
                 }
                 continue;
@@ -426,7 +434,7 @@ void Project::connect() {
                 continue;
             }
             for (int t : target(f, l.target)) {
-                link(f, t);
+                link(f, t, l.line);
                 entries[static_cast<size_t>(t)].push_back({f, l.line, l.condition});
             }
         }
@@ -434,14 +442,14 @@ void Project::connect() {
         const FileType type = types[i];
         // MSBuild reads a.csproj.user along with a.csproj
         if (endsWith(name, "proj.user")) if (const int of = find(files[i].path.substr(0, files[i].path.size() - 5)); of >= 0) {
-            link(of, f);
+            link(of, f, INT_MAX);
             entries[i].push_back({of, 1, ""});
         }
         if (type == FileType::cmake && name == "cmakelists.txt") {
             if (const int up = nearest("cmakelists.txt", false); up >= 0) users[i].push_back(up);
         } else if (type == FileType::msbuild && !endsWith(name, ".props") && !endsWith(name, ".targets") && !endsWith(name, ".user")) {
             for (auto* auto_ : {"directory.build.props", "directory.build.targets", "directory.packages.props", "directory.build.rsp", "msbuild.rsp"})
-                if (const int up = nearest(auto_, true); up >= 0) link(f, up);
+                if (const int up = nearest(auto_, true); up >= 0) link(f, up, endsWith(auto_, ".props") ? 0 : INT_MAX);
         }
         // a task of VS Code, the settings it asks for and the debugger that starts it
         if (endsWith(name, "tasks.json") || name == "launch.json" || endsWith(name, ".code-workspace")) for (auto* beside : {"settings.json", "launch.json"})
@@ -500,6 +508,12 @@ std::vector<bool> Project::seeing(const std::set<int>& these) const {
     std::vector<bool> out(files.size());
     std::vector<int> todo;
     for (int f : these) if (f >= 0) { out[static_cast<size_t>(f)] = true; todo.push_back(f); }
+    // what is set for the folder above can be seen there, and by whoever sees that one
+    for (size_t i = 0; i < todo.size(); ++i) {
+        const auto& all = read(todo[i]).vars.all();
+        if (typeOf(todo[i]) != FileType::cmake || std::none_of(all.begin(), all.end(), [](auto& x) { return std::any_of(x.second.begin(), x.second.end(), [](const Value& v) { return v.up; }); })) continue;
+        for (auto& e : entries[static_cast<size_t>(todo[i])]) if (!out[static_cast<size_t>(e.from)]) { out[static_cast<size_t>(e.from)] = true; todo.push_back(e.from); }
+    }
     std::vector<std::vector<int>> back(files.size());
     for (size_t i = 0; i < files.size(); ++i) for (int f : includes[i]) back[static_cast<size_t>(f)].push_back(static_cast<int>(i));
     spread(back, out, todo);
@@ -513,43 +527,100 @@ std::vector<bool> Project::seeing(const std::set<int>& these) const {
     return out;
 }
 
+const std::unordered_map<int, int>& Project::brought(int file) {
+    auto& c = broughtBy[static_cast<size_t>(file)];
+    if (c) return *c;
+    c.emplace();
+    auto all = brings[static_cast<size_t>(file)];
+    std::sort(all.rbegin(), all.rend());
+    for (auto& [line, first] : all) {
+        std::vector<int> todo{first};
+        while (!todo.empty()) {
+            const int f = todo.back();
+            todo.pop_back();
+            if (f != file && c->emplace(f, line).second) for (int n : includes[static_cast<size_t>(f)]) todo.push_back(n);
+        }
+    }
+    return *c;
+}
+
+bool Project::configured(int file) {
+    if (inConfigure.empty()) {
+        inConfigure.resize(files.size());
+        std::vector<int> todo;
+        for (size_t i = 0; i < files.size(); ++i) if (types[i] == FileType::cmake && lower(lastPart(files[i].path)) == "cmakelists.txt") { inConfigure[i] = true; todo.push_back(static_cast<int>(i)); }
+        spread(includes, inConfigure, std::move(todo));
+    }
+    return file >= 0 && inConfigure[static_cast<size_t>(file)];
+}
+
+// A variable, and not something like "target x" or "SOURCES/x" that is kept as one
+static bool plainName(const std::string& n) { return n.find_first_of(" /") == std::string::npos; }
+
 const std::vector<Value>& Project::lookup(int file, const std::string& key) {
     auto& memo = looked[static_cast<size_t>(file)];
     if (auto it = memo.find(key); it != memo.end()) return it->second;
     const Extracted& e = read(file);
+    const FileType type = typeOf(file);
     std::vector<Value> out;
     bool outside = true;
+    int first = INT_MAX;  // the line from which on the file has a value of its own, whatever others say
     if (auto* own = e.vars.find(key)) {
         out = *own;
-        for (auto& v : out) v.file = path(file);
-        // set(FLAGS ${FLAGS} more) still depends on what was there
-        outside = usesItself(e.vars, key, *own) || std::all_of(own->begin(), own->end(), [](const Value& v) { return v.text == "(unset)"; });
+        for (auto& v : out) {
+            v.file = path(file);
+            if (v.settled) first = std::min(first, v.line);
+        }
+        // set(FLAGS ${FLAGS} more) still depends on what was there, and so does one that is only set behind a condition
+        const bool open = (type == FileType::cmake || type == FileType::msbuild) && plainName(key) && first == INT_MAX;
+        outside = open || usesItself(e.vars, key, *own) || std::all_of(own->begin(), own->end(), [](const Value& v) { return v.text == "(unset)"; });
     }
     if (auto it = returned[static_cast<size_t>(file)].find(key); it != returned[static_cast<size_t>(file)].end()) {
         outside = outside && !out.empty();
         out.insert(out.end(), it->second.begin(), it->second.end());
     }
-    if (outside) {
-        const FileType type = typeOf(file);
-        auto& same = sets[type];
-        if (auto it = same.find(key); it != same.end()) {
-            const auto& visible = seen(file);
-            for (int f : it->second) {
-                if (!visible[static_cast<size_t>(f)]) continue;
-                for (Value v : *read(f).vars.find(key)) {
-                    if (v.scope == Value::Scope::local) continue;
-                    v.file = path(f);
-                    out.push_back(std::move(v));
-                }
+    auto take = [&](int f, bool up) {
+        for (Value v : *read(f).vars.find(key)) {
+            if (v.scope == Value::Scope::local || v.up != up) continue;
+            v.file = path(f);
+            out.push_back(std::move(v));
+        }
+    };
+    auto& same = sets[type];
+    const auto setting = same.find(key);
+    if (outside && setting != same.end()) {
+        const auto& visible = seen(file);
+        for (int f : setting->second) if (visible[static_cast<size_t>(f)]) take(f, false);
+    } else if (first != INT_MAX && setting != same.end() && setting->second.size() > 1) {
+        // include() behind the line that sets it, which can set it again. On the same line nobody knows.
+        const auto& after = brought(file);
+        for (int f : setting->second) if (const auto it = after.find(f); it != after.end() && it->second >= first) take(f, false);
+    }
+    if (type == FileType::cmake) if (const auto up = raised.find(key); up != raised.end()) {
+        // set(X y PARENT_SCOPE) in a folder below one that counts here
+        std::set<int> done;
+        for (bool more = true; more;) {
+            more = false;
+            for (int f : up->second) if (f != file && !done.count(f)) for (auto& by : entries[static_cast<size_t>(f)]) {
+                if (by.from == file ? !outside && by.line < first : !(done.count(by.from) || (outside && seen(file)[static_cast<size_t>(by.from)]))) continue;
+                take(f, true);
+                done.insert(f);
+                more = true;
+                break;
             }
         }
-        if (out.empty() && type == FileType::cmake)
-            if (auto it = cache.find(key); it != cache.end()) out = it->second;
+    }
+    if (type == FileType::cmake && (out.empty() || (outside && plainName(key)))) if (auto it = cache.find(key); it != cache.end()) {
+        std::set<std::string> had;
+        for (auto& v : out) had.insert(v.file);
+        // a toolchain that nothing here includes is one of many, and says nothing about the others
+        const bool any = out.empty();
+        for (auto& v : it->second) if (!had.count(v.file) && (any || configured(find(v.file)))) out.push_back(v);
     }
     // ${config:my.tool} in a task of VS Code, ${cmake.X} in one of Visual Studio
     if (typeOf(file) == FileType::tasks) if (auto it = given.find(startsWith(key, "cmake.") ? key.substr(6) : key); it != given.end()) out.insert(out.end(), it->second.begin(), it->second.end());
     // a preset sets the cache, so it does not win over a plain set()
-    if (typeOf(file) == FileType::cmake && std::all_of(out.begin(), out.end(), [](const Value& v) { return v.scope == Value::Scope::cache; }))
+    if (type == FileType::cmake && ((outside && plainName(key)) || std::all_of(out.begin(), out.end(), [](const Value& v) { return v.scope == Value::Scope::cache; })))
         if (auto it = given.find(key); it != given.end()) out.insert(out.end(), it->second.begin(), it->second.end());
     return memo[key] = std::move(out);
 }

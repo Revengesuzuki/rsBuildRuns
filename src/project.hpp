@@ -5,6 +5,7 @@
 #pragma once
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -75,6 +76,8 @@ public:
 
     // Files whose variables this one can see, itself not included
     const std::vector<bool>& seen(int file);
+    // Does a CMakeLists.txt bring this file in, or is it one?
+    bool configured(int file);
     // Files that can see one of these, and these themselves
     std::vector<bool> seeing(const std::set<int>& these) const;
     // Everything the text depends on. With program only what decides which program runs, not its arguments.
@@ -141,6 +144,12 @@ private:
     };
     std::vector<std::vector<Entry>> entries;  // where a file is brought in, and when
     std::vector<std::vector<bool>> seenCache;
+    // what a file brings in, with the line, for the values that are set there after its own
+    std::vector<std::vector<std::pair<int, int>>> brings;  // line, file
+    std::vector<std::optional<std::unordered_map<int, int>>> broughtBy;  // file, the last line that leads to it
+    const std::unordered_map<int, int>& brought(int file);
+    std::vector<bool> inConfigure;
+    std::unordered_map<std::string, std::vector<int>> raised;  // variable to the files that set it for the folder above
     std::map<FileType, std::unordered_map<std::string, std::vector<int>>> sets;  // variable to the files that set it
     std::unordered_map<std::string, std::vector<Value>> cache, given;  // given: by a preset
     std::vector<std::unordered_map<std::string, std::vector<Value>>> looked;
