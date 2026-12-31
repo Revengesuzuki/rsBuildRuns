@@ -22,6 +22,11 @@ Also new, for both ways to use it:
 - `"CMAKE_TLS_VERIFY": false` without quotes, in a preset or in the settings of VS Code, turns off the check of certificates like `"OFF"`.
 - A registry for vcpkg with an empty `path` is reported, and so is an SDK package that starts with `Microsoft.` and has `..` in its name.
 - A file for Gradle in an `_UPL.xml` is reported when its name is in a variable of the file.
+- A command behind `|` or `&` in compiler flags is reported. So is one behind a `;` when it starts with `~`, `_`, a quote or a variable of the shell. Until now only `;` with a plain name, `&&`, `||` and backticks were.
+- CMake hands more than flags to a shell as it stands: the name of a definition, libraries to link, and a `|` between compiler or linker options. A command in there is reported, in `target_compile_definitions`, `target_link_libraries`, `add_compile_options` and their relatives, in the properties behind them, and in `try_compile`.
+- `cmake_parse_arguments` outside of a function gives values to settings such as `CMAKE_CXX_COMPILER_LAUNCHER`, and nothing was reported.
+- `list(APPEND CMAKE_PREFIX_PATH CACHE a /tmp/x)` was only read up to the word `CACHE`.
+- The linker takes `--audi=x` for `--audit=x`. Such short forms are reported like the whole name.
 - A line break in an argument is written out in error messages, so that it cannot start a line with `::` in the log of GitHub.
 
 ## 0.25.3, 31 December 2026
