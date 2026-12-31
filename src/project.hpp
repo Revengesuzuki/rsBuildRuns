@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #pragma once
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <optional>
@@ -71,7 +72,7 @@ public:
         return false;
     }
     // Does a preset name one of these files as a toolchain?
-    bool toolchain(const std::set<int>& files) const { return std::any_of(files.begin(), files.end(), [&](int f) { return handedFiles.count(f) > 0; }); }
+    bool toolchain(const std::set<int>& these) const { return std::any_of(these.begin(), these.end(), [&](int f) { return handedFiles.count(f) > 0; }); }
     // Does one of these files set properties for the project that this one belongs to?
     bool handedFrom(int file, const std::set<int>& from) {
         if (typeOf(file) != FileType::msbuild) return false;
