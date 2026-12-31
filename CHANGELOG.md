@@ -17,6 +17,7 @@ Also new, for both ways to use it:
 - A `.suo` file of Visual Studio is named when it is new.
 - Files behind a symbolic link that only count as build files under the name of the link are read.
 - Many symbolic links in a project with many files, as pnpm makes them, take a fraction of the time.
+- More signs that nobody can see are spelled out in a report, such as `U+180E` and the empty Braille pattern.
 - A line break in an argument is written out in error messages, so that it cannot start a line with `::` in the log of GitHub.
 
 ## 0.25.3, 31 December 2026
