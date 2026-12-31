@@ -62,6 +62,17 @@ struct Command {
     std::string from = {};     // what the file that is written is made from. Set when it counts as well under a name that build code has.
     std::string matters = {};  // for a call of a wrapper: the arguments that end up in the command
     bool again = false;        // only seen when the variables of the file were filled in first, see readAgain()
+    std::string within = {};   // the MSBuild target around it, whoever starts that one
+    std::string by = {};       // for a call of a wrapper: the kind of the command in it
+    // When it runs in a project that is built for the first time, filled in by tellWhen()
+    enum class When { opened, configured, built, asked, setting };
+    When when = When::built;
+};
+
+// A target of MSBuild, with what makes it run and what it runs
+struct BuildTarget {
+    std::string name, hooks, depends, condition;  // hooks: BeforeTargets and AfterTargets. depends: also those it calls
+    std::set<std::string> tasks = {};             // in lower case
 };
 
 // A CMake function or macro
@@ -136,6 +147,7 @@ struct Extracted {
     std::vector<Call> calls = {};
     std::vector<Open> open = {};
     std::vector<Package> packages = {}, tools = {};
+    std::vector<BuildTarget> targets = {};
     std::vector<Locked> locked = {};
     // files that a function makes from others, and out of what
     struct Placed {

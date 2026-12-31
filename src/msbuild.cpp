@@ -135,6 +135,7 @@ private:
                 if (k.kids.empty() && !tidy(k.text).empty()) if (const auto list = itemName(tidy(k.text)); !list.empty()) lists.insert(lower(list));
                 if (k.kids.empty()) out.vars.add(k.name, k.text, k.textLine ? k.textLine : k.line);
                 // BeforeClCompileTargets and the like are such lists for a C++ project
+                if (endsWith(lower(k.name), "dependson")) out.targets.push_back({"", k.name.substr(0, k.name.size() - 9), k.text, ""});
                 if (endsWith(lower(k.name), "dependson") || (endsWith(lower(k.name), "targets") && k.text.find_first_of("/\\.") == std::string::npos)) use(k.text, k.name, k.textLine ? k.textLine : k.line);
             }
         for (auto& k : n.kids) properties(k);
@@ -169,6 +170,7 @@ private:
         if (out.room(condition.size() + target.size())) {
             c.condition = condition;
             c.target = target;
+            c.within = within;
         }
         if (const size_t pad = longestPadding(raw); pad >= 40)
             c.notes.push_back(std::to_string(pad) + " blanks in a row push part of it out of view");
@@ -356,6 +358,7 @@ private:
             if (l == "crossgen2tool" || l == "_trimmercustomsteps") tool("tool setting " + n.name, a->value, a->line);
             if (l == "runtimehostconfigurationoption" && v == "startup_hooks") if (Command* c = add("tool setting STARTUP_HOOKS", more(n, "Value"), a->line)) c->notes.push_back("the program loads it whenever it starts, in the build as well");
         }
+        if (n.is("COMFileReference")) if (auto* a = n.attr("Include")) if (Command* c = add("COMFileReference", a->value, a->line)) c->notes.push_back("Windows loads this type library, and one can be made to run code");
         // regsvr32 starts the library that was just built
         for (auto& k : n.kids) if (k.is("RegisterOutput") && lower(tidy(k.text)) == "true") if (Command* c = add("RegisterOutput", "true", lineOf(k))) c->notes.push_back("the build starts the library it has made to register it");
         for (auto* name : {"AdditionalProtocArguments", "ProtocOptions"}) if (const std::string value = more(n, name); !value.empty()) plugins(name, value, n.line);
@@ -624,6 +627,11 @@ private:
             // MSBuild starts these itself
             if (name) for (auto* own : {"Build", "Rebuild", "Clean", "Restore", "Publish", "Pack", "BeforeBuild", "AfterBuild", "BeforeRebuild", "AfterRebuild", "BeforeClean", "AfterClean", "BeforeCompile", "AfterCompile", "CoreCompile", "BeforePublish", "AfterPublish", "BeforeResolveReferences", "AfterResolveReferences"})
                 if (lower(tidy(name->value)) == lower(own)) use(tidy(name->value), "MSBuild itself", n.line);
+            if (name) {
+                auto text = [&](const char* which) { auto* a = n.attr(which); return a ? a->value : std::string(); };
+                within = tidy(name->value);
+                out.targets.push_back({within, text("BeforeTargets") + ";" + text("AfterTargets"), text("DependsOnTargets"), text("Condition")});
+            }
             if (auto* a = n.attr("DependsOnTargets"); a && name) use(a->value, "DependsOnTargets of " + tidy(name->value), a->line);
         }
         if (n.is("CallTarget")) if (auto* a = n.attr("Targets")) use(a->value, "CallTarget", a->line);
@@ -649,12 +657,18 @@ private:
         else if (n.is("Sdk")) { if (auto* s = n.attr("Name")) sdk(s->value, s->line, n.attr("Version")); }
         else if (n.is("Project")) { if (auto* s = n.attr("Sdk")) sdk(s->value, s->line); }
         else if (inside) inTarget(n);
+        if (inside && parent && parent->is("Target") && !out.targets.empty()) {
+            BuildTarget& t = out.targets.back();
+            t.tasks.insert(lower(n.name.substr(n.name.find_last_of('.') + 1)));
+            if (n.is("CallTarget")) if (auto* a = n.attr("Targets")) t.depends += ";" + a->value;
+        }
+        if (n.is("Project")) if (auto* a = n.attr("InitialTargets")) out.targets.push_back({"", "*", a->value, ""});
         for (auto& k : n.kids) walk(k, &n, inside || n.is("Target"), mine);
-        if (n.is("Target")) target.clear();
+        if (n.is("Target")) { target.clear(); within.clear(); }
     }
 
     Extracted& out;
-    std::string condition, target;
+    std::string condition, target, within;
     bool script = false;  // a project for JavaScript
     std::set<std::string> lists;  // the names of these, in lower case
 };

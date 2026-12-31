@@ -293,7 +293,7 @@ void group(std::vector<Finding>& all) {
     for (size_t i = 0; i < out.size(); ++i) {
         Finding& f = out[i];
         const Command& c = f.command;
-        std::string k = key(c) + '\x1e' + (f.sameText ? "=" : "") + (f.sameFolder ? "=" : "") + '\x1e' + f.was + '\x1e' + behind[i];
+        std::string k = std::to_string(static_cast<int>(c.when)) + key(c) + '\x1e' + (f.sameText ? "=" : "") + (f.sameFolder ? "=" : "") + '\x1e' + f.was + '\x1e' + behind[i];
         for (auto& n : c.notes) k += '\x1e' + n;
         for (auto& v : f.changes) k += '\x1e' + v.name + '\x1f' + v.before + '\x1f' + v.after + '\x1f' + (v.file == c.file ? "" : v.file + ':' + std::to_string(v.line));
         auto [it, fresh] = edits.emplace(k, all.size());
@@ -987,6 +987,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     auto order = [](const Finding& a, const Finding& b) {
         return a.command.file != b.command.file ? a.command.file < b.command.file : a.command.line < b.command.line;
     };
+    if (before.files.empty()) tellWhen(now, rep.findings);
     for (auto* v : {&rep.findings, &rep.fileWork, &rep.settings}) {
         std::stable_sort(v->begin(), v->end(), order);
         group(*v);

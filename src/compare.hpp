@@ -77,6 +77,7 @@ struct Unread {
 };
 
 struct Report {
+    bool whole = false;  // everything in a folder, not what is new in a change
     int buildFiles = 0;  // changed files of a kind we read
     std::vector<Finding> findings;
     // seen, but not counted
@@ -95,5 +96,7 @@ struct Report {
     int exitCode() const { return !findings.empty() ? 1 : !unread.empty() ? 2 : 0; }
 };
 
+// When does each of these run, once somebody opens the project, configures it and builds it?
+void tellWhen(Project& p, std::vector<Finding>& all);
 // changes: the build files that differ. others: every other file that differs, as it is called now.
 Report compare(const Snapshot& before, const Snapshot& after, const std::vector<FileChange>& changes, const std::vector<std::string>& others);

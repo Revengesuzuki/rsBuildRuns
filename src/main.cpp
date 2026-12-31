@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "check.hpp"
+#include "folder.hpp"
 #include "limits.hpp"
 #include "report.hpp"
 #include "text.hpp"
@@ -27,10 +28,13 @@
 static const char* const usage =
     "rsbuildruns [options] <old> <new>\n"
     "rsbuildruns [options] <old>...<new>\n"
+    "rsbuildruns [options] --folder <folder>\n"
     "\n"
     "Lists the commands and downloads that <new> adds to the build files of <old>.\n"
     "The form with three dots starts from the commit where the two went apart, as a\n"
     "pull request does.\n"
+    "With --folder it lists all that the build files in a folder run or download, for\n"
+    "a project that you want to build for the first time. That needs no git.\n"
     "\n"
     "  -C <folder>       the repository, instead of the current folder\n"
     "  --format <kind>   text, json or github (default: text)\n"
@@ -69,46 +73,52 @@ static std::vector<std::string> arguments(int argc, char** argv) {
     return {argv + std::min(argc, 1), argv + argc};
 }
 
+static Report compared(const std::string& dir, const std::vector<std::string>& revs, bool fork) {
+    Git git(dir);
+    const std::string to = git.tree(revs[1]);
+    const std::string from = git.tree(fork ? git.mergeBase(revs[0], revs[1]) : revs[0]);
+    ReadCache cache;
+    return check(git, from, to, cache);
+}
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     const std::vector<std::string> given = arguments(argc, argv);
-    std::string dir = ".", format = "text";
+    std::string dir = ".", format = "text", folder;
     bool reportOnly = false;
     std::vector<std::string> revs;
     auto wrong = [](const std::string& why) {
-        std::cerr << "rsbuildruns: " << why << "\n\n" << usage;
+        std::cerr << "rsbuildruns: " << printable(why) << "\n\n" << usage;
         return 2;
     };
     for (size_t i = 0; i < given.size(); ++i) {
         const std::string& a = given[i];
         if (a == "--help" || a == "-h") { std::cout << usage; return 0; }
         if (a == "--version") { std::cout << "rsbuildruns " RSBUILDRUNS_VERSION "\n"; return 0; }
-        if (a == "-C" || a == "--format") {
-            if (++i >= given.size()) return wrong(a + " needs a value");
-            (a == "-C" ? dir : format) = given[i];
+        if (a == "-C" || a == "--format" || a == "--folder") {
+            if (++i >= given.size() || given[i].empty()) return wrong(a + " needs a value");
+            (a == "-C" ? dir : a == "--format" ? format : folder) = given[i];
         } else if (a == "--report-only") reportOnly = true;
         else if (startsWith(a, "-") || a.empty()) return wrong("unknown option '" + a + "'");
         else revs.push_back(a);
     }
     if (format != "text" && format != "json" && format != "github") return wrong("unknown format '" + format + "'");
+    if (!folder.empty() && !revs.empty()) return wrong("--folder looks at the files as they lie there, so it takes no commits");
+    if (!folder.empty() && format == "github") return wrong("--folder has the formats text and json");
     bool fork = false;
     if (revs.size() == 1)
         if (const size_t dots = revs[0].find("..."); dots != std::string::npos && dots && dots + 3 < revs[0].size()) {
             revs = {revs[0].substr(0, dots), revs[0].substr(dots + 3)};
             fork = true;
         }
-    if (revs.size() != 2) return wrong("give two commits");
+    if (revs.size() != 2 && folder.empty()) return wrong("give two commits");
 
     try {
         // the largest projects that were measured take seconds
         limit(std::chrono::minutes(10), 4096);
-        Git git(dir);
-        const std::string to = git.tree(revs[1]);
-        const std::string from = git.tree(fork ? git.mergeBase(revs[0], revs[1]) : revs[0]);
-        ReadCache cache;
-        const Report r = check(git, from, to, cache);
+        const Report r = folder.empty() ? compared(dir, revs, fork) : checkFolder(folder);
         const std::string said = format == "json" ? asJson(r) : format == "github" ? asGithub(r, token(), reportOnly) : asText(r);
         const std::string page = format == "github" ? asMarkdown(r) : "";
         unlimited();
@@ -120,7 +130,7 @@ int main(int argc, char** argv) {
         if (code == 1 && reportOnly) return r.unread.empty() ? 0 : 2;
         return code;
     } catch (const std::exception& e) {
-        std::cerr << "rsbuildruns: " << e.what() << "\n";
+        std::cerr << "rsbuildruns: " << printable(e.what()) << "\n";
         return 2;
     }
 }

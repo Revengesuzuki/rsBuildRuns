@@ -1696,6 +1696,7 @@ std::vector<Command> Project::commands(int file, const Wrappers& w) {
         }
         Command k;
         k.kind = c.name + "()";
+        k.by = best->kind;
         for (auto& a : c.args) k.text += (k.text.empty() ? "" : " ") + a;
         k.line = c.line;
         k.cls = best->cls == Command::Class::files ? Command::Class::files : best->cls;
