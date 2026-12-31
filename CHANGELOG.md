@@ -27,6 +27,10 @@ Also new, for both ways to use it:
 - `cmake_parse_arguments` outside of a function gives values to settings such as `CMAKE_CXX_COMPILER_LAUNCHER`, and nothing was reported.
 - `list(APPEND CMAKE_PREFIX_PATH CACHE a /tmp/x)` was only read up to the word `CACHE`.
 - The linker takes `--audi=x` for `--audit=x`. Such short forms are reported like the whole name.
+- A file with a value of its own for a variable hid what others say about it. With `if(NOT TOOL) set(TOOL python3)`, a `CACHE` entry or `<Tool Condition="'$(Tool)' == ''">`, a new value in a parent folder, a preset or `Directory.Build.props` was not seen. Neither was one that came in after the file had set its own, from `include()`, an `Import`, `Directory.Build.targets`, `Directory.Build.rsp` or `set(TOOL x PARENT_SCOPE)` in a folder below.
+- Another number in an address that a program is given, as in `curl http://${IP}/x`, was only listed as a number.
+- Files of a commit that look like a repository were not recognized when `HEAD` among them was a symbolic link to nothing.
+- `--folder` lists `gc.recentObjectsHook`, extensions of Git LFS and `instaweb.httpd` in the settings of git.
 - A line break in an argument is written out in error messages, so that it cannot start a line with `::` in the log of GitHub.
 
 ## 0.25.3, 31 December 2026
