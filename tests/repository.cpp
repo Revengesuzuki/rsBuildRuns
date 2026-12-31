@@ -293,6 +293,14 @@ int main(int argc, char** argv) {
     link("two", "in");
     commit("way7");
     same(run("way5 way7", root), 0, "a new link, and another one changed");
+    // folders that become links to the top, where each link also leads to all the others
+    git("reset --hard way0");
+    for (int i = 0; i < 40; ++i) put("top" + std::to_string(i) + "/y.cmake", "message(a)\n");
+    commit("way8");
+    for (int i = 0; i < 40; ++i) link(".", ("top" + std::to_string(i)).c_str());
+    commit("way9");
+    same(run("way8 way9", root), 1, "many links to the top");
+    check(says("top0/late.cmake:1") && says("the same edit in 39 more files"), "each file once for each link");
     git("reset --hard way0");
 #endif
     git("checkout --detach main3");
