@@ -906,20 +906,27 @@ static bool asksGit(const Command& c) {
     return c.cls == Command::Class::files || p == "git" || endsWith(p, "/git") || p.find("git_executable") != std::string::npos;
 }
 
-std::set<std::string> Project::handedTo(int file, const Function& fn, const std::string& name, int steps) {
-    std::set<std::string> out;
+const std::vector<std::pair<int, const Call*>>& Project::callsTo(const std::string& name) {
+    static const std::vector<std::pair<int, const Call*>> none;
     if (!countedCalls) {
         countedCalls = true;
         for (size_t i = 0; i < files.size(); ++i) for (auto& c : files[i].read->calls) callsOf[c.name].emplace_back(static_cast<int>(i), &c);
     }
-    const auto it = callsOf.find(fn.name);
-    if (it == callsOf.end()) return out;
+    const auto it = callsOf.find(name);
+    return it == callsOf.end() ? none : it->second;
+}
+
+std::set<std::string> Project::handedTo(int file, const Function& fn, const std::string& name, int steps, const Call* only) {
+    std::set<std::string> out;
+    const auto& calls = callsTo(fn.name);
+    if (calls.empty()) return out;
     const size_t at = static_cast<size_t>(std::find(fn.params.begin(), fn.params.end(), name) - fn.params.begin());
     std::string key;
     for (auto& p : fn.parses) if (startsWith(name, p.prefix + "_")) key = name.substr(p.prefix.size() + 1);
     const bool rest = name == "ARGN" || name == "ARGV", nth = !rest && startsWith(name, "ARGV") && name.size() < 7 && name.find_first_not_of("0123456789", 4) == std::string::npos;
     if (at == fn.params.size() && key.empty() && !rest && !nth) return out;
-    for (auto& [f, c] : it->second) {
+    for (auto& [f, c] : calls) {
+        if (only && c != only) continue;
         if (out.size() >= mostNames) { over.insert(file); break; }
         std::string v;
         const size_t one = nth ? std::stoul(name.substr(4)) : at;
@@ -958,20 +965,27 @@ const std::vector<Command>& Project::opened(int file) {
     auto key = [](const Command& c) { return std::to_string(c.line) + '\x1f' + c.kind + '\x1f' + c.text; };
     for (auto& c : e.commands) had.insert(key(c));
     for (auto& o : e.open) {
-        std::vector<std::map<std::string, std::string>> ways{{}};
-        for (auto& n : o.names) {
-            std::set<std::string> all;
-            if (o.function >= 0) all = handedTo(file, e.functions[static_cast<size_t>(o.function)], n, 3);
-            std::vector<std::map<std::string, std::string>> next;
-            for (auto& w : ways) for (std::string v : all) {
-                if (next.size() >= mostNames) { over.insert(file); break; }
-                if (v.size() > 1 && v[0] == '"') if (const auto one = words(v); one.size() == 1) v = one[0];
-                // no keyword and hardly a setting is without a capital letter
-                if (v.size() > 2000 || (o.name == "set" && !settingWord(v)) || std::none_of(v.begin(), v.end(), [](unsigned char x) { return std::isupper(x); })) continue;
-                next.push_back(w);
-                next.back()[n] = v;
+        // what one call hands over belongs together, two calls are never mixed
+        std::set<std::map<std::string, std::string>> ways;
+        const Function* fn = o.function >= 0 ? &e.functions[static_cast<size_t>(o.function)] : nullptr;
+        if (fn) for (auto& call : callsTo(fn->name)) {
+            std::vector<std::map<std::string, std::string>> here{{}};
+            for (auto& n : o.names) {
+                std::vector<std::map<std::string, std::string>> next;
+                for (std::string v : handedTo(file, *fn, n, 3, call.second)) {
+                    if (v.size() > 1 && v[0] == '"') if (const auto one = words(v); one.size() == 1) v = one[0];
+                    // no keyword and hardly a setting is without a capital letter
+                    if (v.size() > 2000 || (o.name == "set" && !settingWord(v)) || std::none_of(v.begin(), v.end(), [](unsigned char x) { return std::isupper(x); })) continue;
+                    for (auto& w : here) {
+                        if (next.size() >= mostNames) { over.insert(file); break; }
+                        next.push_back(w);
+                        next.back()[n] = v;
+                    }
+                }
+                if (!next.empty()) here = std::move(next);
             }
-            if (!next.empty()) ways = std::move(next);
+            if (ways.size() >= mostNames) { over.insert(file); break; }
+            ways.insert(here.begin(), here.end());
         }
         for (auto& w : ways) if (!w.empty()) for (auto& c : readOpen(o, w, port)) {
             // set(${name} ${${name}} PARENT_SCOPE) hands on what is there

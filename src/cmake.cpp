@@ -634,8 +634,7 @@ private:
             if (name.find("${") == std::string::npos) continue;
             std::vector<std::string> todo{name};
             std::set<std::string> done;
-            while (!todo.empty()) {
-                if (done.size() >= 20000) { out.cut = "the name of a variable in it can be one of more than 20,000"; break; }
+            while (!todo.empty() && done.size() < 200) {
                 const std::string t = todo.back();
                 todo.pop_back();
                 if (!done.insert(t).second) continue;
