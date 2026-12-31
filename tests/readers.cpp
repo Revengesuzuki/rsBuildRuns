@@ -1454,6 +1454,8 @@ static void whenItRuns() {
     same(git("[tar \"x\"]\ncommand=a\n[lfs \"customtransfer.x\"]\npath=b\n[url \"ext::sh -c c\"]\ninsteadOf=https://\n[sendemail]\nsmtpServer=/d\ntoCmd=e\n[imap]\ntunnel=f\n[guitool \"x\"]\ncmd=g\n[submodule \"x\"]\nurl=ext::h\n[branch \"m\"]\nremote=ext::i\n[protocol \"ext\"]\nallow=always\n"),
         "2 tar.x.command | a\n4 lfs.customtransfer.x.path | b\n6 url.ext::sh -c c.insteadOf | https://\n8 sendemail.smtpServer | /d\n9 sendemail.toCmd | e\n11 imap.tunnel | f\n13 guitool.x.cmd | g\n15 submodule.x.url | ext::h\n17 branch.m.remote | ext::i\n19 protocol.ext.allow | always\n", "settings that few use");
     same(git("[sendemail]\nsmtpserver=mail.example.invalid\n[protocol \"ext\"]\nallow=never\n[tar \"x\"]\nremote=true\n"), "", "and others with such names");
+    same(git("[gc]\nrecentObjectsHook=a\n[lfs \"extension.x\"]\nclean=b\nsmudge=c\npriority=0\n[instaweb]\nhttpd=d\n[pager]\nlog=0\ndiff=off\nshow=e\n"),
+        "2 gc.recentObjectsHook | a\n4 lfs.extension.x.clean | b\n5 lfs.extension.x.smudge | c\n8 instaweb.httpd | d\n12 pager.show | e\n", "settings that were missed, and a pager that is only on or off");
     for (const std::string t : {"[", "[a", "[a \"", "[core]\nfsmonitor=\\", "[core]\nfsmonitor=\"", "a=b", "[]\n=", "[core]fsmonitor"}) git(t);
 }
 
@@ -1472,6 +1474,25 @@ static void lastOnes() {
     same(cmake("set(CMAKE_CXX_FLAGS \"-O2;-Wall;/W4;${EXTRA};$<1:-g>;\")\ntarget_compile_definitions(a PRIVATE A \"B=1 | 2\" \"C;D\" \"$<$<CONFIG:Debug>:E>\")\nadd_definitions(-DA=a|b -DF)\ntarget_compile_options(a PRIVATE -Wall \"-DX=a|b\" \"SHELL:-include x.h\")\ntarget_link_libraries(a PUBLIC m \"-framework Cocoa\" \"b;c\" d::e)\n"),
         "", "nothing for a shell in flags, definitions, options and libraries");
     same(cmake("set(X \"-O2 -W3\")\nstring(REGEX REPLACE \"-(W3|W4)\" \"\" X \"${X}\")\nset(CMAKE_CXX_FLAGS \"${X} -g\")\ntarget_link_libraries(a \"${X}\")\nset(Y \"${CMAKE_CXX_FLAGS}\")\nstring(REGEX REPLACE \"/RTC(su|[1su])\" \"\" Y \"${Y}\")\nset(CMAKE_C_FLAGS \" ${Y}\")\nforeach(v CMAKE_CXX_FLAGS CMAKE_C_FLAGS)\nstring(REGEX REPLACE \"/RTC(su|[1su])\" \"\" ${v} \"${${v}}\")\nendforeach()\nset(CMAKE_OBJC_FLAGS \" ${CMAKE_C_FLAGS}\")\n"), "", "a pattern is no command");
+    // A value that others set as well. In misses.cpp are those that count.
+    auto quiet = [](const Files& before, const std::string& path, const std::string& text) {
+        Files after = before;
+        after[path] = text;
+        return found(two(before, after));
+    };
+    const std::string run = "execute_process(COMMAND ${T} gen)\n", project = "project(p)\n";
+    const Files top{{"CMakeLists.txt", project + "add_subdirectory(s)\n"}, {"s/CMakeLists.txt", "set(T a)\n" + run}};
+    same(quiet(top, "CMakeLists.txt", project + "set(T b)\nadd_subdirectory(s)\n"), "", "a folder with a value of its own does not take the one above");
+    same(quiet({{"CMakeLists.txt", project + "include(o.cmake)\nset(T a)\n" + run}, {"o.cmake", "set(A 1)\n"}}, "o.cmake", "set(T b)\n"), "", "set after the include()");
+    same(quiet({{"CMakeLists.txt", project + "set(T a)\nadd_subdirectory(s)\n" + run}, {"s/CMakeLists.txt", "set(A 1)\n"}}, "s/CMakeLists.txt", "set(T b)\n"), "", "a folder below keeps what it sets");
+    const Files chains{{"CMakeLists.txt", project}, {"a.toolchain.cmake", "set(T a CACHE STRING \"\")\n" + run}, {"b.toolchain.cmake", "set(A 1)\n"}, {"c.h.cmake.in", "#define X \"@X@\"\n"}};
+    same(quiet(chains, "b.toolchain.cmake", "set(T b CACHE STRING \"\")\n"), "", "a toolchain beside this one");
+    Files more = chains;
+    more["b.toolchain.cmake"] = "set(T b CACHE STRING \"\")\n";
+    check(two(chains, more).beyond.empty(), "nothing about a template that is as it was");
+    const std::string target = "<Target Name='x' BeforeTargets='Build'><Exec Command='$(T) gen'/></Target></Project>", other = "<Project><PropertyGroup><T>b</T></PropertyGroup></Project>";
+    same(quiet({{"a.csproj", "<Project><PropertyGroup><T>a</T></PropertyGroup>" + target}, {"Directory.Build.props", "<Project/>"}}, "Directory.Build.props", other), "", "Directory.Build.props comes first");
+    same(quiet({{"a.csproj", "<Project><Import Project='x.props'/>\n<PropertyGroup><T>a</T></PropertyGroup>" + target}, {"x.props", "<Project/>"}}, "x.props", other), "", "set after the import");
     // false without quotes
     for (auto* v : {"false", "{\"type\": \"BOOL\", \"value\": false}"}) same(texts("CMakePresets.json", "{\"version\": 3, \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"CMAKE_TLS_VERIFY\": " + std::string(v) + "}}]}"), "1 preset setting CMAKE_TLS_VERIFY: OFF|", "certificates that a preset does not check");
     same(texts("CMakePresets.json", "{\"version\": 3, \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"CMAKE_TLS_VERIFY\": true, \"A\": false, \"B\": null}}]}"), "", "switches of a preset that say nothing");

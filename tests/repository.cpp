@@ -217,9 +217,10 @@ static void wholeFolder() {
     // git writes the ids of commits in such files, and this is none
     const std::string id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     put("logs/refs/x.cmake", id + " ()\nexecute_process(COMMAND echo in a log)\n");
+    put("logs/refs/z/.env", id + " " + id + " a\nLD_PRELOAD=in/a/log.so\n");
     put("logs/refs/y.cmake", id + " " + id + " a <b> 1 +0000\tcommit: c\n");
     look();
-    check(says("echo in a log") && !says("logs/refs/y.cmake"), "a script that looks like a log of git");
+    check(says("echo in a log") && says("in/a/log.so") && !says("logs/refs/y.cmake"), "a script that looks like a log of git");
 }
 
 int main(int argc, char** argv) {
@@ -450,6 +451,14 @@ int main(int argc, char** argv) {
     std::ofstream(fake / "HEAD") << "ref: refs/heads/main\n";
     same(run("one one", fake), 2, "a repository among the files");
     check(says("look like a repository inside of another one"), "says so");
+    // git also takes a HEAD that is a link to nothing
+    fs::remove(fake / "HEAD");
+    std::error_code noLinks;
+    fs::create_symlink("refs/heads/x", fake / "HEAD", noLinks);
+    if (!noLinks) {
+        same(run("one one", fake), 2, "a repository among the files with a link for its HEAD");
+        check(says("look like a repository inside of another one"), "says so as well");
+    }
     same(run("one one", root / ".git"), 0, "the folder .git itself");
 
     // a name that is not in ASCII
