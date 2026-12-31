@@ -15,6 +15,7 @@
 #endif
 
 #include "check.hpp"
+#include "limits.hpp"
 #include "report.hpp"
 #include "text.hpp"
 
@@ -76,14 +77,19 @@ int main(int argc, char** argv) {
     if (revs.size() != 2) return wrong("give two commits");
 
     try {
+        // the largest projects that were measured take seconds
+        limit(std::chrono::minutes(10), 4096);
         Git git(dir);
         const std::string to = git.tree(revs[1]);
         const std::string from = git.tree(fork ? git.mergeBase(revs[0], revs[1]) : revs[0]);
         ReadCache cache;
         const Report r = check(git, from, to, cache);
-        std::cout << (format == "json" ? asJson(r) : format == "github" ? asGithub(r, token(), reportOnly) : asText(r)) << std::flush;
+        const std::string said = format == "json" ? asJson(r) : format == "github" ? asGithub(r, token(), reportOnly) : asText(r);
+        const std::string page = format == "github" ? asMarkdown(r) : "";
+        unlimited();
+        std::cout << said << std::flush;
         if (format == "github")
-            if (const char* f = std::getenv("GITHUB_STEP_SUMMARY"); f && *f) std::ofstream(f, std::ios::app | std::ios::binary) << asMarkdown(r);
+            if (const char* f = std::getenv("GITHUB_STEP_SUMMARY"); f && *f) std::ofstream(f, std::ios::app | std::ios::binary) << page;
         if (!std::cout) { std::cerr << "rsbuildruns: could not write the report\n"; return 2; }
         const int code = r.exitCode();
         if (code == 1 && reportOnly) return r.unread.empty() ? 0 : 2;

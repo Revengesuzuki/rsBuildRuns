@@ -5,6 +5,7 @@
 #include "check.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -77,8 +78,11 @@ static Listing earlier(const Listing& now, const std::vector<ChangedFile>& chang
 
 // Where a symbolic link leads, from the top of the repository, also through other links. Nothing when that is somewhere else or in a circle.
 static std::optional<std::string> leads(Git& git, const std::vector<Git::Entry>& links, const Git::Entry& link) {
+    // no system takes a longer path
+    constexpr size_t longest = 4096;
     // step by step as the system does it: .. behind a link goes up from where that link leads
-    std::vector<std::string> todo, at;  // todo: the next one last
+    std::vector<std::string> todo;  // the next one last
+    std::string at;
     auto put = [&](const std::string& path) {
         size_t end = path.size();
         for (size_t i = path.size() + 1; i--;) if (!i || path[i - 1] == '/' || path[i - 1] == '\\') {
@@ -88,59 +92,85 @@ static std::optional<std::string> leads(Git& git, const std::vector<Git::Entry>&
     };
     auto enter = [&](const Git::Entry& l) {
         const std::string to = git.blob(l.id);
-        if (to.empty() || to[0] == '/' || to[0] == '\\' || (to.size() > 1 && to[1] == ':')) return false;
+        if (to.empty() || to.size() > longest || to[0] == '/' || to[0] == '\\' || (to.size() > 1 && to[1] == ':')) return false;
         put(to);
         return true;
     };
-    auto path = [&] {
-        std::string all;
-        for (auto& x : at) all += (all.empty() ? "" : "/") + x;
-        return all;
-    };
+    auto up = [&] { at.resize(at.find('/') == std::string::npos ? 0 : at.rfind('/')); };
     if (!enter(link)) return {};
-    for (size_t from = 0, slash; (slash = link.path.find('/', from)) != std::string::npos; from = slash + 1) at.push_back(link.path.substr(from, slash - from));
+    at = link.path;
+    up();
     for (int steps = 0; !todo.empty();) {
         const std::string one = todo.back();
         todo.pop_back();
         if (one == ".") continue;
         if (one == "..") {
             if (at.empty()) return {};
-            at.pop_back();
+            up();
             continue;
         }
-        at.push_back(one);
-        const std::string here = path();
-        const auto l = std::lower_bound(links.begin(), links.end(), here, [](const Git::Entry& e, const std::string& p) { return e.path < p; });
-        if (l == links.end() || l->path != here) continue;
+        at += (at.empty() ? "" : "/") + one;
+        if (at.size() > longest) return {};
+        const auto l = std::lower_bound(links.begin(), links.end(), at, [](const Git::Entry& e, const std::string& p) { return e.path < p; });
+        if (l == links.end() || l->path != at) continue;
         if (++steps > 40 || !enter(*l)) return {};
-        at.pop_back();
+        up();
     }
-    return path();
+    return at;
 }
 
+// How many names links can give to files, all of them together. Each link to the top folder has a name for every file.
+struct Names {
+    size_t left = 200000;
+    bool out = false;
+};
+
+// The files that links give another name
+struct More {
+    std::vector<Git::Entry> build;
+    std::vector<std::string> others;
+    void into(Listing& all) {
+        auto before = [](const Git::Entry& a, const Git::Entry& b) { return a.path < b.path; };
+        if (!build.empty()) {
+            const auto old = static_cast<std::ptrdiff_t>(all.build.size());
+            std::sort(build.begin(), build.end(), before);
+            all.build.insert(all.build.end(), std::make_move_iterator(build.begin()), std::make_move_iterator(build.end()));
+            std::inplace_merge(all.build.begin(), all.build.begin() + old, all.build.end(), before);
+        }
+        if (!others.empty()) {
+            others.insert(others.end(), all.others->begin(), all.others->end());
+            std::sort(others.begin(), others.end());
+            all.others = std::make_shared<const std::vector<std::string>>(std::move(others));
+        }
+        *this = {};
+    }
+    void add(More&& more) {
+        build.insert(build.end(), std::make_move_iterator(more.build.begin()), std::make_move_iterator(more.build.end()));
+        others.insert(others.end(), std::make_move_iterator(more.others.begin()), std::make_move_iterator(more.others.end()));
+    }
+};
+
 // What lies behind a link that changed, under the names it gives to the files. False when there is nothing.
-static bool behind(Git& git, const std::string& tree, Listing& all, const std::string& link, const std::string& to, std::set<std::string>& names) {
+// all: the files as git has them. With the names of other links among them, each link to the top would double all of it.
+static bool behind(Git& git, const std::string& tree, const Listing& all, More& more, const std::string& link, const std::string& to, std::set<std::string>& names, Names& most) {
     auto named = [&](const std::string& p) { return p == to ? link : to.empty() ? link + "/" + p : startsWith(p, to + "/") ? link + p.substr(to.size()) : ""; };
     bool any = false;
-    std::vector<Git::Entry> build;
-    for (auto& e : all.build) if (std::string n = named(e.path); !n.empty()) {
+    auto one = [&] {
         any = true;
+        if (most.left) --most.left; else most.out = true;
+        return !most.out;
+    };
+    for (auto& e : all.build) if (std::string n = named(e.path); !n.empty()) {
+        if (!one()) return true;
         names.insert(n);
         // a makefile is one by its name, and the link has another
-        if (buildFile(n)) build.push_back({e.mode, e.id, std::move(n)});
+        if (buildFile(n)) more.build.push_back({e.mode, e.id, std::move(n)});
     }
-    std::vector<std::string> others;
     for (auto& p : *all.others) if (std::string n = named(p); !n.empty()) {
-        any = true;
+        if (!one()) return true;
         names.insert(n);
-        if (!buildFile(n)) others.push_back(std::move(n));
-        else for (auto& e : git.list(tree, p)) build.push_back({e.mode, e.id, n});
-    }
-    for (auto& e : build) all.build.insert(std::upper_bound(all.build.begin(), all.build.end(), e, [](const Git::Entry& a, const Git::Entry& b) { return a.path < b.path; }), std::move(e));
-    if (!others.empty()) {
-        others.insert(others.end(), all.others->begin(), all.others->end());
-        std::sort(others.begin(), others.end());
-        all.others = std::make_shared<const std::vector<std::string>>(std::move(others));
+        if (!buildFile(n)) more.others.push_back(std::move(n));
+        else for (auto& e : git.list(tree, p)) more.build.push_back({e.mode, e.id, n});
     }
     return any;
 }
@@ -171,12 +201,14 @@ static void follow(Git& git, const std::string& from, const std::string& to, con
         for (auto& c : through) linked.push_back(&c);
     }
     std::set<std::string> was, is;
+    Names most;
+    More moreNow, moreHad;
     std::vector<std::pair<const ChangedFile*, std::string>> leading;
     for (auto* c : linked) {
         done.insert(c->newPath);
         if (c->oldMode == "120000") {
             try {
-                if (const auto at = leads(git, had.links, {c->oldMode, c->oldId, c->oldPath})) behind(git, from, had, c->oldPath, *at, was);
+                if (const auto at = leads(git, had.links, {c->oldMode, c->oldId, c->oldPath})) behind(git, from, had, moreHad, c->oldPath, *at, was, most);
             } catch (const GitError&) {}  // then everything behind the new one is new
         }
         if (c->newMode != "120000") continue;
@@ -185,18 +217,24 @@ static void follow(Git& git, const std::string& from, const std::string& to, con
             else unread.push_back({c->newPath, 0, "a symbolic link that leads out of the repository, or in a circle"});
         } catch (const GitError&) { unread.push_back({c->newPath, 0, "a symbolic link that this partial clone does not have"}); }
     }
+    // what a link had before counts below, so those come in first
+    const Listing hadReal = had;
+    moreHad.into(had);
     for (auto& [c, at] : leading) {
+        if (most.out) break;
         std::set<std::string> names;
-        Listing with = now;
-        const bool any = behind(git, to, with, c->newPath, at, names), builds = std::any_of(names.begin(), names.end(), buildFile);
+        More with;
+        const bool any = behind(git, to, now, with, c->newPath, at, names, most), builds = std::any_of(names.begin(), names.end(), buildFile);
         if (!any) {
             if (buildFile(c->newPath)) unread.push_back({c->newPath, 0, "a symbolic link to something that is not in the repository"});
             else beyond.push_back(c->newPath + " is a symbolic link to " + at + ", which is not in the repository");
         } else if (names.count(c->newPath) || c->oldMode == "120000" || std::any_of(names.begin(), names.end(), [&](const std::string& n) { return was.count(n) > 0; }) || below(had, c->newPath)) {
-            now = std::move(with);
+            moreNow.add(std::move(with));
             is.insert(names.begin(), names.end());
         } else if (builds) beyond.push_back(c->newPath + " is a new symbolic link to " + (at.empty() ? "the top folder" : at) + ". The build files there were read under their own names only");
     }
+    const Listing nowReal = now;
+    moreNow.into(now);
     auto has = [](const Listing& all, const std::string& p) {
         const auto e = std::lower_bound(all.build.begin(), all.build.end(), p, [](const Git::Entry& a, const std::string& b) { return a.path < b; });
         return e != all.build.end() && e->path == p;
@@ -219,13 +257,16 @@ static void follow(Git& git, const std::string& from, const std::string& to, con
                 // a build file under a name that only the link has
                 else if (!buildFile(c.newPath)) {
                     std::set<std::string> names;
-                    if (!c.added()) behind(git, from, had, n, c.newPath, names);
-                    if (!c.deleted()) behind(git, to, now, n, c.newPath, names);
+                    if (!c.added()) behind(git, from, hadReal, moreHad, n, c.newPath, names, most);
+                    if (!c.deleted()) behind(git, to, nowReal, moreNow, n, c.newPath, names, most);
                     changes.push_back({c.added() ? "" : n, c.deleted() ? "" : n});
                 }
             }
         } catch (const GitError&) { all = false; }
     }
+    moreHad.into(had);
+    moreNow.into(now);
+    if (most.out && !now.links.empty()) unread.push_back({linked.empty() ? now.links.front().path : linked.front()->newPath, 0, "symbolic links give the files here more names than can be compared"});
     if (!all) beyond.push_back("symbolic links, this partial clone does not have all of them. A changed file behind one was not looked for");
 }
 
