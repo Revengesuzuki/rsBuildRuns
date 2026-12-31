@@ -104,7 +104,7 @@ With Visual Studio the program is `build\Release\rsbuildruns.exe`, after `cmake 
 | 1 | There are new or changed commands, or any with `--folder`, also when a file could not be read as well |
 | 2 | Something could not be checked: a file that does not parse, a commit this clone does not have |
 
-A build file that cannot be read never counts as clean. Templates that are no scripts are only named. Neither does a symbolic link that leads out of the repository. Behind one that leads to another place in it, the build files and scripts are compared like those that were there before.
+A build file that cannot be read never counts as clean. Neither does a symbolic link that leads out of the repository. Behind one that leads to another place in it, the build files and scripts are compared like those that were there before. Templates that are no scripts are only named.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 

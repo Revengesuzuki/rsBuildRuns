@@ -18,6 +18,10 @@ Also new, for both ways to use it:
 - Files behind a symbolic link that only count as build files under the name of the link are read.
 - Many symbolic links in a project with many files, as pnpm makes them, take a fraction of the time.
 - More signs that nobody can see are spelled out in a report, such as `U+180E` and the empty Braille pattern.
+- `cmake_language(DEFER ID_VAR CALL CALL execute_process ...)` runs the program, and nothing was reported.
+- `"CMAKE_TLS_VERIFY": false` without quotes, in a preset or in the settings of VS Code, turns off the check of certificates like `"OFF"`.
+- A registry for vcpkg with an empty `path` is reported, and so is an SDK package that starts with `Microsoft.` and has `..` in its name.
+- A file for Gradle in an `_UPL.xml` is reported when its name is in a variable of the file.
 - A line break in an argument is written out in error messages, so that it cannot start a line with `::` in the log of GitHub.
 
 ## 0.25.3, 31 December 2026
