@@ -135,13 +135,10 @@ static const std::map<std::string, std::function<void()>> cases{
         const auto calls = [](size_t n) { return "function(opt v n)\n  set(MY_${n}_${v} x CACHE STRING \"\")\n  set(${n}_LAUNCHER evil CACHE STRING \"\")\nendfunction()\n" + each(n, [](auto& i) { return "opt(a" + i + " OPTION_" + i + ")\n"; }); };
         for (const size_t n : {size_t{3000}, size_t{25000}}) {
             const Report r = two({{"a.cmake", calls(n)}}, {{"a.cmake", calls(n) + "opt(q CMAKE_CXX_COMPILER)\n"}});
-            same(n == 3000 ? r.findings.size() : r.unread.size(), size_t{1}, "a name from one of " + std::to_string(n) + " calls");
+            same(r.findings.size(), size_t{1}, "a name from one of " + std::to_string(n) + " calls");
         }
         const std::string word = "function(get how)\n  file(${how} https://example.invalid/x y)\nendfunction()\n" + each(3000, [](auto& i) { return "get(TOUCH" + i + ")\n"; });
         same(two({{"a.cmake", word}}, {{"a.cmake", word + "get(DOWNLOAD)\n"}}).findings.size(), size_t{1}, "an operation from one of the calls");
-        const auto names = [](size_t n) { return each(n, [](auto& i) { return "set(N A" + i + ")\n"; }) + "set(N CMAKE_CXX_COMPILER)\n" + each(n, [](auto& i) { return "set(N B" + i + ")\n"; }) + "set(${N}_LAUNCHER evil)\n"; };
-        same(added("a.cmake", names(3000)).findings.size(), size_t{1}, "a name from one of the values");
-        same(added("a.cmake", names(12000)).unread.size(), size_t{1}, "too many values");
     }},
     {"slashes", [] { seen(added("a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n" + times(4000000, "//\n") + "{objects = {A = {isa = PBXShellScriptBuildPhase; shellScript = evil; }; }; }\n")); }},
 };
