@@ -42,6 +42,8 @@ runs:
         RSB_HEAD: ${{ inputs.head }}
         RSB_REPORT_ONLY: ${{ inputs.report-only }}
       run: |
+        # the working directory can hold files of the pull request that look like a repository with settings of its own
+        git() { GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none command git -c safe.bareRepository=explicit "$@"; }
         base=$RSB_BASE head=$RSB_HEAD
         if [ -z "$base$head" ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
           # actions/checkout leaves the merge of the pull request here. Its first parent is the target branch.

@@ -37,12 +37,12 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v0.25.2
+      - uses: Revengesuzuki/rsBuildRuns@v0.25.3
 ```
 
 New commands show up in the job summary and on the changed lines, and the step fails so that somebody looks. GitHub shows no more than ten errors for each step on the lines. With `report-only: true` it lists them and passes, unless a file could not be read. On events other than `pull_request`, set `base` and `head` yourself.
 
-The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it can download a finished program and check it against the SHA-256 in `downloads.txt`. 0.25.2 is the first release that has one attached. When it cannot be fetched or is another file, the action compiles the program, which takes about half a minute on Ubuntu. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
+The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it can download a finished program and check it against the SHA-256 in `downloads.txt`. When it cannot be fetched or is another file, the action compiles the program, which takes about half a minute on Ubuntu. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
 
 ## On your computer
 
@@ -132,6 +132,7 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - A path that starts with a variable nothing here sets, such as `include(${X}/a.cmake)`, is not reported, wherever it may lead.
 - When the program or address depends on something only known while the build runs, the command is marked `cannot tell`.
 - It does not work out which branch of an `if` is taken. A variable set in three places has three possible values, and a change to any of them is reported.
+- When the word for an operation or a part of a name comes from a variable with more than seven different values, the first five and the last two are tried. A path that is put together from variables is tried in up to 200 ways.
 - A second copy of a command that is already in the same file is not reported.
 - A changed script is only noticed when the command names it. What the script itself starts is not followed. Of a program that the build makes and runs, its own source files and those of the libraries in it are listed. What `file(GLOB)` puts into a library is not known here. For a C# project, the files in its folder are taken to be its sources.
 - Commands that come with a NuGet package, a fetched project or a submodule are not read. A `packages.lock.json` that is new is compared with nothing. Another version of the .NET SDK in `global.json` is not mentioned.
@@ -178,7 +179,7 @@ Those are plain changes. The same file has a list of 2,726 ways to hide a comman
 
 [docs/MEASURED.md](docs/MEASURED.md) has all groups, what was wrong in them, and which of the ways were tried with the real tools first.
 
-The tests of 0.25.2 pass on Linux, Windows and macOS. The measurements were made on Linux. The action was tried on runners with all three systems in [rsBuildRuns-example](https://github.com/Revengesuzuki/rsBuildRuns-example), with 0.25.1, which compiled the program there. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page could only be tried once 0.25.2 was out. That is enough for Windows projects too, because the files are read and never built.
+The tests of 0.25.3 pass on Linux, Windows and macOS. The measurements were made on Linux. In [rsBuildRuns-example](https://github.com/Revengesuzuki/rsBuildRuns-example) the action runs on all three systems. With 0.25.1 it compiled the program there, and with 0.25.2 it fetched the finished one from the release page. That is enough for Windows projects too, because the files are read and never built.
 
 ## Why build files
 

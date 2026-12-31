@@ -3,7 +3,7 @@
 # Additional terms: see NOTICE
 
 cmake_minimum_required(VERSION 3.20)
-project(rsBuildRuns VERSION 0.25.2 LANGUAGES CXX)
+project(rsBuildRuns VERSION 0.25.3 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
