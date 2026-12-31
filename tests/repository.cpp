@@ -244,6 +244,56 @@ int main(int argc, char** argv) {
     commit("link6");
     same(run("link4 link5", root), 0, "a build file that is a link");
     same(run("link5 link6", root), 1, "the text behind it");
+
+    // .. behind a link starts from where the link leads
+    git("checkout --detach main3");
+    put("CMakeLists.txt", "include(x.cmake)\ninclude(a/b/x.cmake)\ninclude(a.cmake)\n");
+    put("x.cmake", "message(a)\n");
+    put("deep/dir/keep", "\n");
+    put("deep/payload", "execute_process(COMMAND evil)\n");
+    put("payload", "message(a)\n");
+    link("deep/dir", "t");
+    put("a/b/x.cmake", "message(a)\n");
+    put("a/b/out.cmake", "message(a)\n");
+    link("../..", "a/b/t");
+    put("u", "message(a)\n");
+    put("v", "execute_process(COMMAND evil)\n");
+    link("u", "b");
+    link("b", "a.cmake");
+    commit("way0");
+    link("t/../payload", "x.cmake");
+    commit("way1");
+    same(run("way0 way1", root), 1, "a link through another one and up");
+    check(says("x.cmake:1  execute_process, new"), "finds what is there");
+    git("reset --hard way0");
+    link("t/../out.cmake", "a/b/x.cmake");
+    commit("way2");
+    same(run("way0 way2", root), 2, "a link through another one, up and out of the repository");
+    git("reset --hard way0");
+    link("v", "b");
+    commit("way3");
+    same(run("way0 way3", root), 1, "a link in the middle of a chain");
+    git("reset --hard way0");
+    link("loop2", "loop1");
+    link("loop1", "loop2");
+    link("loop1", "x.cmake");
+    commit("way4");
+    same(run("way0 way4", root), 2, "links in a circle");
+    // a new link that has nothing to do with the one that changed
+    git("reset --hard way0");
+    put("one/CMakeLists.txt", "message(a)\n");
+    put("two/CMakeLists.txt", "message(a)\n");
+    put("lib/CMakeLists.txt", "execute_process(COMMAND x)\n");
+    link("one", "in");
+    commit("way5");
+    link("lib", "n");
+    commit("way6");
+    same(run("way5 way6", root), 0, "a new link");
+    check(says("n is a new symbolic link to lib"), "is named");
+    link("two", "in");
+    commit("way7");
+    same(run("way5 way7", root), 0, "a new link, and another one changed");
+    git("reset --hard way0");
 #endif
     git("checkout --detach main3");
 
