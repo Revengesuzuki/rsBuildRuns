@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "expect.hpp"
+#include "folder.hpp"
 #include "report.hpp"
 #include "text.hpp"
 
@@ -1383,6 +1384,52 @@ static void notHidden() {
     check(shown.substr(0, shown.find("```")).find("[ok](") == std::string::npos, "the name of a folder is no link in the summary");
 }
 
+// When something runs in a project that is built for the first time: what an editor starts (o), at configure time (c), in the build (b),
+// for whoever asks (a), and settings (s)
+static std::string times(const Files& all) {
+    std::string s;
+    for (auto& f : two({}, all).findings) s += "ocbas"[static_cast<int>(f.command.when)];
+    return s;
+}
+static void whenItRuns() {
+    auto target = [](const std::string& more, const std::string& rest = "") { return Files{{"a.csproj", "<Project><Target Name='T' " + more + "><Exec Command='echo a'/></Target>" + rest + "</Project>"}}; };
+    // these were tried with the .NET SDK
+    same(times(target("BeforeTargets='CoreCompile'")), "o", "in front of the compiler");
+    same(times(target("AfterTargets='x;ResolveReferences'")), "o", "one of several");
+    same(times(target("BeforeTargets='Build'")), "b", "in front of the build");
+    same(times(target("BeforeTargets='CoreCompile' Condition=\"'$(DesignTimeBuild)' != 'true'\"")), "b", "one that says it stays out");
+    same(times(target("")), "a", "nobody asks for it");
+    same(times(target("", "<Target Name='U' BeforeTargets='BeforeCompile' DependsOnTargets='T'/>")), "o", "by way of another");
+    same(times(target("", "<Target Name='U' BeforeTargets='BeforeCompile'><CallTarget Targets='T'/></Target>")), "o", "called by another");
+    same(times(target("", "<PropertyGroup><H>CoreCompile</H></PropertyGroup><Target Name='U' BeforeTargets='$(H)' DependsOnTargets='T'/>")), "o", "with the name in a property");
+    same(times({{"a.csproj", "<Project InitialTargets='T'><Import Project='b.targets'/></Project>"}, {"b.targets", "<Project><Target Name='T'><Exec Command='echo a'/></Target></Project>"}}), "o", "a first target from another file");
+    same(times({{"a.csproj", "<Project><Target Name='GetFrameworkPaths'><Exec Command='echo a'/></Target></Project>"}}), "o", "in the place of one that editors ask for");
+    same(times({{"a.csproj", "<Project><UsingTask TaskName='Own' AssemblyFile='x.dll'/><Target Name='T' BeforeTargets='CoreCompile'><Own/></Target></Project>"}}), "o", "a task of its own there");
+    same(times({{"a.csproj", "<Project><UsingTask TaskName='Own' AssemblyFile='x.dll'/><Target Name='T' BeforeTargets='Build'><Own/></Target></Project>"}}), "b", "and in the build");
+    same(times({{"a.csproj", "<Project><UsingTask TaskName='Own' TaskFactory='F'><Task><Code>x</Code></Task></UsingTask><Target Name='T' BeforeTargets='CoreCompile'><Own/></Target></Project>"}}), "o", "the same with its code inside");
+    // what editors ask for in a C++ project was not tried
+    same(times({{"a.vcxproj", "<Project><Target Name='T' BeforeTargets='PrepareForBuild'><Exec Command='echo a'/></Target></Project>"}}), "b", "a C++ project");
+    same(times({{"a.vcxproj", "<Project InitialTargets='T'><Target Name='T'><Exec Command='echo a'/></Target></Project>"}}), "o", "its first target");
+    same(times({{"a.csproj", "<Project><PropertyGroup><PreBuildEvent>echo a</PreBuildEvent></PropertyGroup></Project>"}}), "b", "a build event");
+    same(times({{"nuget.config", "<configuration><packageSources><add key='a' value='https://example.invalid/'/></packageSources></configuration>"}}), "c", "a package source");
+    same(times({{"CMakeLists.txt", "execute_process(COMMAND a)\nadd_custom_command(OUTPUT x COMMAND b)\nadd_custom_target(t COMMAND c)\nadd_custom_target(u ALL COMMAND d)\nset(CMAKE_CXX_COMPILER e)\ninstall(CODE \"execute_process(COMMAND f)\")\n"}}), "cbabsa", "CMake");
+    same(times({{"CMakeLists.txt", "function(f x)\n  execute_process(COMMAND ${x})\nendfunction()\n"}}), "a", "a function that nobody calls");
+    same(times({{"CMakeLists.txt", "function(f x)\n  execute_process(COMMAND ${x})\nendfunction()\nf(a)\n"}}), "cc", "and one that is called");
+    same(times({{"CMakeLists.txt", "function(f x)\n  add_custom_command(OUTPUT y COMMAND ${x})\nendfunction()\nf(a)\n"}}), "bb", "one with a step of the build in it");
+    same(times({{"a.cmake", "execute_process(COMMAND a)\n"}, {"b.cmake", "execute_process(COMMAND b)\n"}, {"FindC.cmake", "execute_process(COMMAND c)\n"}, {"CMakeLists.txt", "include(b.cmake)\n"}}), "cac", "scripts that are included or not");
+    same(found(diff("a.csproj", "<Project/>", "<Project><ItemGroup>\n<COMFileReference Include='files\\a.tlb'/></ItemGroup></Project>")), "2 COMFileReference | files\\a.tlb\n", "a type library");
+
+    auto git = [](const std::string& t) {
+        std::string s;
+        for (auto& c : gitSettings(t)) s += std::to_string(c.line) + " " + c.kind.substr(12) + " | " + c.text + "\n";
+        return s;
+    };
+    same(git("[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.invalid/a\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n"), "", "what a clone has");
+    same(git("[Core] FSMonitor=\"a \\\"b\\\"\" ; more\n# [x]\n[diff \"q \\\"r\"]\n  textconv = c \\\n  d\n  external\n[core]\nfsmonitor = true\n"), "1 core.FSMonitor | a \"b\"\n4 diff.q \"r.textconv | c d\n", "the ways to write it");
+    same(git("[filter.x]\nclean=a\n[alias]\nst=status\nx=!a\n[remote \"o\"]\nurl=ext::sh -c a\n[include]\npath=../b\n[includeIf \"gitdir:x\"]\r\npath=c\r\n"), "2 filter.x.clean | a\n5 alias.x | !a\n7 remote.o.url | ext::sh -c a\n9 include.path | ../b\n11 includeif.gitdir:x.path | c\n", "more of them");
+    for (const std::string t : {"[", "[a", "[a \"", "[core]\nfsmonitor=\\", "[core]\nfsmonitor=\"", "a=b", "[]\n=", "[core]fsmonitor"}) git(t);
+}
+
 int main() {
     notHidden();
     spelledAnotherWay();
@@ -1436,6 +1483,7 @@ int main() {
     usualSettings();
     settingsOfExtensions();
     codeWithoutProject();
+    whenItRuns();
     output();
     return done();
 }
