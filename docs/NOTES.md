@@ -26,7 +26,9 @@ For whoever picks this up next. The README says what the program does, this says
 ## Decisions
 
 - `whenOpened` in `when.cpp` was made by hooking a target in front of each target of the .NET SDK and building what an editor asks for, with `DesignTimeBuild` set. When an SDK changes that, make it again. `CompileDependsOn` in a project of the new kind is overwritten by the SDK, so what it names is listed as opened and does not run. It does in one of the old kind.
-- A build file inside of `.git` is read with `--folder`, since `include(.git/x.cmake)` works. Branches called `x.cmake` have files of that name in `refs`, and those are left out by what is in them.
+- A build file inside of `.git` is read with `--folder`, since `include(.git/x.cmake)` works. Branches called `x.cmake` have files of that name in `refs`, and those are left out by what is in them: one id and the end of the line, or two ids in a row. One id with a blank behind it is not enough, since CMake would call a function of that name.
+- Git takes a folder for a repository when it has `HEAD`, `objects` and `refs`. It needs no `config` to start a hook. With a file `commondir`, `HEAD` lies in one folder and the rest in another, so any two of these names next to `config` or `hooks` are enough here. A `commondir` that leads out of the folder counts as not read, because git would take its settings from there, also from a share in the network.
+- "Only when somebody asks" is said when nothing names the script, the function or the target. A `.cmake` file that no `include()` reaches gets the time of the first command that names it. When only a variable or a preset does, it can be a toolchain or what `project()` includes, and counts as configured. The same goes for a function with the name of a command of CMake, and for `include(x-${a}.cmake)` with an `a` that is not known.
 - With `--folder` an absolute link into the folder counts as one that stays in it, as junctions of Windows always are absolute.
 
 - A finding needs a new text or a new value. Whether a command looks harmful is never judged.
