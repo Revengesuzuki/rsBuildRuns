@@ -1,0 +1,49 @@
+# Copyright (C) 2026 Revengesuzuki
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms: see NOTICE
+
+# Started by hand after a release. Takes the packages that a run of CI has built and tested, and adds them
+# to the release when they are the ones that downloads.txt describes at its tag.
+name: Attach packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Number of the CI run that built the packages
+        required: true
+      tag:
+        description: Release that gets them
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  attach:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - name: Compare the packages with downloads.txt and add them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          grep -qx "version ${TAG#v}" downloads.txt
+          gh run download "$RUN" --dir packages
+          cd packages
+          mv ./*/*.tar.gz .
+          sed -n 's/^\([0-9a-f]\{64\}\) \(rsbuildruns-.*\)$/\1  \2/p' ../downloads.txt > sums
+          test "$(wc -l < sums)" = 3
+          sha256sum --check --strict sums
+          cut -c 67- sums | xargs gh release upload "$TAG"
+      - name: Fetch one the way the action does
+        run: bash tools/fetch.sh "$RUNNER_TEMP/fetched"
