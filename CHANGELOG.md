@@ -2,7 +2,7 @@
 
 Older versions are described on the [release page](https://github.com/Revengesuzuki/rsBuildRuns/releases).
 
-## 1.0.0
+## 1.0.0, 1 January 2027
 
 `rsbuildruns --folder <folder>` lists everything that the build files of a project run or download, for a project that you want to build for the first time. Until now the program could only say what is new between two commits.
 
@@ -38,6 +38,14 @@ Also new, for both ways to use it:
 - Properties of targets, global properties and written scripts are seen when a folder below sets them.
 - Item lists and their metadata are followed when another file fills them, behind `cmd /c` and `&&`, and as `%(Tool)` without the name of the list. `<MSBuild Properties="X=y">` gives `X` to the project it builds.
 - `XslTransformation` with `UseTrustedSettings` or a compiled stylesheet, and `RoslynTargetsPath`, are reported.
+- What a macro is given is followed when it hands it on to another one, when a keyword stands there twice, and when it has no keyword. `get_directory_property(x DIRECTORY a DEFINITION X)` reads the variable of that folder.
+- What a target gives back to `CallTarget` or the `MSBuild` task is followed, and so are paths that `ConvertToAbsolutePath`, `CombinePath` and `RemoveDuplicates` work out. `AdditionalProperties` count in `<ProjectReference Update="...">` and for all projects in an `ItemDefinitionGroup`.
+- A file that comes in because a macro or a loop names it, or because the file that includes it comes in now, is listed with what decides whether an unchanged command runs.
+- A parameter of a CMake function has nothing to do with a variable of that name in another function. Neither has a variable that the function sets first. Changes in those were findings before.
+- `$(shell ...)` in any name of an MPLAB X, CodeLite or Eclipse project is reported, and a command in a folder or a library of Code::Blocks.
+- In the variables of `CMakeSettings.json`, `value` can stand in front of `name`.
+- More settings of VS Code are read: the debugger and the switches of the extension for make, options for CPack, and `compilerArgs` and `env` in `c_cpp_properties.json`.
+- In `Package.swift`, `a!/b` and a pattern behind `try` or `if` hid what stood behind them in the line.
 
 ## 0.25.3, 31 December 2026
 
