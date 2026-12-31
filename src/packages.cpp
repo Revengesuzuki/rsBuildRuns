@@ -172,7 +172,7 @@ Extracted extractVcpkg(const std::string& path, const std::string& text) {
         out.error = j.error;
         out.errorLine = j.line;
         // one with a # in front is no JSON for vcpkg either. configure_file() makes the real one from it.
-        out.notScript = text[text.find_first_not_of(" \t\r\n")] == '#';
+        out.notScript = startsWith(tidy(text), "#");
         return out;
     }
     for (auto& [n, v] : ports) if (auto it = packages.find("overrides//" + std::to_string(n)); it != packages.end()) it->second.version += "#" + v;

@@ -14,6 +14,9 @@ const XmlNode::Attr* XmlNode::attr(std::string_view n) const {
     const std::string want = lower(n);
     for (auto& a : attrs)
         if (lower(a.name) == want) return &a;
+    // <add x:value="y"/> counts for NuGet and others that only look at the last part of a name
+    for (auto& a : attrs)
+        if (const size_t colon = a.name.find(':'); colon != std::string::npos && lower(a.name.substr(colon + 1)) == want && lower(a.name.substr(0, colon)) != "xmlns") return &a;
     return nullptr;
 }
 bool XmlNode::is(std::string_view n) const { return lower(name) == lower(n); }
@@ -93,6 +96,33 @@ struct Reader {
         }
     }
 };
+
+// <x:add> is <add> once somebody has said what x stands for
+XmlNode plainName(XmlNode n) {
+    n.name.erase(0, n.name.find(':') + 1);
+    return n;
+}
+
+// Some programs go by the encoding that the first line names. In a few of those the same bytes can say something else than what is read
+// here: +ADw- is < in UTF-7, and the first half of a character takes the quote behind it along in Shift JIS and its relatives.
+bool readsDifferently(const std::string& s) {
+    if (!startsWith(s, "<?xml")) return false;
+    const std::string first = lower(std::string_view(s).substr(0, std::min(s.find("?>"), s.size())));
+    size_t p = first.find("encoding");
+    if (p == std::string::npos || (p = first.find_first_of("\"'", p)) == std::string::npos) return false;
+    const std::string name = first.substr(p + 1, first.find(first[p], p + 1) - p - 1);
+    auto has = [&](std::initializer_list<const char*> all) { return std::any_of(all.begin(), all.end(), [&](const char* w) { return name.find(w) != std::string::npos; }); };
+    if (has({"utf-7", "utf7", "2022", "5022", "hz-", "52936"})) return true;
+    if (has({"utf", "ucs", "10646", "ascii", "8859", "latin", "windows-125", "cp125", "1252", "koi8", "ibm", "macintosh"})) return false;
+    const bool shift = has({"jis", "932", "31j"}), euc = has({"euc-jp", "51932", "20932"});
+    for (size_t i = 0; i + 1 < s.size(); ++i) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        if (c < 0x81 || c == 0xFF || (shift && !euc && c >= 0xA0 && c < 0xE0)) continue;
+        i += euc && c == 0x8F ? 2 : 1;
+        if (i < s.size() && (std::string_view("<>&\"'=/-!?;[ \t\r\n").find(s[i]) != std::string_view::npos || s.compare(i, 3, "]]>") == 0)) return true;
+    }
+    return false;
+}
 }  // namespace
 
 XmlResult parseXml(const std::string& s) {
@@ -139,14 +169,14 @@ XmlResult parseXml(const std::string& s) {
                     return r.fail("a closing tag that does not match");
                 XmlNode n = std::move(open.back());
                 open.pop_back();
-                open.back().kids.push_back(std::move(n));
+                open.back().kids.push_back(plainName(std::move(n)));
                 r.go(e + 1);
             } else {
                 XmlNode n;
                 bool closed = false;
                 if (!r.tag(n, closed)) return false;
                 if (open.size() > 200) return r.fail("more than 200 nested tags");
-                if (closed) open.back().kids.push_back(std::move(n));
+                if (closed) open.back().kids.push_back(plainName(std::move(n)));
                 else open.push_back(std::move(n));
             }
         }
@@ -156,6 +186,12 @@ XmlResult parseXml(const std::string& s) {
     };
     XmlResult out;
     if (!parse()) { out.error = r.error; out.errorLine = r.line; return out; }
+    // MSBuild takes every project for UTF-8 or what its byte order mark says
+    if (std::none_of(open[0].kids.begin(), open[0].kids.end(), [](const XmlNode& k) { return k.is("Project"); }) && readsDifferently(s)) {
+        out.error = "an encoding in which the same bytes can say something else";
+        out.errorLine = 1;
+        return out;
+    }
     out.root = std::move(open[0]);
     return out;
 }

@@ -1309,6 +1309,14 @@ static void settingsOfExtensions() {
 }
 
 static void codeWithoutProject() {
+    // the encoding of the first line counts for some programs, and in these the text could be another one
+    for (std::string text : {"<?xml version=\"1.0\" encoding=\"UTF-7\"?><configuration/>", "<?xml version='1.0' encoding='shift_jis'?><configuration><!-- \x81--><a/></configuration>", "<?xml version=\"1.0\" encoding=\"gb2312\"?><configuration a=\"\x81\"/>", "<?xml version=\"1.0\" encoding=\"iso-2022-jp\"?><configuration/>"})
+        check(!extract("nuget.config", text).error.empty(), "an encoding that says something else: " + printable(text));
+    for (std::string text : {"<?xml version=\"1.0\" encoding=\"shift_jis\"?><configuration a=\"\x83\x5D\xB1\"/>", "<?xml version=\"1.0\" encoding=\"gb2312\"?><configuration a=\"\xC4\xE3\"/>", "<?xml version=\"1.0\" encoding=\"Windows-1252\"?><configuration a=\"\xE9\"/>", "<?xml version=\"1.0\" encoding=\"euc-jp\"?><configuration a=\"\x8F\xB0\xA1\"/>", "<?xml version=\"1.0\" encoding=\"utf-8\"?><configuration/>"})
+        same(extract("nuget.config", text).error, std::string(), "an encoding that is fine: " + printable(text));
+    // MSBuild does not look at it
+    same(extract("a.csproj", "<?xml version=\"1.0\" encoding=\"gb2312\"?><Project a=\"\xE4\xBD\xA0\"/>").error, std::string(), "the encoding of a project");
+    check(!extract("vcpkg.json", "").notScript && !extract("vcpkg.json", " \n").notScript, "an empty vcpkg.json");
     check(projectInCode("a.cs", "#!/usr/bin/env dotnet\n#:package A@1\nx();") && !projectInCode("a.cs", "using A;\n#:package A@1\n") && !projectInCode("a.fs", "#:package A@1\n") && !projectInCode("a.cs", "#nullable enable\nclass A {}\n"), "C# that is built without a project");
     const Extracted e = extract("a.cs", "// a\r\n/* b\r\n*/\r\n#:property X=a & \"b\"\r\n#:package A@1.0\r\n\r\n#:property PreBuildEvent=$(X)\r\nx();\r\n#:property PostBuildEvent=c\r\n");
     check(!e.commands.empty() && std::all_of(e.commands.begin(), e.commands.end(), [](const Command& c) { return c.line == 7; }) && e.commands[0].text == "$(X)", "its build event");

@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.25.1, 31 December 2026. Its tests pass on Linux, Windows and macOS. `downloads.txt` still describes 0.23.0, because no finished program is attached to a release. The repository is public since 31 December 2026. Open work until 1 January 2027, only checks and fixes from the 2nd to the 4th, version 3.0.0 by the 5th, everything ends on the 7th.
+0.25.2, 31 December 2026. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. Open work until 1 January 2027, only checks and fixes from the 2nd to the 4th, version 3.0.0 by the 5th, everything ends on the 7th.
 
 ## How it goes together
 
@@ -291,9 +291,8 @@ For a new version:
 
 1. Finish the sources and the version number, then run the CI workflow by hand with `all`. It tests on three systems and keeps the packed programs as artifacts.
 2. Put the lines of the three `.txt` files into `downloads.txt`, `source` and `version` once. They have to be the same in all three.
-3. Tag that commit and attach the three `.tar.gz` files to the release.
-
-The download from the release page has not been tried yet.
+3. Tag that commit and publish the release.
+4. Start the workflow "Attach packages" with the tag and the number of that CI run, which stands in its address. It stops when a file is not the one in `downloads.txt`. The artifacts are gone after seven days.
 
 ## Measuring
 

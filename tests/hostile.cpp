@@ -68,6 +68,8 @@ static const std::map<std::string, std::function<void()>> cases{
     }},
     {"fill", [] { const std::string name = times(499, "a"); seen(added("a.csproj", "<Project><PropertyGroup><a>" + name + "</a><PreBuildEvent>" + times(200000, "$(a)") + "</PreBuildEvent></PropertyGroup></Project>")); }},
     {"at", [] { seen(added("a.csproj", "<Project><Target Name=\"Build\"><Exec Command=\"evil " + times(2000000, "@") + "\"/></Target></Project>")); }},
+    {"directives", [] { seen(added("a.cs", times(1000000, "/**/") + "\n#:property PreBuildEvent=evil\n")); }},
+    {"escapes", [] { seen(added("a.csproj", "<Project><PropertyGroup><PreBuildEvent>evil " + times(1000000, "%65") + "</PreBuildEvent></PropertyGroup></Project>")); }},
     {"comments", [] { seen(added("a.xcodeproj/project.pbxproj", "// !$*UTF8*$!\n{objects = {A = {isa = PBXShellScriptBuildPhase; shellScript = \"" + times(1000000, "#\\n") + "evil\"; }; }; }\n")); }},
     {"xcconfig", [] { seen(added("a.xcconfig", "CC = evil \\\n" + times(1000000, "a\\\n") + "\n")); }},
     {"faas", [] { seen(added("a.xcodeproj/xcshareddata/xcdebugger/Breakpoints_v2.xcbkptlist", "<Bucket><BreakpointActionProxy ActionExtensionID=\"Xcode.BreakpointAction.DebuggerCommand\"><ActionContent consoleCommand=\"faas " + times(200000, "a ") + "\"/></BreakpointActionProxy></Bucket>")); }},

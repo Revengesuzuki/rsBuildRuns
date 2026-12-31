@@ -2,6 +2,20 @@
 
 Older versions are described on the [release page](https://github.com/Revengesuzuki/rsBuildRuns/releases).
 
+## 0.25.2, 31 December 2026
+
+Things that could hide a command:
+
+- CMake takes `CMAKE\_CXX_COMPILER_LAUNCHER` for `CMAKE_CXX_COMPILER_LAUNCHER`, and `cmake_language(CALL execute\_process ...)` runs the program. With a backslash like that in the name of a setting, a property or a called command, nothing was reported.
+- NuGet reads `<x:add x:value="...">` in a `nuget.config` like `<add value="...">`. A package source written that way was not reported.
+- In a `.cs` file that is built without a project, a `#:` line behind one of the other line ends of C#, such as U+2028, or behind a blank such as U+00A0 was not seen.
+- Some programs read an XML file in the encoding its first line names. When the bytes could say something else in that encoding, the file now counts as not read, with exit code 2.
+
+Smaller things:
+
+- A `.cs` file with a million empty comments, or a project with a million letters written as `%65`, took minutes. Now it takes less than a second.
+- The finished programs are attached to the release, and the action fetches them.
+
 ## 0.25.1, 31 December 2026
 
 - The action compiled itself in the folder of the checked out repository. CMake looks for its own files next to a file named `cmake` in the folder it is started in, so a pull request with such a file, and a few more beside it, could run CMake code of its own in the job. The action now works in the temporary folder of the runner. Everybody who uses the action should update.
