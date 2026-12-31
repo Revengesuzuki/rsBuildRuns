@@ -38,7 +38,7 @@ For whoever picks this up next. The README says what the program does, this says
 - A new NuGet package is listed but not counted. Most of them bring nothing, and the package itself is not read. `Update` and `PackageVersion` lines are left out, they add no package.
 - Any `.json` file with "preset" in its path is opened, because `CMakePresets.json` can include files of any name. Those that hold no CMake presets are ignored, even when they are broken.
 - Environment variables of test presets are left out, like `add_test`.
-- A cache variable from a preset is one more value of that variable in the CMake files, unless a plain `set()` hides it.
+- A cache variable from a preset is one more value of that variable in the CMake files, unless a plain `set()` outside of every condition hides it.
 - What decides whether an unchanged command runs is listed and not counted. The command was a finding when it came in. Counting it would also fail every pull request that changes the default of an option.
 - In such a condition a changed path, version or address is left out. With them, about twice as many lines were printed for 27 projects.
 - Targets and functions that somebody names are kept as variables called `target x` and `function x`, so that a first use is found by the code that compares variables.
@@ -72,6 +72,8 @@ For whoever picks this up next. The README says what the program does, this says
 - A function that runs git in a folder it is given does not count for the folder.
 - Every option that loads a plugin into the compiler or picks another linker is a finding, wherever it is set.
 - Properties of targets, files and folders are variables called `PROPERTY/<target>/<name>`, and once more without the target for the case that a loop gives its name. Properties that most targets have, such as `COMPILE_DEFINITIONS`, are only kept with their target. `SOURCES/<program>` and `WRITTEN/<script>` are kept in the same way. `called()` in `report.cpp` turns these names into something to read.
+- A value of its own hides what other files say only when it stands outside of every condition (`Value::settled`). A default behind `if(NOT X)` or `Condition="'$(X)' == ''"` and an entry in the cache do not. What the file brings in after that line counts again: `include()`, `Import`, `Directory.Build.targets`, `Directory.Build.rsp`, and `set(X y PARENT_SCOPE)` in a folder below. `Project::lookup()` has all of it.
+- An entry in the cache counts for all files when a `CMakeLists.txt` brings its file in. One in a toolchain that nothing includes does not, or each new toolchain would be news for all the others.
 - What `unset()` leaves is the value `(unset)`. In a file that only cleans up a variable, the values from other files still count.
 - When a variable has the same values in another order, that is listed only if they are all in one file, and only for the variable with the program. Which one wins depends on the conditions around them.
 - An option for the compiler is reported where it is written. Where it only shows up once the variables are filled in, `add_compile_options(-f${x}=y)`, it is reported there.
