@@ -8,7 +8,8 @@ add_test(NAME readers COMMAND readers)
 
 add_executable(repository repository.cpp)
 target_link_libraries(repository PRIVATE buildruns)
-add_test(NAME repository COMMAND repository $<TARGET_FILE:rsbuildruns> ${CMAKE_CURRENT_BINARY_DIR}/scratch)
+add_executable(marker marker.cpp)
+add_test(NAME repository COMMAND repository $<TARGET_FILE:rsbuildruns> ${CMAKE_CURRENT_BINARY_DIR}/scratch $<TARGET_FILE:marker>)
 
 add_executable(history EXCLUDE_FROM_ALL history.cpp)
 target_link_libraries(history PRIVATE buildruns)

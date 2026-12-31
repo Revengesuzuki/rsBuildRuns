@@ -56,8 +56,56 @@ static bool says(const std::string& t) {
     return false;
 }
 
+static void setEnv(const char* name, const std::string& value) {
+#ifdef _WIN32
+    _putenv_s(name, value.c_str());
+#else
+    setenv(name, value.c_str(), 1);
+#endif
+}
+
+// A git that lies in the repository or next to the program is not the one to start
+static void otherGit(const fs::path& marker) {
+    const fs::path here = fs::current_path(), left = root.parent_path() / "started.txt", beside = root.parent_path() / "beside";
+    const std::string own = tool, name = "git" + marker.extension().string(), path = std::getenv("PATH");
+#ifdef _WIN32
+    const std::string between = ";";
+#else
+    const std::string between = ":";
+#endif
+    setEnv("MARKER", left.string());
+    auto quietly = [&](const std::string& what) {
+        same(run("one two", root), 0, what);
+        check(!fs::exists(left), what + ", and the other one was not started");
+        fs::remove(left);
+    };
+    fs::copy_file(marker, root / name);
+    fs::current_path(root);
+    quietly("a git in the folder it runs in");
+    setEnv("PATH", between + "." + between + path);
+    quietly("a git in the folder it runs in, with that folder in PATH");
+    setEnv("PATH", path);
+    fs::current_path(here);
+    fs::remove(root / name);
+
+    fs::create_directories(beside);
+    fs::copy_file(marker, beside / name);
+    fs::copy_file(own, beside / fs::path(own).filename());
+    tool = (beside / fs::path(own).filename()).string();
+    quietly("a git next to the program");
+    tool = own;
+
+    setEnv("PATH", root.string());
+    same(run("one two", root), 2, "no git at all");
+    check(says("cannot start git"), "says so");
+    setEnv("PATH", path);
+    // the marker does what it is for
+    shell("\"" + marker.string() + "\"");
+    check(fs::exists(left), "the marker leaves its file");
+}
+
 int main(int argc, char** argv) {
-    if (argc < 3) return 2;
+    if (argc < 4) return 2;
     tool = argv[1];
     std::error_code ec;
     fs::remove_all(argv[2], ec);
@@ -205,5 +253,6 @@ int main(int argc, char** argv) {
     check(shell("git clone --depth 1 --branch work \"" + url + "\" \"" + shallow.string() + "\"" + quiet) == 0, "shallow clone");
     same(run("HEAD~1 HEAD", shallow), 2, "shallow clone");
     check(says("fetch more history"), "says what to do");
+    otherGit(fs::absolute(argv[3]));
     return done();
 }
