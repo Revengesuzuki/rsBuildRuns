@@ -27,6 +27,8 @@ struct Value {
     bool up = false;  // set(... PARENT_SCOPE) outside of a function, for the folder above
     bool late = false;  // set when a function, a macro or a target runs, so its line says nothing about the order
     int until = INT_MAX;  // settled only up to here, where the loop around it ends
+    bool first = false;  // set in a function, whatever happens in it, so nothing from before that line is left
+    int of = -1;  // the function in the same file that a call gave it to
     bool worked = false;  // " with REPLACE" and the like in the text stand for what a command did, the file does not say it that way
 };
 using Values = std::map<std::string, std::vector<Value>>;
@@ -56,6 +58,8 @@ public:
     void sure(bool is) { settles = is; }
     // Says that the values from here on are, or are not, set at a time that their line does not tell
     void running(bool is) { runs = is; }
+    // The same for a value in a function
+    void always(bool is) { first = is; }
     // Around a loop or a block: what is settled in it holds no longer than to its end
     void opens() { marks.push_back(inside.size()); }
     void ends(int line);
@@ -70,7 +74,7 @@ public:
 
 private:
     Style style = Style::cmake;
-    bool settles = false, runs = false;
+    bool settles = false, runs = false, first = false;
     std::vector<size_t> marks = {};
     std::vector<std::pair<std::string, size_t>> inside = {};  // what was settled since then
     Values values;

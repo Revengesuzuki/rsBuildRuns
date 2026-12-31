@@ -37,7 +37,10 @@ struct Lexer {
     // A / where an operator cannot be starts an expression such as /a"b/
     bool pattern(const std::vector<Token>& before) const {
         if (s[i] != '/' || i + 1 >= s.size() || std::isspace(static_cast<unsigned char>(s[i + 1]))) return false;
-        if (!before.empty() && (before.back().kind == Token::string || (before.back().kind == Token::name && before.back().text != "return" && before.back().text != "in") || std::string(")]}").find(before.back().text) != std::string::npos)) return false;
+        // a!/b and a?/b
+        if (i && (s[i - 1] == '!' || s[i - 1] == '?')) return false;
+        static const std::set<std::string> ahead{"return", "in", "try", "await", "if", "guard", "while", "case", "switch", "throw", "where", "else", "repeat"};
+        if (!before.empty() && (before.back().kind == Token::string || (before.back().kind == Token::name && !ahead.count(before.back().text)) || std::string(")]}").find(before.back().text) != std::string::npos)) return false;
         for (size_t k = i + 1; k < s.size() && s[k] != '\n'; ++k) {
             if (s[k] == '\\') ++k;
             else if (s[k] == '/') return true;

@@ -811,12 +811,20 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                     const auto gates = now.gates(p.file, c);
                     for (auto& v : valueChanges(was.behind(gates), now.behind(gates))) if (switches(v)) switched(c, std::move(v));
                     const auto callers = was.callers(p.old, *same->second);
+                    bool brought = false;
                     for (auto& v : valueChanges(callers, now.callers(p.file, c))) {
+                        // the file that brings this one in was there, but nothing led to it
+                        if (v.name == "reached") {
+                            v.name = "file";
+                            if (!v.after.empty() && v.before.empty() && !brought) switched(c, std::move(v));
+                            continue;
+                        }
                         // one more caller says little, unless all others were behind a condition
                         const auto had = texts(valuesOf(callers, v.name));
                         if (v.after.empty() || (!had.empty() && (v.name != "file" || had.count("always")))) continue;
                         v.before.clear();
                         for (auto& t : had) v.before += (v.before.empty() ? "" : " | ") + t;
+                        brought = brought || v.name == "file";
                         switched(c, std::move(v));
                     }
                 }

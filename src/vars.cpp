@@ -15,7 +15,7 @@
 std::string Vars::key(std::string_view name) const { return style == Style::msbuild ? lower(name) : std::string(name); }
 
 void Vars::add(std::string_view name, std::string value, int line, Value::Scope scope, bool more, const std::string& target) {
-    values[key(name)].push_back({tidy(value), line, std::string(name), {}, scope, target, more, false, settles && scope == Value::Scope::file, false, runs, INT_MAX, false});
+    values[key(name)].push_back({tidy(value), line, std::string(name), {}, scope, target, more, false, settles && scope == Value::Scope::file, false, runs, INT_MAX, first && marks.empty()});
     if (!marks.empty() && settles && scope == Value::Scope::file) inside.emplace_back(key(name), values[key(name)].size() - 1);
 }
 

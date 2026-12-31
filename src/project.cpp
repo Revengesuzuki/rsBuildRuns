@@ -160,7 +160,9 @@ void Project::index() {
     for (auto* m : {&asksFor, &getsCommand, &takesList, &sought}) m->clear();
     sets.clear();
     raised.clear();
+    askedAbove.clear();
     inConfigure.clear();
+    isReached.clear();
     brings.assign(n, {});
     broughtBy.assign(n, {});
     usedAt.assign(n, {});
@@ -197,6 +199,7 @@ void Project::index() {
         for (auto& [name, vs] : files[i].read->vars.all()) {
             if (type == FileType::cmake) for (auto& v : vs) if (startsWith(v.text, "find_program ")) for (auto& w : words(v.text)) asksFor.insert(lower(w));
             sets[type][name].push_back(f);
+            if (type == FileType::cmake) for (auto& v : vs) if (startsWith(v.text, "${DIRECTORY/")) askedAbove.insert(v.text.substr(v.text.rfind('/') + 1, v.text.size() - v.text.rfind('/') - 2));
             if (type == FileType::cmake) for (auto& v : vs) if (v.scope == Value::Scope::cache) {
                 cache[name].push_back(v);
                 cache[name].back().file = files[i].path;
@@ -246,6 +249,36 @@ std::vector<int> Project::matching(int from, const std::string& raw) const {
     return out;
 }
 
+// The text with what the calls of its function put into it, over a few steps
+std::set<std::string> Project::fromCallers(int file, const Function& fn, const std::string& text) {
+    countNames();
+    std::set<std::string> out;
+    struct Step {
+        std::string text;
+        const Function* fn;
+        int deep;
+    };
+    std::vector<Step> todo{{text, &fn, 0}};
+    for (size_t i = 0; i < todo.size() && todo.size() < 2000; ++i) {
+        const Step s = todo[i];
+        const auto it = calledBy.find(s.fn->name);
+        if (it == calledBy.end()) continue;
+        const auto names = read(file).vars.names(s.text);
+        for (auto& [from, c] : it->second) {
+            std::string t = s.text;
+            bool any = false;
+            for (auto& n : names) if (auto by = argument(*s.fn, n, *c)) {
+                if (by->size() > 1 && by->front() == '"') *by = by->substr(1, by->size() - 2);
+                any = replaceIn(t, "${" + n + "}", *by, 2000) || any;
+            }
+            if (!any || out.size() > 2000) continue;
+            for (auto& one : filled(from, t)) out.insert(one);
+            if (c->function >= 0 && s.deep < 4 && t.find("${") != std::string::npos) todo.push_back({t, &read(from).functions[static_cast<size_t>(c->function)], s.deep + 1});
+        }
+    }
+    return out;
+}
+
 bool Project::connectMore() {
     std::vector<std::pair<int, std::pair<const Link*, int>>> more;
     size_t tried = 0;
@@ -253,10 +286,20 @@ bool Project::connectMore() {
         if (types[i] != FileType::cmake && types[i] != FileType::msbuild) continue;
         const int f = static_cast<int>(i);
         std::set<int> had(includes[i].begin(), includes[i].end());
+        // a folder has no line in that list
+        auto isNew = [&](int to) { const auto& all = entries[static_cast<size_t>(to)]; return std::none_of(all.begin(), all.end(), [&](const Entry& e) { return e.from == f; }) && had.insert(to).second; };
         for (auto& l : read(f).links) {
-            if (l.apart || l.above || l.hands || l.seen || l.below || l.target.find_first_of("$*?@") == std::string::npos || !target(f, l.target).empty()) continue;
-            for (auto& t : filled(f, l.target)) for (auto& one : words(t)) {
+            if (l.apart || l.above || l.hands || l.seen || (l.below && types[i] != FileType::cmake) || l.target.find_first_of("$*?@") == std::string::npos || (l.below ? below(f, l.target) >= 0 : !target(f, l.target).empty())) continue;
+            const int in = types[i] == FileType::cmake ? functionAt(f, l.line) : -1;
+            std::set<std::string> ways = filled(f, l.target);
+            // foreach(d a b) add_subdirectory(${d}) has a text with all of them
+            if (in >= 0) for (auto& w : fromCallers(f, read(f).functions[static_cast<size_t>(in)], l.target)) ways.insert(w);
+            for (auto& t : ways) for (auto& one : words(t)) {
                 if (++tried > 20000) break;
+                if (l.below) {
+                    if (const int to = one == l.target || one.find('$') == 0 ? -1 : below(f, one); to >= 0 && to != f && isNew(to)) more.push_back({f, {&l, to}});
+                    continue;
+                }
                 for (int to : one.find_first_of("*?") != std::string::npos ? matching(f, one) : one == l.target ? std::vector<int>{} : target(f, one)) if (had.insert(to).second) more.push_back({f, {&l, to}});
             }
         }
@@ -271,10 +314,11 @@ bool Project::connectMore() {
         }
     for (auto& [f, link] : more) {
         const auto& [l, to] = link;
+        entries[static_cast<size_t>(to)].push_back({f, l->line, l->condition});
+        if (l->below) continue;
         brings[static_cast<size_t>(f)].emplace_back(l->late ? INT_MAX : l->line, to);
         includes[static_cast<size_t>(f)].push_back(to);
         users[static_cast<size_t>(to)].push_back(f);
-        entries[static_cast<size_t>(to)].push_back({f, l->line, l->condition});
     }
     if (more.empty()) return false;
     for (auto& s : seenCache) s.clear();
@@ -285,6 +329,7 @@ bool Project::connectMore() {
     startedAt.assign(files.size(), {});
     handing.assign(files.size(), {});
     inConfigure.clear();
+    isReached.clear();
     known.clear();
     meant.clear();
     notAll.clear();
@@ -482,7 +527,12 @@ int Project::below(int from, const std::string& raw) const {
     std::string dir = folder(files[static_cast<size_t>(from)].path);
     t = straight(t);
     while (startsWith(t, "../") && !dir.empty()) { t = t.substr(3); dir = folder(dir); }
-    return find((dir.empty() ? "" : dir + "/") + t + "/CMakeLists.txt");
+    const int to = find((dir.empty() ? "" : dir + "/") + t + "/CMakeLists.txt");
+    if (to >= 0 || lower(lastPart(path(from))) == "cmakelists.txt" || t.empty() || t.find('$') != std::string::npos) return to;
+    // a function in a .cmake file goes on from the folder that calls it
+    const auto hits = target(from, t + "/CMakeLists.txt");
+    const auto best = std::min_element(hits.begin(), hits.end(), [&](int a, int b) { return path(a).size() < path(b).size(); });
+    return best == hits.end() ? -1 : *best;
 }
 
 void Project::connect() {
@@ -615,6 +665,10 @@ const std::vector<bool>& Project::seen(int file) {
 }
 
 std::vector<bool> Project::seeing(const std::set<int>& these) const {
+    auto asks = [&](size_t i) {
+        const auto& all = files[i].read->vars.all();
+        return types[i] == FileType::cmake && std::any_of(all.begin(), all.end(), [](auto& x) { return std::any_of(x.second.begin(), x.second.end(), [](const Value& v) { return startsWith(v.text, "${DIRECTORY/"); }); });
+    };
     // the same from the other end, which is one search and not one for each file
     std::vector<bool> out(files.size());
     std::vector<int> todo;
@@ -622,7 +676,10 @@ std::vector<bool> Project::seeing(const std::set<int>& these) const {
     // what is set for the folder above can be seen there, and by whoever sees that one
     for (size_t i = 0; i < todo.size(); ++i) {
         const auto& all = read(todo[i]).vars.all();
-        if (typeOf(todo[i]) != FileType::cmake || std::none_of(all.begin(), all.end(), [](auto& x) { return std::any_of(x.second.begin(), x.second.end(), [](const Value& v) { return v.up; }); })) continue;
+        const bool asked = std::any_of(askedAbove.begin(), askedAbove.end(), [&](auto& n) { return all.count(n) > 0; });
+        if (typeOf(todo[i]) != FileType::cmake || (!asked && std::none_of(all.begin(), all.end(), [](auto& x) { return std::any_of(x.second.begin(), x.second.end(), [](const Value& v) { return v.up; }); }))) continue;
+        // any folder can ask for it
+        if (asked) for (size_t k = 0; k < files.size(); ++k) if (!out[k] && asks(k)) { out[k] = true; todo.push_back(static_cast<int>(k)); }
         for (auto& e : entries[static_cast<size_t>(todo[i])]) if (!out[static_cast<size_t>(e.from)]) { out[static_cast<size_t>(e.from)] = true; todo.push_back(e.from); }
     }
     std::vector<std::vector<int>> back(files.size());
@@ -635,6 +692,8 @@ std::vector<bool> Project::seeing(const std::set<int>& these) const {
     }
     for (size_t i = 0; i < files.size(); ++i) for (int f : users[i]) back[static_cast<size_t>(f)].push_back(static_cast<int>(i));
     spread(back, out, todo);
+    // and what that folder makes of something that is set further down
+    if (!askedAbove.empty()) for (size_t i = 0; i < files.size(); ++i) if (asks(i)) out[i] = true;
     return out;
 }
 
@@ -761,21 +820,39 @@ std::optional<std::string> Project::argument(const Function& fn, const std::stri
         v = c.args[i];
     } else for (auto& p : fn.parses) if (startsWith(name, p.prefix + "_")) {
         const std::string key = name.substr(p.prefix.size() + 1);
-        for (size_t i = 0; i + 1 < c.args.size(); ++i) if (c.args[i] == key) {
-            const bool many = (" " + p.multi + " ").find(key) != std::string::npos || p.multi.find('$') != std::string::npos;
-            for (size_t k = i + 1; k < c.args.size() && v.size() < 2000; ++k) {
-                // up to the next word that looks like one of these
-                if (k > i + 1 && (!many || (c.args[k].size() > 2 && c.args[k].find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == std::string::npos))) break;
-                v += (v.empty() ? "" : " ") + c.args[k];
+        auto listed = [](std::string list, const std::string& word) {
+            std::replace(list.begin(), list.end(), ';', ' ');
+            const auto all = words(list);
+            return std::find(all.begin(), all.end(), word) != all.end();
+        };
+        const bool rest = key == "UNPARSED_ARGUMENTS", open = (p.options + p.one + p.multi).find('$') != std::string::npos;
+        if (listed(p.options, key)) { if (std::find(c.args.begin(), c.args.end(), key) != c.args.end()) return "TRUE"; continue; }
+        // the last one counts, and a list takes what stands behind each of them
+        std::string now;
+        size_t left = rest ? SIZE_MAX : 0;
+        for (size_t i = std::min(p.from, c.args.size()); i < c.args.size() && v.size() < 2000; ++i) {
+            const std::string& a = c.args[i];
+            // a word that looks like one of these, when nobody can tell which there are
+            const bool one = listed(p.one, a), many = listed(p.multi, a), shaped = open && a.size() > 2 && a.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == std::string::npos;
+            if (one || many || shaped || listed(p.options, a) || a == key) {
+                now = a;
+                const bool list = many || (!one && (shaped || a == key));
+                if (rest) left = one || list ? 0 : SIZE_MAX;
+                else { left = a != key ? 0 : list ? SIZE_MAX : 1; if (left == 1) v.clear(); }
+                continue;
             }
-            break;
+            // what follows the one value of a keyword belongs to none
+            if (rest && !left) { if (listed(p.one, now)) left = SIZE_MAX; continue; }
+            if (!left) continue;
+            v += (v.empty() ? "" : " ") + a;
+            if (left != SIZE_MAX) --left;
         }
     }
     if (v.empty()) return {};
     return v;
 }
 
-void Project::fromCalls(std::vector<Value>& values) {
+void Project::fromCalls(int file, std::vector<Value>& values) {
     countNames();
     std::vector<Value> more;
     std::set<std::tuple<std::string, int, std::string>> had;
@@ -791,19 +868,31 @@ void Project::fromCalls(std::vector<Value>& values) {
         const Function& fn = read(f).functions[static_cast<size_t>(at)];
         // what a function with a command in it is given is judged where it is called
         if (v.scope == Value::Scope::local && std::any_of(read(f).commands.begin(), read(f).commands.end(), [&](const Command& c) { return c.function == at; })) continue;
-        const auto names = read(f).vars.names(v.text);
-        const auto it = calledBy.find(fn.name);
-        if (it == calledBy.end()) continue;
-        for (auto& [from, c] : it->second) {
-            std::string text = v.text;
-            bool any = false;
-            for (auto& n : names) if (const auto by = argument(fn, n, *c)) any = replaceIn(text, "${" + n + "}", *by, 5000) || any;
-            if (!any || text == v.text || !had.emplace(path(from), c->line, text).second) continue;
-            if (more.size() >= mostNames) { over.insert(f); break; }
-            more.push_back(v);
-            more.back().text = text;
-            more.back().file = path(from);
-            more.back().line = c->line;
+        // a function can hand on what it is given itself
+        struct Step {
+            std::string text;
+            const Function* fn;
+            int deep;
+        };
+        std::vector<Step> todo{{v.text, &fn, 0}};
+        for (size_t i = 0; i < todo.size(); ++i) {
+            const Step s = todo[i];
+            const auto it = calledBy.find(s.fn->name);
+            if (it == calledBy.end()) continue;
+            const auto names = read(f).vars.names(s.text);
+            for (auto& [from, c] : it->second) {
+                std::string text = s.text;
+                bool any = false;
+                for (auto& n : names) if (const auto by = argument(*s.fn, n, *c)) any = replaceIn(text, "${" + n + "}", *by, 5000) || any;
+                if (!any || text == s.text || !had.emplace(path(from), c->line, text).second) continue;
+                if (more.size() >= mostNames) { over.insert(f); break; }
+                more.push_back(v);
+                more.back().text = text;
+                more.back().file = path(from);
+                more.back().line = c->line;
+                more.back().of = f == file ? at : -1;
+                if (c->function >= 0 && s.deep < 8 && text.find("${") != std::string::npos) todo.push_back({text, &read(from).functions[static_cast<size_t>(c->function)], s.deep + 1});
+            }
         }
     }
     values.insert(values.end(), more.begin(), more.end());
@@ -888,6 +977,16 @@ const std::vector<Value>& Project::lookup(int file, const std::string& key) {
     const Extracted& e = read(file);
     const FileType type = typeOf(file);
     std::vector<Value> out;
+    if (type == FileType::cmake && startsWith(key, "DIRECTORY/")) {
+        const size_t last = key.rfind('/');
+        const std::string in = key.substr(0, last + 1), dir = key.substr(10, last - 10);
+        for (int f : target(file, "/" + dir + "/CMakeLists.txt")) for (Value v : std::vector<Value>(lookup(f, key.substr(last + 1)))) {
+            // what stands in it means the variables of that folder
+            for (auto& n : read(f).vars.names(v.text)) if (n.find_first_of("/{") == std::string::npos) replaceIn(v.text, "${" + n + "}", "${" + in + n + "}", 5000);
+            out.push_back(std::move(v));
+        }
+        return memo.emplace(key, std::move(out)).first->second;
+    }
     bool outside = true;
     int first = INT_MAX;  // the line from which on the file has a value of its own, whatever others say
     if (auto* own = e.vars.find(key)) {
@@ -955,7 +1054,7 @@ const std::vector<Value>& Project::lookup(int file, const std::string& key) {
             }
         }
     }
-    if (type == FileType::cmake) fromCalls(out);
+    if (type == FileType::cmake) fromCalls(file, out);
     // <MSBuild Properties="X=y">, which nothing in that project changes
     if (type == FileType::msbuild) if (const auto it = same.find("handed/" + key); it != same.end()) for (int f : handers(file)) if (const auto* all = read(f).vars.find("handed/" + key)) for (Value v : *all) {
         v.file = path(f);
@@ -1020,21 +1119,45 @@ std::vector<std::string> Project::namesIn(int file, const std::string& text) {
     return out;
 }
 
-Values Project::behind(int file, const std::string& text, bool program) {
+Values Project::behind(int file, const std::string& text, bool program, int in, int line) {
     Values out;
     const Vars& v = read(file).vars;
-    std::vector<std::string> todo = namesIn(file, text);
+    const Function* fn = in < 0 || typeOf(file) != FileType::cmake || static_cast<size_t>(in) >= read(file).functions.size() ? nullptr : &read(file).functions[static_cast<size_t>(in)];
+    // with a mark in front when it is a parameter of that function
+    auto mark = [&](std::string n, bool inside) { return inside && fn && std::find(fn->params.begin(), fn->params.end(), n) != fn->params.end() ? '\x1f' + n : n; };
+    std::vector<std::string> todo;
+    for (auto& n : namesIn(file, text)) todo.push_back(mark(n, true));
     std::set<std::string> done;
+    std::vector<bool> called;  // the functions of this file that it leads to
     while (!todo.empty()) {
         if (done.size() >= mostNames) { over.insert(file); break; }
-        const std::string k = v.key(todo.back());
+        const std::string named = todo.back(), k = v.key(named.substr(named[0] == '\x1f'));
         todo.pop_back();
-        if (!done.insert(k).second) continue;
-        const auto& found = lookup(file, k);
+        if (!done.insert(named).second) continue;
+        auto within = [&](const Value& x) { return fn && x.line >= fn->line && x.line <= fn->end && x.file == path(file); };
+        std::vector<Value> found = lookup(file, k);
+        if (named[0] == '\x1f') found.erase(std::remove_if(found.begin(), found.end(), [&](const Value& x) { return !within(x); }), found.end());
+        // one that this function sets itself has nothing to do with what others in the file set for themselves, unless it calls them
+        if (fn && std::any_of(found.begin(), found.end(), [&](const Value& x) { return x.first && x.of < 0 && x.line < line && within(x); })) {
+            if (called.empty()) {
+                called.assign(read(file).functions.size(), false);
+                called[static_cast<size_t>(in)] = true;
+                for (bool more = true; more;) {
+                    more = false;
+                    for (auto& c : read(file).calls) if (c.function >= 0 && called[static_cast<size_t>(c.function)]) for (size_t i = 0; i < called.size(); ++i) if (!called[i] && read(file).functions[i].name == c.name) called[i] = more = true;
+                }
+            }
+            found.erase(std::remove_if(found.begin(), found.end(), [&](const Value& x) {
+                const int of = x.of >= 0 ? x.of : x.file == path(file) ? functionAt(file, x.line) : -1;
+                return of >= 0 && static_cast<size_t>(of) < called.size() && !called[static_cast<size_t>(of)];
+            }), found.end());
+        }
         if (found.empty()) continue;
         for (auto& x : found)
-            for (auto& n : namesIn(file, program && !startsWith(x.text, "find_") && x.text.find(" with ") == std::string::npos ? programs(x.text) : x.text)) todo.push_back(n);
-        out[k] = found;
+            for (auto& n : namesIn(file, program && !startsWith(x.text, "find_") && x.text.find(" with ") == std::string::npos ? programs(x.text) : x.text)) todo.push_back(mark(n, within(x)));
+        auto& all = out[k];
+        if (all.empty()) all = std::move(found);
+        else for (auto& x : found) if (std::none_of(all.begin(), all.end(), [&](const Value& y) { return y.line == x.line && y.file == x.file && y.text == x.text; })) all.push_back(x);
     }
     return out;
 }
@@ -1161,7 +1284,25 @@ Values Project::callers(int file, const Command& c) {
     // MSBuild takes these by their name
     if (!startsWith(lower(lastPart(path(file))), "directory."))
         for (auto& e : entries[static_cast<size_t>(file)]) if (e.targets.empty()) out["file"].push_back({e.condition.empty() ? "always" : e.condition, e.line, "file", path(e.from)});
+    // include() in a file that was there, and that something only brings in now
+    if (const auto& all = entries[static_cast<size_t>(file)]; out.count("file") && reached(file)) out["reached"].push_back({"always, now that something brings in " + path(all[0].from), all[0].line, "reached", path(all[0].from)});
     return out;
+}
+
+bool Project::reached(int file) {
+    if (isReached.empty()) {
+        isReached.resize(files.size());
+        std::vector<int> todo;
+        for (size_t i = 0; i < files.size(); ++i) {
+            const std::string p = lower(files[i].path), name = lastPart(p);
+            const bool part = types[i] == FileType::cmake ? name != "cmakelists.txt" || top(static_cast<int>(i)) != folder(files[i].path) : types[i] == FileType::msbuild && (endsWith(p, ".props") || endsWith(p, ".targets")) && !startsWith(name, "directory.");
+            if (!part || handedFiles.count(static_cast<int>(i))) { isReached[i] = true; todo.push_back(static_cast<int>(i)); }
+        }
+        std::vector<std::vector<int>> down(files.size());
+        for (size_t i = 0; i < files.size(); ++i) for (auto& e : entries[i]) down[static_cast<size_t>(e.from)].push_back(static_cast<int>(i));
+        spread(down, isReached, std::move(todo));
+    }
+    return isReached[static_cast<size_t>(file)];
 }
 
 // The variable that leaves it open, or nothing
@@ -1861,7 +2002,7 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
     const Extracted& e = read(file);
     const Function* fn = c.function >= 0 ? &e.functions[static_cast<size_t>(c.function)] : nullptr;
     c.file = path(file);
-    if (!cut(file)) c.values = behind(file, c.matters.empty() ? c.text : c.matters);
+    if (!cut(file)) c.values = behind(file, c.matters.empty() ? c.text : c.matters, false, c.function, c.line);
     if (typeOf(file) == FileType::msbuild && !cut(file)) if (const std::string lists = listsThatRun(c.text); !lists.empty()) for (auto& [n, vs] : behind(file, lists)) c.values.emplace(n, vs);
     // each command keeps a copy of all that is behind it
     for (auto& [n, vs] : c.values) for (auto& v : vs) kept += sizeof(Value) + v.text.size() + v.file.size();
@@ -1899,7 +2040,7 @@ void Project::judge(int file, Command& c, const Wrappers& w) {
         if (!plain) c.cls = Command::Class::run;
     }
     if (!c.folder.empty())
-        if (!cut(file)) for (auto& [n, vs] : behind(file, c.folder)) c.values.emplace(n, vs);
+        if (!cut(file)) for (auto& [n, vs] : behind(file, c.folder, false, c.function)) c.values.emplace(n, vs);
     if (!cut(file)) behindNames(file, c);
     // each target of Xcode has settings of its own
     if (!c.targets.empty()) for (auto it = c.values.begin(); it != c.values.end();) {

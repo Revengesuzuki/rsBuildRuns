@@ -169,6 +169,12 @@ private:
         for (auto& k : n.kids) items(k);
     }
 
+    // What a target gives back is kept under a name that no property has
+    static std::string returned(const std::string& target) {
+        std::string t = "what-comes-out-of-" + target;
+        for (char& c : t) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') c = '-';
+        return t;
+    }
     // Somebody names these targets. Kept as a variable, so that a change is found like any other.
     void use(const std::string& list, const std::string& by, int line) {
         std::string t = list;
@@ -318,7 +324,6 @@ private:
             }
         }
     }
-    // A property that gets its value outside of a <PropertyGroup>
     // The projects that get such properties
     void hands(const XmlNode& n, const std::string& projects, int line) {
         bool any = false;
@@ -330,6 +335,7 @@ private:
         }
     }
 
+    // A property that gets its value outside of a <PropertyGroup>
     void given(const std::string& name, const std::string& value, int line, const std::string& how) {
         const std::string l = lower(name);
         if (event(l)) addShell(name + how, value, line);
@@ -404,7 +410,9 @@ private:
             const std::string from = more(n, "HintPath").empty() ? a->value : more(n, "HintPath");
             if (endsWith(lower(tidy(from)), ".dll") && !startsWith(lower(tidy(from)), "$(wix")) tool("extension of WiX", from, a->line);
         }
-        if (auto* a = n.attr("Include")) hands(n, a->value, a->line);
+        // Update="b.csproj", and without either of them it is for all of them
+        if (auto* a = n.attr("Include") ? n.attr("Include") : n.attr("Update")) hands(n, a->value, a->line);
+        else if (n.is("ProjectReference") && !n.attr("Remove")) hands(n, "*", n.line);
         for (auto* more : {"Properties", "AdditionalProperties", "SetConfiguration", "SetPlatform", "SetTargetFramework"}) {
             if (auto* a = n.attr(more)) handed(a->value, a->line);
             for (auto& k : n.kids) if (k.is(more)) handed(k.text, lineOf(k));
@@ -631,12 +639,21 @@ private:
         }
         if (anyOf(n, {"RegisterAssembly", "UnregisterAssembly"})) if (auto* a = n.attr("Assemblies")) if (Command* c = add(n.name, a->value, a->line)) c->notes.push_back("code of the assembly runs when it is registered");
         // a text that a task puts into a property
-        for (auto [task, value] : {std::pair{"CreateProperty", "Value"}, {"CreateItem", "Include"}, {"ReadLinesFromFile", "File"}, {"XmlPeek", "XmlInputPath"}})
+        for (auto [task, value] : {std::pair{"CreateProperty", "Value"}, {"CreateItem", "Include"}, {"ReadLinesFromFile", "File"}, {"XmlPeek", "XmlInputPath"}, {"RemoveDuplicates", "Inputs"}, {"ConvertToAbsolutePath", "Paths"}, {"CombinePath", "Paths"}, {"AssignTargetPath", "Files"}, {"AssignCulture", "Files"}, {"FindInList", "List"}})
             if (auto* a = n.is(task) ? n.attr(value) : nullptr)
                 for (auto& k : n.kids) if (k.is("Output")) {
                     if (auto* name = k.attr("PropertyName")) { out.vars.running(true); out.vars.add(name->value, a->value, a->line); out.vars.running(false); }
                     if (auto* name = k.attr("ItemName")) out.vars.add("@(" + name->value + ")", a->value, a->line);
                 }
+        // and what a target of this project gives back
+        if (auto* a = anyOf(n, {"CallTarget", "MSBuild"}) ? n.attr("Targets") : nullptr) for (auto& k : n.kids) if (auto* which = k.is("Output") ? k.attr("TaskParameter") : nullptr; which && lower(tidy(which->value)) == "targetoutputs") {
+            std::string all, list = a->value;
+            std::replace(list.begin(), list.end(), ';', ' ');
+            for (auto& t : words(list)) if (t.find('$') == std::string::npos) all += (all.empty() ? "" : ";") + ("$(" + returned(t) + ")");
+            if (all.empty()) continue;
+            if (auto* name = k.attr("PropertyName")) { out.vars.running(true); out.vars.add(name->value, all, a->line); out.vars.running(false); }
+            if (auto* name = k.attr("ItemName")) out.vars.add("@(" + name->value + ")", all, a->line);
+        }
         // the same for what means something to the targets of the SDK
         for (auto& k : n.kids) if (k.is("Output")) {
             const XmlNode::Attr* from = nullptr;
@@ -673,6 +690,7 @@ private:
                 within = tidy(name->value);
                 out.targets.push_back({within, text("BeforeTargets") + ";" + text("AfterTargets"), text("DependsOnTargets"), text("Condition")});
             }
+            if (auto* a = n.attr("Returns") ? n.attr("Returns") : n.attr("Outputs"); a && name) { out.vars.running(true); out.vars.add(returned(tidy(name->value)), a->value, a->line); out.vars.running(false); }
             if (auto* a = n.attr("DependsOnTargets"); a && name) use(a->value, "DependsOnTargets of " + tidy(name->value), a->line);
         }
         if (n.is("CallTarget")) if (auto* a = n.attr("Targets")) use(a->value, "CallTarget", a->line);

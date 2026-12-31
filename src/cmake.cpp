@@ -347,6 +347,7 @@ private:
         const Scope here = depth || (function >= 0 && !out.functions[static_cast<size_t>(function)].macro) ? Scope::local : Scope::file;
         out.vars.sure(ifs.empty() && function < 0 && !c.late);
         out.vars.running(function >= 0 || c.late);
+        out.vars.always(ifs.empty() && function >= 0 && !c.late);
         if (filled(c, here)) return;
         // the help text of a cache entry is not part of its value
         if (c.name == "set" && a.size() > 1 && startsWith(a[0].t, "ENV{")) out.vars.add(a[0].t, text(1), a[0].line + shift, Scope::cache);
@@ -561,7 +562,7 @@ private:
             return put(what, "${" + property(a[1].t != "DIRECTORY" && i > 2 ? a[2].t : "", which) + "}");
         } else if (c.name == "get_cmake_property" && n == 2) return put(what, "${GLOBAL/" + a[1].t + "}");
         else if ((c.name == "get_target_property" || c.name == "get_source_file_property") && n > 2) return put(what, "${" + property(a[1].t, a[n - 1].t) + "}");
-        else if (c.name == "get_directory_property" && n > 1) return put(what, a[n - 2].t == "DEFINITION" ? "${" + a[n - 1].t + "}" : "${" + property("", a[n - 1].t) + "}");
+        else if (c.name == "get_directory_property" && n > 1) return put(what, a[n - 2].t == "DEFINITION" ? "${" + (n > 4 && a[1].t == "DIRECTORY" ? inFolder(a[2].t) : "") + a[n - 1].t + "}" : "${" + property("", a[n - 1].t) + "}");
         else if (startsWith(c.name, "set_") && (c.name == "set_property" || endsWith(c.name, "_properties"))) properties(c);
         else if ((c.name == "add_executable" || c.name == "target_sources") && n > 1 && a[1].t != "IMPORTED" && a[1].t != "ALIAS")
             // for a program that the build makes and then runs
@@ -577,6 +578,13 @@ private:
     static std::string nameOf(std::string s) {
         for (char& ch : s) if (!std::isalnum(static_cast<unsigned char>(ch)) && std::string_view("_-./+").find(ch) == std::string_view::npos) ch = '.';
         return s;
+    }
+    // A variable of another folder is "DIRECTORY/a/b/X", as far as its path is known
+    static std::string inFolder(std::string dir) {
+        dir = straight(dir.substr(dir.rfind('}') + 1));
+        while (startsWith(dir, "/") || startsWith(dir, "../")) dir = dir.substr(dir.find('/') + 1);
+        while (endsWith(dir, "/")) dir.pop_back();
+        return dir.empty() || dir == "." || dir == ".." ? "" : "DIRECTORY/" + nameOf(dir) + "/";
     }
     static std::string property(const std::string& of, const std::string& name) {
         return "PROPERTY/" + (of.empty() || of.find('$') != std::string::npos ? "" : nameOf(of) + "/") + nameOf(name);

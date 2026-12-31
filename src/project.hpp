@@ -94,7 +94,8 @@ public:
     // Files that can see one of these, and these themselves
     std::vector<bool> seeing(const std::set<int>& these) const;
     // Everything the text depends on. With program only what decides which program runs, not its arguments.
-    Values behind(int file, const std::string& text, bool program = false);
+    // in: the function that the text stands in, whose parameters have nothing to do with a variable of that name elsewhere
+    Values behind(int file, const std::string& text, bool program = false, int in = -1, int line = INT_MAX);
     // What decides whether this command runs at all: the conditions around it and around the files that bring its file in
     std::vector<Gate> gates(int file, const Command& c) const;
     // The variables in such conditions. Files that are not here are left out.
@@ -120,6 +121,7 @@ private:
     void connect();
     // include(${m}) and Import Project="a/*.targets", once the variables are known
     bool connectMore();
+    std::set<std::string> fromCallers(int file, const Function& fn, const std::string& text);
     std::vector<int> matching(int from, const std::string& pattern) const;
     // The files that a preset hands to CMake, such as a toolchain
     std::set<int> handedFiles;
@@ -190,12 +192,16 @@ private:
     // What a call gives to a parameter, to ARGN or to what cmake_parse_arguments makes of it. Nothing when it gives none.
     static std::optional<std::string> argument(const Function& fn, const std::string& name, const Call& c);
     // The values of what is set to ${X} in a function that is given X, one for each call
-    void fromCalls(std::vector<Value>& values);
+    void fromCalls(int file, std::vector<Value>& values);
     std::vector<std::vector<int>> handsTo;  // the files that set properties for this one when they build it
     std::vector<int> handsAny;              // those where nobody can tell which project it is
     std::vector<std::optional<std::vector<int>>> handing;  // the same for a file and for all that bring it in
     const std::vector<int>& handers(int file);
+    std::vector<bool> isReached;
+    // Does anything that somebody configures or builds lead to this file?
+    bool reached(int file);
     std::vector<bool> inConfigure;
+    std::set<std::string> askedAbove;  // get_directory_property(x DIRECTORY a DEFINITION X)
     std::unordered_map<std::string, std::vector<int>> raised;  // variable to the files that set it for the folder above
     std::map<FileType, std::unordered_map<std::string, std::vector<int>>> sets;  // variable to the files that set it
     std::unordered_map<std::string, std::vector<Value>> cache, given;  // given: by a preset
