@@ -8,7 +8,7 @@ Older versions are described on the [release page](https://github.com/Revengesuz
 
 - It needs no git and no history. The files are read as they lie there, and nothing is started.
 - The list is in the order in which things run: as soon as an editor opens the project, when it is configured, when it is built, and only when somebody asks. Settings that pick a tool come last.
-- It lists the settings and hooks of git that start a program, in `.git` and in any other repository among the files.
+- It lists the settings and hooks of git that start a program, in `.git` and in any other repository among the files. A repository without settings, or with them in another folder than its `HEAD`, is found as well.
 - `--format json` has the same with a field `when`.
 
 Also new, for both ways to use it:
@@ -16,6 +16,7 @@ Also new, for both ways to use it:
 - A type library in a `COMFileReference` is reported, because Windows loads it when the project is opened or built.
 - A `.suo` file of Visual Studio is named when it is new.
 - Files behind a symbolic link that only count as build files under the name of the link are read.
+- Many symbolic links in a project with many files, as pnpm makes them, take a fraction of the time.
 - A line break in an argument is written out in error messages, so that it cannot start a line with `::` in the log of GitHub.
 
 ## 0.25.3, 31 December 2026
