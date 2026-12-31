@@ -198,6 +198,17 @@ size_t valueEnd(const std::vector<Arg>& a) {
     return n;
 }
 
+// Where CALL or EVAL stands in cmake_language(DEFER DIRECTORY x ID_VAR CALL CALL f), whose variable can be called like that
+size_t calledAt(const std::vector<Arg>& a, size_t from) {
+    const bool defer = from < a.size() && a[from].t == "DEFER";
+    size_t i = from + defer;
+    if (defer) while (i < a.size() && (a[i].t == "DIRECTORY" || a[i].t == "ID" || a[i].t == "ID_VAR")) i += 2;
+    while (i < a.size() && a[i].t != "CALL" && a[i].t != "EVAL") ++i;
+    // behind a word that is in a variable
+    if (defer && i + 1 < a.size() && a[i + 1].t == "CALL") ++i;
+    return std::min(i, a.size());
+}
+
 bool wholeVar(const Arg& a) { return startsWith(a.t, "${") && a.t.find('}') == a.t.size() - 1; }
 
 const Words executeWords{"COMMAND", "WORKING_DIRECTORY", "TIMEOUT", "RESULT_VARIABLE", "RESULTS_VARIABLE", "OUTPUT_VARIABLE", "ERROR_VARIABLE",
@@ -290,8 +301,7 @@ private:
             size_t from = 0;
             // what it calls can be one of these again
             while (c.name == "cmake_language" || (c.name == "_cmake_language" && !own)) {
-                size_t i = from;
-                while (i < c.a.size() && c.a[i].t != "CALL" && c.a[i].t != "EVAL") ++i;
+                const size_t i = calledAt(c.a, from);
                 if (i + 1 >= c.a.size() || c.a[i].t != "CALL" || c.a[i + 1].t.find('$') != std::string::npos) break;
                 c.name = lower(c.a[i + 1].t);
                 from = i + 2;
@@ -1269,8 +1279,7 @@ private:
             for (size_t i = 3; i < a.size(); ++i) for (auto& w : words(a[i].t)) if (startsWith(w, "-S") || startsWith(w, "--skeleton")) { add(n, a[i].t, a[i].line); break; }
         } else if (n == "cmake_language" && a.size() > 1 && a[0].t == "SET_DEPENDENCY_PROVIDER") use("function " + lower(a[1].t), "cmake_language", c.line);
         else if (n == "cmake_language" && !a.empty()) {
-            size_t i = 0;
-            while (i < a.size() && a[i].t != "CALL" && a[i].t != "EVAL") ++i;
+            const size_t i = calledAt(a, 0);
             if (i + 1 >= a.size()) return;
             if (a[i].t == "EVAL") {
                 Arg code = a[i + 1].t == "CODE" && i + 2 < a.size() ? a[i + 2] : a[i + 1];

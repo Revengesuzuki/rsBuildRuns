@@ -443,7 +443,7 @@ private:
         while (from <= list.size()) {
             const size_t e = std::min(list.find(';', from), list.size());
             const std::string one = tidy(list.substr(from, e - from));
-            if (!one.empty() && !startsWith(lower(one), "microsoft.")) add("SDK package", version ? one + "/" + version->value : one, line, Command::Class::download);
+            if (!one.empty() && (!startsWith(lower(one), "microsoft.") || one.find("..") != std::string::npos)) add("SDK package", version ? one + "/" + version->value : one, line, Command::Class::download);
             from = e + 1;
         }
     }

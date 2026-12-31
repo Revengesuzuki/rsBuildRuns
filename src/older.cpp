@@ -440,10 +440,12 @@ Extracted extractOlder(const std::string& path, const std::string& text) {
             from = end + 1;
             ++line;
             for (auto* kind : {"PreBuildEvent", "PostBuildEvent"}) {
-                const std::string head = std::string("\"") + kind + "\" = \"8:";
-                if (!startsWith(l, head)) continue;
+                const std::string name = std::string("\"") + kind + "\"";
+                if (!startsWith(l, name)) continue;
+                const size_t head = l.find_first_not_of(" =", name.size());
+                if (head == std::string::npos || l.compare(head, 3, "\"8:") != 0) continue;
                 std::string v;
-                for (size_t i = head.size(); i < l.size() && l[i] != '"'; ++i) v += l[i] == '\\' && i + 1 < l.size() ? l[++i] : l[i];
+                for (size_t i = head + 3; i < l.size() && l[i] != '"'; ++i) v += l[i] == '\\' && i + 1 < l.size() ? l[++i] : l[i];
                 Command c;
                 c.kind = kind;
                 c.text = c.decides = tidy(v);

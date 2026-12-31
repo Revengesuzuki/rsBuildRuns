@@ -485,7 +485,7 @@ static Extracted readPresets(const std::string& path, const std::string& text, K
         }
     };
     const std::vector<int>* nth = nullptr;
-    Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
+    auto entry = [&](const std::vector<std::string>& at, const std::string& v, int line) {
         const Place place{at.empty() ? "" : at[0], at.size() > 1 ? (*nth)[1] : 0};
         if (at.size() > 2 && at[2] == "condition" && endsWith(at[0], "Presets")) condition(at, v, place);
         else {
@@ -495,9 +495,15 @@ static Extracted readPresets(const std::string& path, const std::string& text, K
             read(at, t.empty() ? v : t, line);
         }
         of.resize(out.commands.size(), place);
-    }};
+    };
+    Json j{text, entry};
     nth = &j.nth;
-    j.onOther = [&](const std::vector<std::string>& at, const std::string& v, int) {
+    j.onOther = [&](const std::vector<std::string>& at, const std::string& v, int line) {
+        // {"CMAKE_TLS_VERIFY": false} is as good as "OFF"
+        if (v == "false" || v.find_first_not_of("0123456789") == std::string::npos) {
+            const size_t name = at.size() > 1 && at.back() == "value" ? at.size() - 2 : at.size() - 1;
+            if (const std::string off = v == "false" ? "OFF" : v; !at.empty() && uncheckedSetting(at[name].substr(at[name].rfind('.') + 1), off)) entry(at, off, line);
+        }
         if (at.size() == 3 && at[2] == "hidden" && v == "true" && endsWith(at[0], "Presets")) hidden.insert({at[0], (*nth)[1]});
         if (at.size() > 2 && at[2] == "condition" && endsWith(at[0], "Presets")) condition(at, v, {at[0], (*nth)[1]});
     };
