@@ -949,10 +949,15 @@ static void plainTasks(XmlNode& n, bool inside) {
 // all others would mean something else then: %3B is no end of an item in a list.
 static void withoutEscapes(XmlNode& n) {
     auto plain = [](std::string& s) {
-        for (size_t at = 0; (at = s.find('%', at)) != std::string::npos; ++at) {
-            const std::string one = unescaped(std::string_view(s).substr(at, 3));
-            if (one.size() == 1 && (std::isalnum(static_cast<unsigned char>(one[0])) || std::string_view("._-/\\:").find(one[0]) != std::string_view::npos)) s.replace(at, 3, one);
+        if (s.find('%') == std::string::npos) return;
+        std::string out;
+        for (size_t i = 0; i < s.size(); ++i) {
+            const std::string one = s[i] == '%' ? unescaped(std::string_view(s).substr(i, 3)) : "";
+            const bool same = one.size() == 1 && (std::isalnum(static_cast<unsigned char>(one[0])) || std::string_view("._-/\\:").find(one[0]) != std::string_view::npos);
+            out += same ? one[0] : s[i];
+            if (same) i += 2;
         }
+        s = std::move(out);
     };
     plain(n.text);
     for (auto& a : n.attrs) plain(a.value);

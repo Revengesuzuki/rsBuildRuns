@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
+#include <algorithm>
 #include <cctype>
+#include <set>
+#include <string_view>
 
 #include "command.hpp"
 #include "text.hpp"
@@ -15,32 +18,45 @@ struct Directive {
     int line = 0;
 };
 
+// C# has more ends of a line and more blanks than \n and the space bar
+std::string plainBlanks(const std::string& text) {
+    if (std::none_of(text.begin(), text.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80 || c == '\x1A'; })) return text;
+    static const std::set<std::string_view> ends{"\xC2\x85", "\xE2\x80\xA8", "\xE2\x80\xA9"}, blanks{"\xC2\xA0", "\xE1\x9A\x80", "\xE2\x80\xAF", "\xE2\x81\x9F", "\xE3\x80\x80", "\xEF\xBB\xBF"};
+    std::string out;
+    for (size_t i = 0; i < text.size();) {
+        const std::string_view two = std::string_view(text).substr(i, 2), three = std::string_view(text).substr(i, 3);
+        // U+2000 to U+200A
+        const bool wide = three.size() == 3 && startsWith(three, "\xE2\x80") && static_cast<unsigned char>(three[2]) <= 0x8A;
+        if (ends.count(two) || ends.count(three)) out += '\n';
+        else if (text[i] == '\x1A' || wide || blanks.count(two) || blanks.count(three)) out += ' ';
+        else { out += text[i++]; continue; }
+        i += text[i] == '\x1A' ? 1 : text[i] == '\xC2' ? 2 : 3;
+    }
+    return out;
+}
+
 // Comments and lines for the compiler can stand in between, even an #if that does not hold
-std::vector<Directive> directives(const std::string& text) {
+std::vector<Directive> directives(const std::string& written) {
+    const std::string text = plainBlanks(written);
     std::vector<Directive> out;
     int line = 1;
-    bool comment = false;
-    for (size_t from = 0; from < text.size();) {
-        // the end of a line can be a carriage return alone
-        const size_t e = std::min(text.find_first_of("\r\n", from), text.size());
-        std::string t = tidy(text.substr(from, e - from));
-        from = e + (e + 1 < text.size() && text[e] == '\r' && text[e + 1] == '\n' ? 2 : 1);
-        while (!t.empty()) {
-            if (comment) {
-                const size_t close = t.find("*/");
-                comment = close == std::string::npos;
-                t = comment ? "" : tidy(t.substr(close + 2));
-            } else if (startsWith(t, "/*")) {
-                comment = true;
-                t.erase(0, 2);
-            } else break;
+    // the end of a line can be a carriage return alone
+    auto end = [&](size_t i) { return text[i] == '\n' || (text[i] == '\r' && text.compare(i, 2, "\r\n") != 0); };
+    for (size_t i = 0; i < text.size();) {
+        if (std::isspace(static_cast<unsigned char>(text[i]))) { line += end(i++); continue; }
+        if (text.compare(i, 2, "/*") == 0) {
+            const size_t e = text.find("*/", i + 2);
+            for (const size_t to = e == std::string::npos ? text.size() : e + 2; i < to; ++i) line += end(i);
+            continue;
         }
-        if (startsWith(t, "#:")) {
-            const std::string all = tidy(t.substr(2));
-            const size_t end = std::min(all.find_first_of(" \t"), all.size());
-            out.push_back({all.substr(0, end), tidy(all.substr(end)), line});
-        } else if (!t.empty() && t[0] != '#' && !startsWith(t, "//")) break;
-        ++line;
+        if (text[i] != '#' && text.compare(i, 2, "//") != 0) break;
+        const size_t e = std::min(text.find_first_of("\r\n", i), text.size());
+        if (text.compare(i, 2, "#:") == 0) {
+            const std::string all = tidy(text.substr(i + 2, e - i - 2));
+            const size_t name = std::min(all.find_first_of(" \t"), all.size());
+            out.push_back({all.substr(0, name), tidy(all.substr(name)), line});
+        }
+        i = e;
     }
     return out;
 }

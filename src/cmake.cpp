@@ -36,6 +36,8 @@ struct Lexer {
     bool fail(const char* e) { error = e; return false; }
     bool at(size_t p, char c) const { return p < s.size() && s[p] == c; }
 
+    // CMake takes CMAKE\_AR for CMAKE_AR. A backslash in front of a letter, a bracket or a quote means something else, and stays.
+    bool idle(size_t p) const { return at(p, '\\') && p + 1 < s.size() && std::string_view("_-./+:=<>,~%&|!*?^@").find(s[p + 1]) != std::string_view::npos; }
     // Number of characters in "@NAME@" at p, or 0
     size_t placeholder(size_t p) const {
         if (!at(p, '@')) return 0;
@@ -73,6 +75,7 @@ struct Lexer {
             for (++i; i < s.size() && s[i] != '"';) {
                 if (s[i] == '\\' && i + 1 < s.size()) {
                     if (s[i + 1] == '\n') { ++line; i += 2; continue; }
+                    if (idle(i)) { a.t += s[i + 1]; i += 2; continue; }
                     a.t += s[i++];
                 }
                 if (s[i] == '\n') ++line;
@@ -99,7 +102,8 @@ struct Lexer {
                     if (std::isspace(static_cast<unsigned char>(ch)) || ch == '(' || ch == ')' || ch == '#' || ch == ';') break;
                 }
                 if (ch == '\n') ++line;
-                if (ch == '\\' && i + 1 < s.size()) a.t += s[i++];
+                if (idle(i)) ++i;
+                else if (ch == '\\' && i + 1 < s.size()) a.t += s[i++];
                 else if (ch == '"') q = !q;
                 a.t += s[i++];
             }
