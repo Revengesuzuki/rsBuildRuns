@@ -37,12 +37,12 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v0.24.0
+      - uses: Revengesuzuki/rsBuildRuns@v0.24.1
 ```
 
-New commands show up on the changed lines and in the job summary, and the step fails so that somebody looks. With `report-only: true` it lists them and passes. On events other than `pull_request`, set `base` and `head` yourself.
+New commands show up in the job summary and on the changed lines, and the step fails so that somebody looks. GitHub shows no more than ten errors for each step on the lines. With `report-only: true` it lists them and passes, unless a file could not be read. On events other than `pull_request`, set `base` and `head` yourself.
 
-The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it downloads a finished program from the release page and checks it against the SHA-256 in `downloads.txt`. If that does not work out, it compiles the program, which takes about half a minute. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
+The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it can download a finished program and check it against the SHA-256 in `downloads.txt`. No release has one attached yet, so for now it compiles the program, which takes about half a minute. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
 
 ## On your computer
 
@@ -56,15 +56,17 @@ cmake --build build
 build/rsbuildruns main...their-branch
 ```
 
+With Visual Studio the program is `build\Release\rsbuildruns.exe`, after `cmake --build build --config Release`. Git is only looked for in the folders of `PATH`.
+
 `main...their-branch` starts from the commit where the two went apart, as a pull request does. `rsbuildruns old new` compares two commits as they are. `-C` picks another folder, and `--format json` is for scripts.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | No new command in the build files that changed |
-| 1 | There are new or changed commands |
+| 1 | There are new or changed commands, also when a file could not be read as well |
 | 2 | Something could not be checked: a file that does not parse, a commit this clone does not have |
 
-A file that cannot be read never counts as clean. Neither does a symbolic link that leads out of the repository. Behind one that leads to another place in it, the build files and scripts are compared like those that were there before.
+A build file that cannot be read never counts as clean. Templates that are no scripts are only named. Neither does a symbolic link that leads out of the repository. Behind one that leads to another place in it, the build files and scripts are compared like those that were there before.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
@@ -125,6 +127,7 @@ Some things are listed below the findings and do not fail the check:
 
 CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns reads the files and does not run them, so some of it stays out of sight.
 
+- Files over 16 MB are not read and give exit code 2.
 - When the program or address depends on something only known while the build runs, the command is marked `cannot tell`.
 - It does not work out which branch of an `if` is taken. A variable set in three places has three possible values, and a change to any of them is reported.
 - A second copy of a command that is already in the same file is not reported.
@@ -173,7 +176,7 @@ Those are plain changes. The same file has a list of 2,717 ways to hide a comman
 
 [docs/MEASURED.md](docs/MEASURED.md) has all groups, what was wrong in them, and which of the ways were tried with the real tools first.
 
-The tests pass on Linux. Those of 0.23.0 also passed on Windows and macOS, this version has not been tried there yet. The measurements were made on Linux, and the action has only been tried on an Ubuntu runner, where it compiled the program. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page has not been tried yet. That is enough for Windows projects too, because the files are read and never built.
+The tests of 0.24.1 pass on Linux, Windows and macOS. The measurements were made on Linux, and the action has only been tried on an Ubuntu runner, where it compiled the program. The finished programs were fetched from a local folder and started on all three systems. Fetching them from the release page has not been tried yet. That is enough for Windows projects too, because the files are read and never built.
 
 ## Why build files
 
