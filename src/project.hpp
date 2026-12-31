@@ -162,7 +162,7 @@ private:
     std::set<std::string> fill(int file, const std::string& text);
     std::unordered_map<std::string, std::set<std::string>> known;  // what filled() gave back before
     // what the calls of a function give to one of its parameters
-    std::set<std::string> handedTo(const Function& fn, const std::string& name, int steps);
+    std::set<std::string> handedTo(int file, const Function& fn, const std::string& name, int steps);
     std::map<std::string, std::vector<std::pair<int, const Call*>>> callsOf;  // of the functions with such a statement in them
     bool countedCalls = false;
     std::map<int, std::vector<Command>> openedBefore;

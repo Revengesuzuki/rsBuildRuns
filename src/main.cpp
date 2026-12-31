@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -9,15 +10,19 @@
 #include <random>
 #include <string>
 #include <vector>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#endif
 
 #include "check.hpp"
 #include "limits.hpp"
 #include "report.hpp"
 #include "text.hpp"
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <shellapi.h>
+#endif
 
 static const char* const usage =
     "rsbuildruns [options] <old> <new>\n"
@@ -45,10 +50,30 @@ static std::string token() {
     return s;
 }
 
+// In UTF-8. What main() gets on Windows is in the code page of the system, and a folder can have a name that is not in it.
+static std::vector<std::string> arguments(int argc, char** argv) {
+#ifdef _WIN32
+    int n = 0;
+    if (LPWSTR* const all = CommandLineToArgvW(GetCommandLineW(), &n)) {
+        std::vector<std::string> out;
+        for (int i = 1; i < n; ++i) {
+            std::string one(static_cast<size_t>(WideCharToMultiByte(CP_UTF8, 0, all[i], -1, nullptr, 0, nullptr, nullptr)), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, all[i], -1, one.data(), static_cast<int>(one.size()), nullptr, nullptr);
+            if (!one.empty()) one.pop_back();  // the 0 at the end
+            out.push_back(std::move(one));
+        }
+        LocalFree(all);
+        return out;
+    }
+#endif
+    return {argv + std::min(argc, 1), argv + argc};
+}
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
+    const std::vector<std::string> given = arguments(argc, argv);
     std::string dir = ".", format = "text";
     bool reportOnly = false;
     std::vector<std::string> revs;
@@ -56,13 +81,13 @@ int main(int argc, char** argv) {
         std::cerr << "rsbuildruns: " << why << "\n\n" << usage;
         return 2;
     };
-    for (int i = 1; i < argc; ++i) {
-        const std::string a = argv[i];
+    for (size_t i = 0; i < given.size(); ++i) {
+        const std::string& a = given[i];
         if (a == "--help" || a == "-h") { std::cout << usage; return 0; }
         if (a == "--version") { std::cout << "rsbuildruns " RSBUILDRUNS_VERSION "\n"; return 0; }
         if (a == "-C" || a == "--format") {
-            if (++i >= argc) return wrong(a + " needs a value");
-            (a == "-C" ? dir : format) = argv[i];
+            if (++i >= given.size()) return wrong(a + " needs a value");
+            (a == "-C" ? dir : format) = given[i];
         } else if (a == "--report-only") reportOnly = true;
         else if (startsWith(a, "-") || a.empty()) return wrong("unknown option '" + a + "'");
         else revs.push_back(a);

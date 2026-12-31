@@ -20,6 +20,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <cerrno>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #endif
 
 // Git by its full path. Only whole folders in PATH count, because "." and an empty one stand for the folder this
@@ -54,6 +57,22 @@ static std::filesystem::path findGit() {
     throw GitError("cannot start git, no folder in PATH has it");
 }
 
+// Files of a commit can look like a repository, HEAD and objects and a config of their own. Git takes the first it
+// finds on its way up, so in such a folder the answers, and the settings, would come from whoever wrote that commit.
+static void ownRepository(const std::string& dir) {
+    namespace fs = std::filesystem;
+    if (std::getenv("GIT_DIR")) return;
+    std::error_code ec;
+    fs::path at = fs::canonical(fs::path(std::u8string(dir.begin(), dir.end())), ec), inside;
+    if (ec) return;  // git says what is wrong with it
+    for (;; at = at.parent_path()) {
+        if (fs::exists(at / ".git", ec)) break;
+        if (fs::exists(at / "HEAD", ec) && (fs::exists(at / "objects", ec) || fs::exists(at / "commondir", ec))) inside = at;
+        if (at == at.parent_path()) return;
+    }
+    if (!inside.empty() && inside != at / ".git") throw GitError("the files in this folder look like a repository inside of another one, so git would read the wrong one. Start from the top folder");
+}
+
 #ifdef _WIN32
 static std::wstring wide(const std::string& s) {
     const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
@@ -75,6 +94,18 @@ static std::wstring quoted(const std::wstring& a) {
     return o + L"\"";
 }
 
+// Whoever stops this program in the middle stops git with it. Windows ends all in a job when its last handle is gone.
+static HANDLE together() {
+    static const HANDLE job = [] {
+        const HANDLE j = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION how{};
+        how.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (j) SetInformationJobObject(j, JobObjectExtendedLimitInformation, &how, sizeof how);
+        return j;
+    }();
+    return job;
+}
+
 struct Git::Child {
     HANDLE process = nullptr, in = nullptr, out = nullptr;
     Child(const std::filesystem::path& program, const std::vector<std::string>& args) {
@@ -92,10 +123,13 @@ struct Git::Child {
         si.hStdOutput = outWrite;
         si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
         PROCESS_INFORMATION pi{};
-        const BOOL ok = CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+        const BOOL ok = CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi);
         CloseHandle(inRead);
         CloseHandle(outWrite);
         if (!ok) { CloseHandle(in); CloseHandle(out); throw GitError("cannot start git, is it installed?"); }
+        // before it runs, since the git.exe in PATH starts another one
+        if (together()) AssignProcessToJobObject(together(), pi.hProcess);
+        ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
         process = pi.hProcess;
     }
@@ -131,8 +165,16 @@ struct Git::Child {
         std::vector<char*> argv;
         for (auto& x : args) argv.push_back(const_cast<char*>(x.c_str()));
         argv.push_back(nullptr);
+#ifdef __linux__
+        const pid_t self = getpid();
+#endif
         pid = fork();
         if (pid == 0) {
+#ifdef __linux__
+            // git ends with this program. Elsewhere it ends by itself once nobody reads what it says.
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            if (getppid() != self) _exit(127);
+#endif
             dup2(a[0], 0);
             dup2(b[1], 1);
             for (int fd : {a[0], a[1], b[0], b[1]}) close(fd);
@@ -191,9 +233,12 @@ Git::Git(std::string d) : dir(std::move(d)), program(findGit()) {
 #endif
     // Do not go online for objects a partial clone left out, say they are missing
     setEnv("GIT_NO_LAZY_FETCH", "1");
+    // for a git that is too old to know that one
+    setEnv("GIT_ALLOW_PROTOCOL", "none");
     setEnv("GIT_OPTIONAL_LOCKS", "0");
     // and what git starts itself is not to come from the folder it runs in either
     setEnv("NoDefaultCurrentDirectoryInExePath", "1");
+    ownRepository(dir);
 }
 Git::~Git() = default;
 
