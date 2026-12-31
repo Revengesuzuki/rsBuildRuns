@@ -23,6 +23,13 @@ For whoever picks this up next. The README says what the program does, this says
 
 **3.0.0, what a new version brings.** When a pull request moves a submodule or a `GIT_TAG`, only that is reported. What the build of that dependency runs now and did not before is the question behind it.
 
+**From 3.1 on.** What is known and does not hold up a large version:
+
+- Scripts made by `configure_file()` are not read, so a variable in the template is not followed.
+- Other tasks of MSBuild that work something out of what they are given, and projects that give something back to the `MSBuild` task of another one.
+- A folder that is reached over several steps when only one in the middle is new.
+- Whole rounds of checks, with new ways to hide a command.
+
 ## Decisions
 
 - `whenOpened` in `when.cpp` was made by hooking a target in front of each target of the .NET SDK and building what an editor asks for, with `DesignTimeBuild` set. When an SDK changes that, make it again. `CompileDependsOn` in a project of the new kind is overwritten by the SDK, so what it names is listed as opened and does not run. It does in one of the old kind.
@@ -42,6 +49,7 @@ For whoever picks this up next. The README says what the program does, this says
 - What decides whether an unchanged command runs is listed and not counted. The command was a finding when it came in. Counting it would also fail every pull request that changes the default of an option.
 - In such a condition a changed path, version or address is left out. With them, about twice as many lines were printed for 27 projects.
 - Targets and functions that somebody names are kept as variables called `target x` and `function x`, so that a first use is found by the code that compares variables.
+- `behind()` knows in which function a text stands. A parameter there only has the values that the function gives it, since each call is judged by itself. When the function sets a variable outside of every condition, the values from other functions of the file are dropped, unless it calls them.
 - `if(NOT X) return() endif()` is read as a condition for all that follows in the file or function.
 - Ten findings are the limit for the block of a new folder. Below that, the detail of each is worth its lines.
 - `global.json` is only read as such when it has `sdk` or `msbuild-sdks` in it. Web projects have files of that name with translations.
