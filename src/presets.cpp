@@ -48,7 +48,11 @@ bool handsOn(const std::string& variable, const std::string& value) {
 }
 
 // CMakeSettings.json, which Visual Studio reads when a folder has no presets
-void settings(const std::vector<std::string>& at, const std::string& v, int line, std::string& name, const std::string& path, Extracted& out, const std::function<Command*(const std::string&, const std::string&, int)>& add, const std::function<void(const std::string&, const std::string&, const std::string&, int)>& variable) {
+struct NameAndValue {
+    std::string name = {}, value = {};
+    int line = 0;
+};
+void settings(const std::vector<std::string>& at, const std::string& v, int line, NameAndValue& entry, const std::string& path, Extracted& out, const std::function<Command*(const std::string&, const std::string&, int)>& add, const std::function<void(const std::string&, const std::string&, const std::string&, int)>& variable) {
     if (at.empty()) return;
     const std::string field = at.size() > 2 && at[0] == "configurations" ? at[2] : at[0];
     const size_t deep = at[0] == "configurations" ? 3 : 1;
@@ -62,11 +66,9 @@ void settings(const std::vector<std::string>& at, const std::string& v, int line
         return;
     }
     if (field == "variables" && at.size() == deep + 2) {
-        if (at.back() == "name") name = v;
-        else if (at.back() == "value") {
-            out.cache.push_back({tidy(v), line, name, path, Value::Scope::cache});
-            variable("setting ", name, v, line);
-        }
+        // either of them can come first
+        if (at.back() == "name") entry.name = v;
+        else if (at.back() == "value") { entry.value = v; entry.line = line; }
         return;
     }
     if (field == "rsyncCommandArgs" || at.back() == "rsyncSingleDirectoryCommandArgs") {
@@ -185,6 +187,7 @@ struct Editor {
         debug.done();
         for (auto& [name, p] : tools) add("setting " + name, p.text, p.line);
         for (auto& [name, p] : handed) if (optionStarts(lower(name), p)) add("setting " + name, p.text, p.line);
+        for (auto& c : out.commands) for (auto& [n, v] : names) if (replaceIn(c.text, "${" + n + "}", v, 5000)) c.decides = c.text;
         for (auto& c : out.commands) for (int deep = 0; deep < 5; ++deep) {
             const size_t p = c.text.find("${config:"), e = p == std::string::npos ? p : c.text.find('}', p);
             if (e == std::string::npos) break;
@@ -194,13 +197,16 @@ struct Editor {
         }
     }
 
+    std::map<std::string, std::string> names = {};  // "env" of c_cpp_properties.json, for ${x} in the same file
     std::vector<std::string> at = {};
     void read(const std::vector<std::string>& way, const std::string& v, int line, const std::string& file) {
         at = way;
         if (at != list) last.clear();
         if (file == "cmake-kits.json") kit(v, line);
         else if (startsWith(file, "cmake-variants.")) variant(at, v, line);
-        else if (file == "c_cpp_properties.json") { if (at.size() == 3 && at[0] == "configurations" && at[2] == "compilerPath") asked(v, line); }
+        else if (file == "c_cpp_properties.json") { if (at.size() == 3 && at[0] == "configurations" && at[2] == "compilerPath") asked(v, line);
+            else if (at.size() == 4 && at[0] == "configurations" && at[2] == "compilerArgs") { if (!loadingOptions(v, true).empty()) add("option for the compiler that the C++ extension starts", v, line); }
+            else if (at.size() > 1 && at[0] == "env") { std::string& all = names[at[1]]; all += (all.empty() ? "" : " ") + v; } }
         else settings(v, line);
         list = at;
     }
@@ -303,6 +309,13 @@ struct Editor {
         else if (is("cmake.configureArgs")) option("cmake.configureArgs", v, line);
         else if (is("cmake.buildArgs")) option("cmake.buildArgs", v, line);
         else if (is("cmake.buildToolArgs")) option("cmake.buildToolArgs", v, line);
+        else if (is("makefile.dryrunSwitches")) option("makefile.dryrunSwitches", v, line);
+        else if (is("makefile.launchConfigurations") || is("makefile.defaultLaunchConfiguration")) { if (at.back() == "miDebuggerPath" && ownProgram(v)) add("program of the debugger, miDebuggerPath", v, line); }
+        else if (is("cmake.cpackArgs")) {
+            const std::string d = last == "-D" ? v : startsWith(v, "-D") ? v.substr(2) : "", n = d.substr(0, d.find('='));
+            if ((!n.empty() && (buildSetting(n) || packageCommand(n, d.substr(std::min(d.find('=') + 1, d.size()))))) || last == "--config" || startsWith(v, "--config=")) add("setting cmake.cpackArgs", v, line);
+            last = v;
+        }
         else if (is("cmake.defaultVariants")) variant({at.begin() + static_cast<long>(k), at.end()}, v, line);
         else if (is("cmake.toolset")) { if (ownToolset(v)) add("setting cmake.toolset", v, line); }
         else if (is("cmake.sourceDirectory")) { if (outside(v)) add("setting cmake.sourceDirectory", v, line); }
@@ -397,7 +410,8 @@ static Extracted readPresets(const std::string& path, const std::string& text, K
         else if (rawFlags(n) && v.find("$env{") != std::string::npos) { if (Command* c = add("compiler option", v, line)) c->need = Command::Need::options; }
     };
     const std::string name = lower(path.substr(path.find_last_of('/') + 1));
-    std::string variable, last;
+    std::string last;
+    std::map<std::vector<int>, NameAndValue> named;  // the variables of CMakeSettings.json, by their place in its lists
     std::vector<std::string> list;  // where last was read
     // what each preset waits for, by the kind of preset and its place in the list
     using Place = std::pair<std::string, int>;
@@ -414,10 +428,11 @@ static Extracted readPresets(const std::string& path, const std::string& text, K
     };
     const bool workspace = endsWith(name, ".code-workspace"), yaml = endsWith(name, ".yaml") || endsWith(name, ".yml"), own = name == "cmake-kits.json" || startsWith(name, "cmake-variants.") || name == "c_cpp_properties.json", editor = own || workspace || endsWith(lower(path), ".vscode/settings.json");
     Editor code{path, out, add, cacheVariable};
+    const std::vector<int>* nth = nullptr;
     auto read = [&](const std::vector<std::string>& at, const std::string& v, int line) {
         if (workspace) { if (at.size() > 1 && at[0] == "settings") code.read({at.begin() + 1, at.end()}, v, line, name); return; }
         if (editor) { if (!at.empty()) code.read(at, v, line, name); return; }
-        if (name == "cmakesettings.json") { settings(at, v, line, variable, path, out, add, cacheVariable); return; }
+        if (name == "cmakesettings.json") { settings(at, v, line, named[{nth->begin(), nth->end() - 1}], path, out, add, cacheVariable); return; }
         if (at.size() == 2 && at[0] == "include") {
             out.links.push_back({v});
             if (Command* c = add("include", v, line)) {
@@ -457,7 +472,10 @@ static Extracted readPresets(const std::string& path, const std::string& text, K
             if (buildSetting(at[3]) || packageCommand(at[3], v)) add("preset setting " + at[3], v, line);
             else if (startsWith(at[3], "CPACK_") && v.find("$env{") != std::string::npos) if (Command* c = add("preset setting " + at[3], v, line)) c->need = Command::Need::place;
         }
-        else if (at.size() == 3 && (field == "toolchainFile" || field == "cmakeExecutable" || field == "configFile")) add("preset " + field, v, line);
+        else if (at.size() == 3 && (field == "toolchainFile" || field == "cmakeExecutable" || field == "configFile")) {
+            add("preset " + field, v, line);
+            if (field == "toolchainFile") out.cache.push_back({tidy(v), line, "CMAKE_TOOLCHAIN_FILE", path, Value::Scope::cache});
+        }
         else if (at.size() == 3 && field == "installDir") lands("folder for the installation in a preset", v, line, true);
         else if (field == "binaryDir" || field == "packageDirectory" || field == "graphviz" || (field == "trace" && at.size() == 4 && at[3] == "redirect")) lands("preset " + field, v, line, endsWith(field, "ir") || endsWith(field, "Directory"));
         else if (field == "toolset" && (at.size() == 3 || (at.size() == 4 && at[3] == "value"))) { if (ownToolset(v)) add("preset toolset", v, line); }
@@ -484,8 +502,7 @@ static Extracted readPresets(const std::string& path, const std::string& text, K
             last = v;
         }
     };
-    const std::vector<int>* nth = nullptr;
-    Json j{text, [&](const std::vector<std::string>& at, const std::string& v, int line) {
+    auto entry = [&](const std::vector<std::string>& at, const std::string& v, int line) {
         const Place place{at.empty() ? "" : at[0], at.size() > 1 ? (*nth)[1] : 0};
         if (at.size() > 2 && at[2] == "condition" && endsWith(at[0], "Presets")) condition(at, v, place);
         else {
@@ -495,9 +512,15 @@ static Extracted readPresets(const std::string& path, const std::string& text, K
             read(at, t.empty() ? v : t, line);
         }
         of.resize(out.commands.size(), place);
-    }};
+    };
+    Json j{text, entry};
     nth = &j.nth;
-    j.onOther = [&](const std::vector<std::string>& at, const std::string& v, int) {
+    j.onOther = [&](const std::vector<std::string>& at, const std::string& v, int line) {
+        // {"CMAKE_TLS_VERIFY": false} is as good as "OFF"
+        if (v == "false" || v.find_first_not_of("0123456789") == std::string::npos) {
+            const size_t name = at.size() > 1 && at.back() == "value" ? at.size() - 2 : at.size() - 1;
+            if (const std::string off = v == "false" ? "OFF" : v; !at.empty() && uncheckedSetting(at[name].substr(at[name].rfind('.') + 1), off)) entry(at, off, line);
+        }
         if (at.size() == 3 && at[2] == "hidden" && v == "true" && endsWith(at[0], "Presets")) hidden.insert({at[0], (*nth)[1]});
         if (at.size() > 2 && at[2] == "condition" && endsWith(at[0], "Presets")) condition(at, v, {at[0], (*nth)[1]});
     };
@@ -505,6 +528,10 @@ static Extracted readPresets(const std::string& path, const std::string& text, K
     Yaml y{text, [&](const std::vector<std::string>& at, const std::string& v, int line) { if (!at.empty()) code.read(at, v, line, name); }};
     const bool ok = yaml ? y.file() : j.file();
     if (editor && ok) code.settle();
+    for (auto& [place, v] : named) if (v.line && !v.name.empty()) {
+        out.cache.push_back({tidy(v.value), v.line, v.name, path, Value::Scope::cache});
+        cacheVariable("setting ", v.name, v.value, v.line);
+    }
     for (size_t i = 0; i < std::min(of.size(), out.commands.size()); ++i) if (const auto w = waits.find(of[i]); w != waits.end() && w->second != "true") out.commands[i].condition = w->second == "false" ? "switched off" : "with the condition " + w->second;
     for (size_t i = 0; i < std::min(of.size(), out.commands.size()); ++i) if (hidden.count(of[i])) out.commands[i].target = "preset " + names[of[i]];
     for (auto& [name, by] : uses) out.vars.add("target preset " + name, hidden.count(by.first) ? "the hidden preset " + names[by.first] : "the preset " + names[by.first], by.second);

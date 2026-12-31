@@ -7,6 +7,7 @@
 #include <memory>
 
 #include "expect.hpp"
+#include "folder.hpp"
 #include "report.hpp"
 #include "text.hpp"
 
@@ -228,6 +229,7 @@ static void output() {
     const Report r = diff("a.cmake", "", "execute_process(COMMAND a \"x\n::set-env name=A::b\" \"\x1B[2J\xE2\x80\xAE\")\n");
     const std::string t = asText(r), g = asGithub(r, "T0K");
     check(t.find('\x1B') == std::string::npos && t.find("\\x1B[2J\\u202E") != std::string::npos, "control and bidi characters are spelled out");
+    for (const std::string c : {"\u034F", "\u1680", "\u17B4", "\u180E", "\u2800", "\uFFF9"}) check(startsWith(printable("a" + c + "b"), "a\\u"), "a sign that nobody can see is spelled out");
     check(g.find("::stop-commands::T0K\n") == 0 && g.find("\n::T0K::\n") != std::string::npos, "report cannot give the runner commands");
     const std::string after = g.substr(g.find("::T0K::\n") + 8);
     check(after.find("::error file=a.cmake,line=1,") == 0 && after.find("\n::set-env") == std::string::npos, "annotation stays on one line");
@@ -1383,6 +1385,129 @@ static void notHidden() {
     check(shown.substr(0, shown.find("```")).find("[ok](") == std::string::npos, "the name of a folder is no link in the summary");
 }
 
+// When something runs in a project that is built for the first time: what an editor starts (o), at configure time (c), in the build (b),
+// for whoever asks (a), and settings (s)
+static std::string times(const Files& all) {
+    std::string s;
+    for (auto& f : two({}, all).findings) s += "ocbas"[static_cast<int>(f.command.when)];
+    return s;
+}
+static void whenItRuns() {
+    auto target = [](const std::string& more, const std::string& rest = "") { return Files{{"a.csproj", "<Project><Target Name='T' " + more + "><Exec Command='echo a'/></Target>" + rest + "</Project>"}}; };
+    // these were tried with the .NET SDK
+    same(times(target("BeforeTargets='CoreCompile'")), "o", "in front of the compiler");
+    same(times(target("AfterTargets='x;ResolveReferences'")), "o", "one of several");
+    same(times(target("BeforeTargets='Build'")), "b", "in front of the build");
+    same(times(target("BeforeTargets='CoreCompile' Condition=\"'$(DesignTimeBuild)' != 'true'\"")), "b", "one that says it stays out");
+    same(times(target("")), "a", "nobody asks for it");
+    same(times(target("", "<Target Name='U' BeforeTargets='BeforeCompile' DependsOnTargets='T'/>")), "o", "by way of another");
+    same(times(target("", "<Target Name='U' BeforeTargets='BeforeCompile'><CallTarget Targets='T'/></Target>")), "o", "called by another");
+    same(times(target("", "<PropertyGroup><H>CoreCompile</H></PropertyGroup><Target Name='U' BeforeTargets='$(H)' DependsOnTargets='T'/>")), "o", "with the name in a property");
+    same(times({{"a.csproj", "<Project InitialTargets='T'><Import Project='b.targets'/></Project>"}, {"b.targets", "<Project><Target Name='T'><Exec Command='echo a'/></Target></Project>"}}), "o", "a first target from another file");
+    same(times({{"a.csproj", "<Project><Target Name='GetFrameworkPaths'><Exec Command='echo a'/></Target></Project>"}}), "o", "in the place of one that editors ask for");
+    same(times({{"a.csproj", "<Project><UsingTask TaskName='Own' AssemblyFile='x.dll'/><Target Name='T' BeforeTargets='CoreCompile'><Own/></Target></Project>"}}), "o", "a task of its own there");
+    same(times({{"a.csproj", "<Project><UsingTask TaskName='Own' AssemblyFile='x.dll'/><Target Name='T' BeforeTargets='Build'><Own/></Target></Project>"}}), "b", "and in the build");
+    same(times({{"a.csproj", "<Project><UsingTask TaskName='Own' TaskFactory='F'><Task><Code>x</Code></Task></UsingTask><Target Name='T' BeforeTargets='CoreCompile'><Own/></Target></Project>"}}), "o", "the same with its code inside");
+    // what editors ask for in a C++ project was not tried
+    same(times({{"a.vcxproj", "<Project><Target Name='T' BeforeTargets='PrepareForBuild'><Exec Command='echo a'/></Target></Project>"}}), "b", "a C++ project");
+    same(times({{"a.vcxproj", "<Project InitialTargets='T'><Target Name='T'><Exec Command='echo a'/></Target></Project>"}}), "o", "its first target");
+    same(times({{"a.csproj", "<Project><PropertyGroup><PreBuildEvent>echo a</PreBuildEvent></PropertyGroup></Project>"}}), "b", "a build event");
+    same(times({{"nuget.config", "<configuration><packageSources><add key='a' value='https://example.invalid/'/></packageSources></configuration>"}}), "c", "a package source");
+    same(times({{"CMakeLists.txt", "execute_process(COMMAND a)\nadd_custom_command(OUTPUT x COMMAND b)\nadd_custom_target(t COMMAND c)\nadd_custom_target(u ALL COMMAND d)\nset(CMAKE_CXX_COMPILER e)\ninstall(CODE \"execute_process(COMMAND f)\")\n"}}), "cbabsa", "CMake");
+    same(times({{"CMakeLists.txt", "function(f x)\n  execute_process(COMMAND ${x})\nendfunction()\n"}}), "a", "a function that nobody calls");
+    same(times({{"CMakeLists.txt", "function(f x)\n  execute_process(COMMAND ${x})\nendfunction()\nf(a)\n"}}), "cc", "and one that is called");
+    same(times({{"CMakeLists.txt", "function(f x)\n  add_custom_command(OUTPUT y COMMAND ${x})\nendfunction()\nf(a)\n"}}), "bb", "one with a step of the build in it");
+    same(times({{"a.cmake", "execute_process(COMMAND a)\n"}, {"b.cmake", "execute_process(COMMAND b)\n"}, {"FindC.cmake", "execute_process(COMMAND c)\n"}, {"CMakeLists.txt", "include(b.cmake)\n"}}), "cac", "scripts that are included or not");
+    // a script that is brought in without its whole name in an include()
+    auto script = [](const std::string& name, const std::string& top) { return Files{{name, "execute_process(COMMAND a)\n"}, {"CMakeLists.txt", "project(x)\n" + top}}; };
+    same(times({{"CMakePresets.json", "{\"version\":3,\"configurePresets\":[{\"name\":\"a\",\"toolchainFile\":\"t.cmake\"}]}"}, {"t.cmake", "execute_process(COMMAND a)\n"}}), "cc", "a toolchain in a preset");
+    same(times(script("t.cmake", "set(CMAKE_TOOLCHAIN_FILE ${CMAKE_SOURCE_DIR}/t.cmake)\n")), "sc", "one in a variable");
+    same(times(script("p.cmake", "set(CMAKE_PROJECT_INCLUDE p.cmake)\n")), "sc", "one that project() includes");
+    same(times(script("m/e.cmake", "file(GLOB all m/*.cmake)\nforeach(f ${all})\n  include(${f})\nendforeach()\n")), "c", "all scripts of a folder");
+    same(times(script("m/x-a.cmake", "foreach(m a b)\n  include(m/x-${m}.cmake)\nendforeach()\n")), "c", "a part of the name in a loop");
+    same(times(script("m/y-a.cmake", "foreach(m a b)\n  include(m/x-${m}.cmake)\nendforeach()\n")), "a", "another name");
+    same(times(script("m/CMakeDetermineFOOCompiler.cmake", "enable_language(FOO)\n")), "c", "what CMake looks for by itself");
+    same(times(script("a-config-version.cmake", "")), "c", "the version of a package");
+    same(times(script("z.cmake", "execute_process(COMMAND ${CMAKE_COMMAND} -P z.cmake)\n")), "cc", "a script that a command starts");
+    same(times(script("z.cmake", "add_custom_target(q ALL COMMAND ${CMAKE_COMMAND} -P z.cmake)\n")), "bb", "in the build");
+    same(times(script("z.cmake", "set(s z.cmake)\nadd_custom_target(q COMMAND ${CMAKE_COMMAND} -P ${s})\n")), "aa", "only when somebody asks");
+    auto function = [](const std::string& name, const std::string& more) { return Files{{"CMakeLists.txt", "function(" + name + ")\n  execute_process(COMMAND a)\nendfunction()\n" + more}}; };
+    same(times(function("Message", "message(x)\n")), "c", "a function in the place of a command of CMake");
+    same(times(function("f", "variable_watch(V f)\n")), "cc", "one that a variable calls");
+    same(times(target("BeforeTargets='CoreCompile' Condition=\"'$(DesignTimeBuild)' != 'x'\"")), "o", "a condition that only looks as if it stays out");
+    same(times(target("BeforeTargets='CoreCompile' Condition=\"'$(DesignTimeBuild)' != 'true' or '1' == '1'\"")), "o", "another one");
+    same(times(target("BeforeTargets='CoreCompile' Condition=\" $(DesignTimeBuild) != True and '$(A)' == ''\"")), "b", "without quotes");
+    same(found(diff("a.csproj", "<Project/>", "<Project><ItemGroup>\n<COMFileReference Include='files\\a.tlb'/></ItemGroup></Project>")), "2 COMFileReference | files\\a.tlb\n", "a type library");
+
+    auto git = [](const std::string& t) {
+        std::string s;
+        for (auto& c : gitSettings(t)) s += std::to_string(c.line) + " " + c.kind.substr(12) + " | " + c.text + "\n";
+        return s;
+    };
+    same(git("[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote \"origin\"]\n\turl = https://example.invalid/a\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n"), "", "what a clone has");
+    same(git("[Core] FSMonitor=\"a \\\"b\\\"\" ; more\n# [x]\n[diff \"q \\\"r\"]\n  textconv = c \\\n  d\n  external\n[core]\nfsmonitor = true\n"), "1 core.FSMonitor | a \"b\"\n4 diff.q \"r.textconv | c d\n", "the ways to write it");
+    same(git("[filter.x]\nclean=a\n[alias]\nst=status\nx=!a\n[remote \"o\"]\nurl=ext::sh -c a\n[include]\npath=../b\n[includeIf \"gitdir:x\"]\r\npath=c\r\n"), "2 filter.x.clean | a\n5 alias.x | !a\n7 remote.o.url | ext::sh -c a\n9 include.path | ../b\n11 includeif.gitdir:x.path | c\n", "more of them");
+    same(git("\xEF\xBB\xBF[core]\nfsmonitor=a\n"), "2 core.fsmonitor | a\n", "a mark in front of the text");
+    same(git("[a][core]fsmonitor=a\n"), "1 core.fsmonitor | a\n", "two names in a line");
+    same(git("[filter.x \"y\"]\nclean=a\n"), "2 filter.x.y.clean | a\n", "a part of the name in front of the quotes");
+    same(git("[core]\r\nfsmonitor = false\r\n[core]\nfsmonitor = false  # a\nfsmonitor = \"a \" \n[pager]\nlog=false \t\n"), "5 core.fsmonitor | a\n", "blanks and comments behind a value");
+    same(git("[tar \"x\"]\ncommand=a\n[lfs \"customtransfer.x\"]\npath=b\n[url \"ext::sh -c c\"]\ninsteadOf=https://\n[sendemail]\nsmtpServer=/d\ntoCmd=e\n[imap]\ntunnel=f\n[guitool \"x\"]\ncmd=g\n[submodule \"x\"]\nurl=ext::h\n[branch \"m\"]\nremote=ext::i\n[protocol \"ext\"]\nallow=always\n"),
+        "2 tar.x.command | a\n4 lfs.customtransfer.x.path | b\n6 url.ext::sh -c c.insteadOf | https://\n8 sendemail.smtpServer | /d\n9 sendemail.toCmd | e\n11 imap.tunnel | f\n13 guitool.x.cmd | g\n15 submodule.x.url | ext::h\n17 branch.m.remote | ext::i\n19 protocol.ext.allow | always\n", "settings that few use");
+    same(git("[sendemail]\nsmtpserver=mail.example.invalid\n[protocol \"ext\"]\nallow=never\n[tar \"x\"]\nremote=true\n"), "", "and others with such names");
+    same(git("[gc]\nrecentObjectsHook=a\n[lfs \"extension.x\"]\nclean=b\nsmudge=c\npriority=0\n[instaweb]\nhttpd=d\n[pager]\nlog=0\ndiff=off\nshow=e\n"),
+        "2 gc.recentObjectsHook | a\n4 lfs.extension.x.clean | b\n5 lfs.extension.x.smudge | c\n8 instaweb.httpd | d\n12 pager.show | e\n", "settings that were missed, and a pager that is only on or off");
+    for (const std::string t : {"[", "[a", "[a \"", "[core]\nfsmonitor=\\", "[core]\nfsmonitor=\"", "a=b", "[]\n=", "[core]fsmonitor"}) git(t);
+}
+
+// Read for 1.0.0, each of them was missed before
+static void lastOnes() {
+    auto texts = [](const std::string& path, const std::string& s) {
+        std::string all;
+        const Extracted e = extract(path, s);
+        for (auto& c : e.commands) all += std::to_string(c.line) + " " + c.kind + ": " + c.text + (c.condition.empty() ? "" : " [" + c.condition + "]") + (c.folder.empty() ? "" : " in " + c.folder) + "|";
+        return all + e.error + (e.other ? "other" : "");
+    };
+    // the variable is called CALL here, and the command stands behind the next one
+    same(cmake("cmake_language(DEFER ID_VAR CALL CALL execute_process COMMAND a)\ncmake_language(DEFER DIRECTORY EVAL CALL execute_process COMMAND b)\ncmake_language(DEFER DIRECTORY . ID x CALL execute_process COMMAND c)\n"),
+        "1 execute_process | a\n2 execute_process | b\n3 execute_process | c\n", "words behind DEFER");
+    same(cmake("set(w ID_VAR)\ncmake_language(DEFER ${w} CALL CALL execute_process COMMAND a)\n"), "2 execute_process | a\n", "a word behind DEFER in a variable");
+    same(cmake("set(CMAKE_CXX_FLAGS \"-O2;-Wall;/W4;${EXTRA};$<1:-g>;\")\ntarget_compile_definitions(a PRIVATE A \"B=1 | 2\" \"C;D\" \"$<$<CONFIG:Debug>:E>\")\nadd_definitions(-DA=a|b -DF)\ntarget_compile_options(a PRIVATE -Wall \"-DX=a|b\" \"SHELL:-include x.h\")\ntarget_link_libraries(a PUBLIC m \"-framework Cocoa\" \"b;c\" d::e)\n"),
+        "", "nothing for a shell in flags, definitions, options and libraries");
+    same(cmake("set(X \"-O2 -W3\")\nstring(REGEX REPLACE \"-(W3|W4)\" \"\" X \"${X}\")\nset(CMAKE_CXX_FLAGS \"${X} -g\")\ntarget_link_libraries(a \"${X}\")\nset(Y \"${CMAKE_CXX_FLAGS}\")\nstring(REGEX REPLACE \"/RTC(su|[1su])\" \"\" Y \"${Y}\")\nset(CMAKE_C_FLAGS \" ${Y}\")\nforeach(v CMAKE_CXX_FLAGS CMAKE_C_FLAGS)\nstring(REGEX REPLACE \"/RTC(su|[1su])\" \"\" ${v} \"${${v}}\")\nendforeach()\nset(CMAKE_OBJC_FLAGS \" ${CMAKE_C_FLAGS}\")\n"), "", "a pattern is no command");
+    // A value that others set as well. In misses.cpp are those that count.
+    auto quiet = [](const Files& before, const std::string& path, const std::string& text) {
+        Files after = before;
+        after[path] = text;
+        return found(two(before, after));
+    };
+    const std::string run = "execute_process(COMMAND ${T} gen)\n", project = "project(p)\n";
+    const Files top{{"CMakeLists.txt", project + "add_subdirectory(s)\n"}, {"s/CMakeLists.txt", "set(T a)\n" + run}};
+    same(quiet(top, "CMakeLists.txt", project + "set(T b)\nadd_subdirectory(s)\n"), "", "a folder with a value of its own does not take the one above");
+    same(quiet({{"CMakeLists.txt", project + "include(o.cmake)\nset(T a)\n" + run}, {"o.cmake", "set(A 1)\n"}}, "o.cmake", "set(T b)\n"), "", "set after the include()");
+    same(quiet({{"CMakeLists.txt", project + "set(T a)\nadd_subdirectory(s)\n" + run}, {"s/CMakeLists.txt", "set(A 1)\n"}}, "s/CMakeLists.txt", "set(T b)\n"), "", "a folder below keeps what it sets");
+    const Files chains{{"CMakeLists.txt", project}, {"a.toolchain.cmake", "set(T a CACHE STRING \"\")\n" + run}, {"b.toolchain.cmake", "set(A 1)\n"}, {"c.h.cmake.in", "#define X \"@X@\"\n"}};
+    same(quiet(chains, "b.toolchain.cmake", "set(T b CACHE STRING \"\")\n"), "", "a toolchain beside this one");
+    Files more = chains;
+    more["b.toolchain.cmake"] = "set(T b CACHE STRING \"\")\n";
+    check(two(chains, more).beyond.empty(), "nothing about a template that is as it was");
+    const std::string target = "<Target Name='x' BeforeTargets='Build'><Exec Command='$(T) gen'/></Target></Project>", other = "<Project><PropertyGroup><T>b</T></PropertyGroup></Project>";
+    same(quiet({{"a.csproj", "<Project><PropertyGroup><T>a</T></PropertyGroup>" + target}, {"Directory.Build.props", "<Project/>"}}, "Directory.Build.props", other), "", "Directory.Build.props comes first");
+    same(quiet({{"a.csproj", "<Project><Import Project='x.props'/>\n<PropertyGroup><T>a</T></PropertyGroup>" + target}, {"x.props", "<Project/>"}}, "x.props", other), "", "set after the import");
+    // false without quotes
+    for (auto* v : {"false", "{\"type\": \"BOOL\", \"value\": false}"}) same(texts("CMakePresets.json", "{\"version\": 3, \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"CMAKE_TLS_VERIFY\": " + std::string(v) + "}}]}"), "1 preset setting CMAKE_TLS_VERIFY: OFF|", "certificates that a preset does not check");
+    same(texts("CMakePresets.json", "{\"version\": 3, \"configurePresets\": [{\"name\": \"a\", \"cacheVariables\": {\"CMAKE_TLS_VERIFY\": true, \"A\": false, \"B\": null}}]}"), "", "switches of a preset that say nothing");
+    same(texts(".vscode/settings.json", "{\"cmake.configureSettings\": {\"CMAKE_TLS_VERIFY\": false},\n\"cmake.environment\": {\"GIT_SSL_NO_VERIFY\": 1}}"), "1 setting CMAKE_TLS_VERIFY: OFF|2 setting environment GIT_SSL_NO_VERIFY: 1|", "certificates that the editor does not check");
+    // the folder of the file itself
+    same(texts("vcpkg-configuration.json", "{\"default-registry\": {\"kind\": \"filesystem\", \"baseline\": \"b\", \"path\": \"\"}}"), "1 vcpkg registry: \"\" b|", "a registry in the folder of the project");
+    same(texts("vcpkg-configuration.json", "{\"overlay-ports\": [\"\"]}"), "1 vcpkg overlay-ports: \"\"|", "ports in the folder of the project");
+    const std::string upl = "<root><prebuildCopies>";
+    same(texts("a_UPL.xml", upl + "<setString result=\"x\" value=\"build.gradle\"/>\n<copyFile src=\"a.txt\" dst=\"$S(BuildDir)/gradle/$S(x)\"/></prebuildCopies></root>"), "2 copyFile: a.txt $S(BuildDir)/gradle/$S(x)|", "a file for Gradle whose name is in a variable");
+    same(texts("a_UPL.xml", upl + "<setStringAdd result=\"x\" arg1=\"build.gra\" arg2=\"dle\"/>\n<copyFile src=\"a.txt\" dst=\"$S(BuildDir)/gradle/$S(x)\"/></prebuildCopies></root>"), "2 copyFile: a.txt $S(BuildDir)/gradle/$S(x)|", "a file for Gradle whose name is put together");
+    same(texts("a_UPL.xml", upl + "<setString result=\"x\" value=\"b.png\"/>\n<copyFile src=\"a.txt\" dst=\"$S(BuildDir)/res/$S(x)\"/><copyDir src=\"$S(PluginDir)/libs\" dst=\"$S(BuildDir)/libs/$S(Architecture)\"/></prebuildCopies></root>"), "", "files that are not for Gradle");
+    same(texts("a.vdproj", "\"PreBuildEvent\"=\"8:a\"\n"), "1 PreBuildEvent: a|", "a setup project without blanks");
+    same(texts("a.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\\..\\..\\x\"/>"), "1 SDK package: Microsoft.NET.Sdk\\..\\..\\x|", "an SDK in another folder");
+}
+
 int main() {
     notHidden();
     spelledAnotherWay();
@@ -1436,6 +1561,8 @@ int main() {
     usualSettings();
     settingsOfExtensions();
     codeWithoutProject();
+    whenItRuns();
+    lastOnes();
     output();
     return done();
 }

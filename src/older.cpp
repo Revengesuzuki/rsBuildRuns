@@ -216,10 +216,20 @@ struct Embedded {
             }
         }
     }
+    // Whatever stands in the project ends up in a makefile, the names of its folders and files as well
+    void inMakefile(const XmlNode& n) {
+        auto look = [&](const std::string& t, int line) {
+            if (t.find("$(shell") == std::string::npos) return;
+            const std::string text = tidy(t);
+            if (std::none_of(out.commands.begin(), out.commands.end(), [&](const Command& c) { return c.line == line && c.text.find(text) != std::string::npos; })) add("command in a name", t, line);
+        };
+        for (auto& a : n.attrs) look(a.value, a.line);
+        look(n.text, lineOf(n));
+    }
     void netbeans(const XmlNode& n) {
         if (n.is("commandLine") || n.is("linkerOptionItem")) shellOptions(n.text, lineOf(n));
         // <property key="appendMe" value="-x"/>
-        if (n.is("property")) if (auto* a = n.attr("value"); a && a->value.find('-') != std::string::npos) shellOptions(a->value, a->line);
+        if (n.is("property")) if (auto* a = n.attr("value"); a) shellOptions(a->value, a->line);
         for (auto& k : n.kids) for (auto* step : {"makeCustomizationPreStep", "makeCustomizationPostStep", "buildCommand", "cleanCommand", "preBuildCommand", "customToolCommandline"}) if (k.is(step)) {
             Command* c = add(step, k.text, lineOf(k));
             for (auto& on : n.kids) if (c && on.is(std::string(step) + "Enabled") && lower(tidy(on.text)) == "false") c->condition = "switched off";
@@ -255,6 +265,7 @@ struct Embedded {
             // it runs what stands there to get more options, `wx-config --cflags`
             if (a->value.find('`') != std::string::npos || a->value.find("$(shell") != std::string::npos) add("command in an option", a->value, a->line);
         }
+        if (n.is("Add")) for (auto* a : {n.attr("directory"), n.attr("library")}) if (a && (a->value.find('`') != std::string::npos || a->value.find("$(shell") != std::string::npos)) add("command in the " + lower(a->name) + " of an option", a->value, a->line);
         if (n.is("Variable")) if (auto *name = n.attr("name"), *v = n.attr("value"); name && v) out.vars.add(name->value, v->value, v->line);
         if (n.is("MakeCommands")) for (auto& k : n.kids) if (auto* a = k.attr("command"); a && !usualMake(a->value)) add("MakeCommands " + k.name, a->value, a->line);
         if (n.is("Option")) if (auto* a = n.attr("buildCommand")) add("buildCommand", a->value, a->line);
@@ -282,6 +293,9 @@ struct Embedded {
         else if (n.is("PostConnectCommands") || n.is("StartupCommands")) { for (auto& [name, v] : lines(n.text)) if (const std::string whole = v.empty() ? name : name + "=" + v; debuggerStarts(whole)) add("command for the debugger in " + n.name, whole, lineOf(n)); }
         else if (n.is("CustomPreBuild") || n.is("CustomPostBuild") || (endsWith(n.name, "Command") && n.kids.empty())) step(n.name, n);
         if (auto* a = n.attr("Options")) { std::string all = a->value; std::replace(all.begin(), all.end(), ';', ' '); shellOptions(all, a->line); }
+        // <IncludePath Value="x"/>, <Library Value="x"/> and the like
+        if (auto* a = n.attr("Value"); a && a->value.find('`') != std::string::npos) add("command in an option", a->value, a->line);
+        inMakefile(n);
         if (auto* a = n.attr("DebuggerPath"); a && ownProgram(a->value)) add("program of the debugger", a->value, a->line);
         for (auto& k : n.kids) codelite(k, on);
     }
@@ -292,6 +306,7 @@ struct Embedded {
         if (top == "solution") studio(n);
         else if (top == "configurationDescriptor") netbeans(n);
         else if (startsWith(top, "CodeBlocks")) codeblocks(n);
+        if (top == "configurationDescriptor" || top == "cproject") inMakefile(n);
         for (auto& k : n.kids) walk(k);
     }
     void read(const XmlNode& root) {
@@ -440,10 +455,12 @@ Extracted extractOlder(const std::string& path, const std::string& text) {
             from = end + 1;
             ++line;
             for (auto* kind : {"PreBuildEvent", "PostBuildEvent"}) {
-                const std::string head = std::string("\"") + kind + "\" = \"8:";
-                if (!startsWith(l, head)) continue;
+                const std::string name = std::string("\"") + kind + "\"";
+                if (!startsWith(l, name)) continue;
+                const size_t head = l.find_first_not_of(" =", name.size());
+                if (head == std::string::npos || l.compare(head, 3, "\"8:") != 0) continue;
                 std::string v;
-                for (size_t i = head.size(); i < l.size() && l[i] != '"'; ++i) v += l[i] == '\\' && i + 1 < l.size() ? l[++i] : l[i];
+                for (size_t i = head + 3; i < l.size() && l[i] != '"'; ++i) v += l[i] == '\\' && i + 1 < l.size() ? l[++i] : l[i];
                 Command c;
                 c.kind = kind;
                 c.text = c.decides = tidy(v);

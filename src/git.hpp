@@ -21,21 +21,35 @@ struct ChangedFile {
     bool deleted() const { return newId.find_first_not_of('0') == std::string::npos; }
 };
 
-// Reads objects only. It never checks anything out and never runs a hook, filter or diff driver.
-class Git {
+// One file cannot be read, which says nothing about the others
+struct FileError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+// Where the files of two versions come from
+class Source {
 public:
-    explicit Git(std::string dir);
-    ~Git();
-    std::string tree(const std::string& rev);  // the id of the tree behind a commit, tag or tree
-    std::string mergeBase(const std::string& a, const std::string& b);
+    virtual ~Source() = default;
     // Without patterns: every changed file, renames as one deleted and one added file.
     // With patterns: only matching files, and git reads those to pair up renames.
-    std::vector<ChangedFile> changed(const std::string& oldTree, const std::string& newTree, const std::vector<std::string>& patterns = {});
+    virtual std::vector<ChangedFile> changed(const std::string& oldTree, const std::string& newTree, const std::vector<std::string>& patterns = {}) = 0;
     struct Entry {
         std::string mode, id, path;
     };
-    std::vector<Entry> list(const std::string& tree, const std::string& path = {});  // all of them, or one
-    std::string blob(const std::string& id);
+    virtual std::vector<Entry> list(const std::string& tree, const std::string& path = {}) = 0;  // all of them, or one
+    virtual std::string blob(const std::string& id) = 0;
+};
+
+// Reads objects only. It never checks anything out and never runs a hook, filter or diff driver.
+class Git : public Source {
+public:
+    explicit Git(std::string dir);
+    ~Git() override;
+    std::string tree(const std::string& rev);  // the id of the tree behind a commit, tag or tree
+    std::string mergeBase(const std::string& a, const std::string& b);
+    std::vector<ChangedFile> changed(const std::string& oldTree, const std::string& newTree, const std::vector<std::string>& patterns = {}) override;
+    std::vector<Entry> list(const std::string& tree, const std::string& path = {}) override;
+    std::string blob(const std::string& id) override;
 
 private:
     struct Child;

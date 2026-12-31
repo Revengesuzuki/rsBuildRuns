@@ -3,8 +3,10 @@
 // Additional terms: see NOTICE
 
 #pragma once
+#include <algorithm>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -69,16 +71,31 @@ public:
         for (auto& e : entries[static_cast<size_t>(file)]) if (from.count(e.from)) return true;
         return false;
     }
+    // Does a preset name one of these files as a toolchain?
+    bool toolchain(const std::set<int>& these) const { return std::any_of(these.begin(), these.end(), [&](int f) { return handedFiles.count(f) > 0; }); }
+    // Does one of these files set properties for the project that this one belongs to?
+    bool handedFrom(int file, const std::set<int>& from) {
+        if (typeOf(file) != FileType::msbuild) return false;
+        for (int f : handers(file)) if (from.count(f)) return true;
+        return false;
+    }
     const std::string& path(int f) const { return files[static_cast<size_t>(f)].path; }
     FileType typeOf(int f) const { return types[static_cast<size_t>(f)]; }
     const Extracted& read(int f) const { return *files[static_cast<size_t>(f)].read; }
 
     // Files whose variables this one can see, itself not included
     const std::vector<bool>& seen(int file);
+    // Does a command, a value or a call in this file have one of these words in it, in lower case?
+    bool mentions(int file, const std::set<std::string>& words) const;
+    // The highest folder above this file with a CMakeLists.txt, and none without one in between
+    std::string top(int file) const;
+    // Does a CMakeLists.txt bring this file in, or is it one?
+    bool configured(int file);
     // Files that can see one of these, and these themselves
     std::vector<bool> seeing(const std::set<int>& these) const;
     // Everything the text depends on. With program only what decides which program runs, not its arguments.
-    Values behind(int file, const std::string& text, bool program = false);
+    // in: the function that the text stands in, whose parameters have nothing to do with a variable of that name elsewhere
+    Values behind(int file, const std::string& text, bool program = false, int in = -1, int line = INT_MAX);
     // What decides whether this command runs at all: the conditions around it and around the files that bring its file in
     std::vector<Gate> gates(int file, const Command& c) const;
     // The variables in such conditions. Files that are not here are left out.
@@ -102,6 +119,12 @@ private:
     bool readWithOthers();
     void wait(const Extracted& e, int file, const Command& c);
     void connect();
+    // include(${m}) and Import Project="a/*.targets", once the variables are known
+    bool connectMore();
+    std::set<std::string> fromCallers(int file, const Function& fn, const std::string& text);
+    std::vector<int> matching(int from, const std::string& pattern) const;
+    // The files that a preset hands to CMake, such as a toolchain
+    std::set<int> handedFiles;
     void spread(const std::vector<std::vector<int>>& to, std::vector<bool>& found, std::vector<int> todo) const;
     std::vector<int> target(int from, const std::string& name) const;
     int below(int from, const std::string& folder) const;
@@ -141,6 +164,45 @@ private:
     };
     std::vector<std::vector<Entry>> entries;  // where a file is brought in, and when
     std::vector<std::vector<bool>> seenCache;
+    // what a file brings in, with the line, for the values that are set there after its own
+    std::vector<std::vector<std::pair<int, int>>> brings;  // line, file
+    std::vector<std::optional<std::unordered_map<int, int>>> broughtBy;  // file, the last line that leads to it
+    const std::unordered_map<int, int>& brought(int file);
+    // Where a file uses a variable, first and last. Only there can what it sets itself hide what others set.
+    struct Uses {
+        std::unordered_map<std::string, std::pair<int, int>> at = {};
+        std::pair<int, int> nested = {INT_MAX, INT_MIN};  // ${a_${b}}, which can be any
+    };
+    std::vector<std::optional<Uses>> usedAt;
+    const Uses& uses(int file);
+    std::unordered_map<std::string, std::vector<std::pair<int, const Call*>>> calledBy;  // the calls of each function that some file defines
+    bool countedNames = false;
+    // From where a file or a function in it is started, over any number of steps. What a function or a loop there has set for itself can be seen in it.
+    struct Site {
+        int file, function, line;
+    };
+    struct Sites {
+        std::unordered_map<int, std::vector<Site>> in = {};                 // by the file
+        std::unordered_map<std::string, std::vector<Site>> given = {};      // by the names of what such a function is given
+    };
+    std::vector<std::optional<Sites>> startedAt;
+    const Sites& sites(int file);
+    void countNames();
+    int functionAt(int file, int line) const;
+    // What a call gives to a parameter, to ARGN or to what cmake_parse_arguments makes of it. Nothing when it gives none.
+    static std::optional<std::string> argument(const Function& fn, const std::string& name, const Call& c);
+    // The values of what is set to ${X} in a function that is given X, one for each call
+    void fromCalls(int file, std::vector<Value>& values);
+    std::vector<std::vector<int>> handsTo;  // the files that set properties for this one when they build it
+    std::vector<int> handsAny;              // those where nobody can tell which project it is
+    std::vector<std::optional<std::vector<int>>> handing;  // the same for a file and for all that bring it in
+    const std::vector<int>& handers(int file);
+    std::vector<bool> isReached;
+    // Does anything that somebody configures or builds lead to this file?
+    bool reached(int file);
+    std::vector<bool> inConfigure;
+    std::set<std::string> askedAbove;  // get_directory_property(x DIRECTORY a DEFINITION X)
+    std::unordered_map<std::string, std::vector<int>> raised;  // variable to the files that set it for the folder above
     std::map<FileType, std::unordered_map<std::string, std::vector<int>>> sets;  // variable to the files that set it
     std::unordered_map<std::string, std::vector<Value>> cache, given;  // given: by a preset
     std::vector<std::unordered_map<std::string, std::vector<Value>>> looked;
@@ -160,7 +222,11 @@ private:
     // where a call of such a function puts something, with its arguments filled in
     std::set<std::string> landings(int file, const Call& c);
     std::set<std::string> fill(int file, const std::string& text);
+    bool shortened = false;            // the last fill() stopped before it had tried all values
+    std::set<std::string> notAll;      // what filled() gave back too little for
+    bool tooMany(int file, const std::string& text) { filled(file, text); return notAll.count(std::to_string(file) + '\x1f' + text) > 0; }
     std::unordered_map<std::string, std::set<std::string>> known;  // what filled() gave back before
+    std::unordered_map<std::string, std::vector<std::string>> meant;  // the names that ${a_${b}} can mean
     // what the calls of a function give to one of its parameters
     std::set<std::string> handedTo(int file, const Function& fn, const std::string& name, int steps, const Call* only = nullptr);  // only: this one call
     const std::vector<std::pair<int, const Call*>>& callsTo(const std::string& name);

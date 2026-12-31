@@ -73,7 +73,7 @@ public:
 
     void read(const XmlNode& root) {
         for (auto& k : root.kids) if (auto* s = k.attr("Sdk")) script = script || lower(s->value).find("javascript.sdk") != std::string::npos;
-        properties(root);
+        properties(root, true);
         walk(root, nullptr, false, "");
         items(root);
         // <PackageReference Include="@(Mine)"/>
@@ -129,20 +129,38 @@ private:
                 if (Command* s = add("signature that is trusted", a->value + (k.attr("name") ? " of " + k.attr("name")->value : "") + owners, a->line)) s->notes.push_back("packages that are signed with it are taken");
         }
     }
-    void properties(const XmlNode& n) {
+    // sure: nothing around it is a condition
+    // running: in a target, so it is set after all that stands outside of them
+    void properties(const XmlNode& n, bool sure, bool running = false) {
+        auto always = [](const XmlNode& k) { const auto* a = k.attr("Condition"); return !a || tidy(a->value).empty(); };
+        sure = sure && always(n) && !n.is("Target") && !n.is("Choose");
         if (n.is("PropertyGroup"))
             for (auto& k : n.kids) {
                 if (k.kids.empty() && !tidy(k.text).empty()) if (const auto list = itemName(tidy(k.text)); !list.empty()) lists.insert(lower(list));
-                if (k.kids.empty()) out.vars.add(k.name, k.text, k.textLine ? k.textLine : k.line);
+                if (k.kids.empty()) {
+                    out.vars.sure(sure && always(k));
+                    out.vars.running(running);
+                    out.vars.add(k.name, k.text, k.textLine ? k.textLine : k.line);
+                    out.vars.sure(false);
+                    out.vars.running(false);
+                }
                 // BeforeClCompileTargets and the like are such lists for a C++ project
+                if (endsWith(lower(k.name), "dependson")) out.targets.push_back({"", k.name.substr(0, k.name.size() - 9), k.text, ""});
                 if (endsWith(lower(k.name), "dependson") || (endsWith(lower(k.name), "targets") && k.text.find_first_of("/\\.") == std::string::npos)) use(k.text, k.name, k.textLine ? k.textLine : k.line);
             }
-        for (auto& k : n.kids) properties(k);
+        running = running || n.is("Target");
+        for (auto& k : n.kids) properties(k, sure, running);
     }
-    // Item lists that a command starts with
+    // Item lists that a command can start with, here or in another file. The long lists of sources are only kept when this file starts with them.
     void items(const XmlNode& n) {
+        static const std::set<std::string> usual{"compile", "content", "none", "embeddedresource", "packagereference", "packageversion", "projectreference", "reference", "using", "folder", "clcompile", "clinclude",
+            "resourcecompile", "image", "text", "natvis", "filter", "page", "resource", "projectconfiguration", "midl", "masm", "globalpackagereference", "assemblyattribute", "internalsvisibleto", "additionalfiles", "applicationdefinition", "link", "lib"}, own{"include", "remove", "update", "exclude", "condition"};
         if (anyOf(n, {"ItemGroup", "ItemDefinitionGroup"}))
-            for (auto& k : n.kids) if (const std::string list = "@(" + k.name + ")"; lists.count(lower(list))) {
+            for (auto& k : n.kids) if (const std::string list = "@(" + k.name + ")"; lists.count(lower(list)) || !usual.count(lower(k.name))) {
+                if (!usual.count(lower(k.name))) {
+                    for (auto& a : k.attrs) if (!own.count(lower(a.name))) out.vars.add("%(*." + a.name + ")", a.value, a.line);
+                    for (auto& m : k.kids) out.vars.add("%(*." + m.name + ")", m.text, lineOf(m));
+                }
                 if (auto* a = k.attr("Include")) out.vars.add(list, a->value, a->line);
                 // %(Name.Tool) reads what else is written there
                 for (auto& a : k.attrs) out.vars.add("%(" + k.name + "." + a.name + ")", a.value, a.line);
@@ -151,6 +169,12 @@ private:
         for (auto& k : n.kids) items(k);
     }
 
+    // What a target gives back is kept under a name that no property has
+    static std::string returned(const std::string& target) {
+        std::string t = "what-comes-out-of-" + target;
+        for (char& c : t) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') c = '-';
+        return t;
+    }
     // Somebody names these targets. Kept as a variable, so that a change is found like any other.
     void use(const std::string& list, const std::string& by, int line) {
         std::string t = list;
@@ -169,6 +193,7 @@ private:
         if (out.room(condition.size() + target.size())) {
             c.condition = condition;
             c.target = target;
+            c.within = within;
         }
         if (const size_t pad = longestPadding(raw); pad >= 40)
             c.notes.push_back(std::to_string(pad) + " blanks in a row push part of it out of view");
@@ -285,7 +310,12 @@ private:
             const std::string one = tidy(unescaped(list.substr(from, e - from)));
             from = e + 1;
             const size_t eq = one.find('=');
-            if (eq != std::string::npos) given(tidy(one.substr(0, eq)), one.substr(eq + 1), line, " for another project");
+            if (eq != std::string::npos) {
+                const std::string name = tidy(one.substr(0, eq));
+                given(name, one.substr(eq + 1), line, " for another project");
+                // it wins over what that project says itself
+                if (!name.empty()) out.vars.add("handed/" + name, one.substr(eq + 1), line);
+            }
             // the whole list is in a property
             else if (one.find("$(") != std::string::npos || !itemName(one).empty()) if (Command* c = add("properties for another project", one, line)) {
                 c->need = Command::Need::handed;
@@ -294,6 +324,17 @@ private:
             }
         }
     }
+    // The projects that get such properties
+    void hands(const XmlNode& n, const std::string& projects, int line) {
+        bool any = false;
+        for (auto* what : {"Properties", "AdditionalProperties", "SetConfiguration", "SetPlatform", "SetTargetFramework"}) any = any || !more(n, what).empty();
+        for (size_t from = 0; any && from <= projects.size();) {
+            const size_t e = std::min(projects.find(';', from), projects.size());
+            if (const std::string one = tidy(projects.substr(from, e - from)); !one.empty()) { out.links.push_back({one, line}); out.links.back().hands = true; }
+            from = e + 1;
+        }
+    }
+
     // A property that gets its value outside of a <PropertyGroup>
     void given(const std::string& name, const std::string& value, int line, const std::string& how) {
         const std::string l = lower(name);
@@ -356,6 +397,7 @@ private:
             if (l == "crossgen2tool" || l == "_trimmercustomsteps") tool("tool setting " + n.name, a->value, a->line);
             if (l == "runtimehostconfigurationoption" && v == "startup_hooks") if (Command* c = add("tool setting STARTUP_HOOKS", more(n, "Value"), a->line)) c->notes.push_back("the program loads it whenever it starts, in the build as well");
         }
+        if (n.is("COMFileReference")) if (auto* a = n.attr("Include")) if (Command* c = add("COMFileReference", a->value, a->line)) c->notes.push_back("Windows loads this type library, and one can be made to run code");
         // regsvr32 starts the library that was just built
         for (auto& k : n.kids) if (k.is("RegisterOutput") && lower(tidy(k.text)) == "true") if (Command* c = add("RegisterOutput", "true", lineOf(k))) c->notes.push_back("the build starts the library it has made to register it");
         for (auto* name : {"AdditionalProtocArguments", "ProtocOptions"}) if (const std::string value = more(n, name); !value.empty()) plugins(name, value, n.line);
@@ -368,6 +410,9 @@ private:
             const std::string from = more(n, "HintPath").empty() ? a->value : more(n, "HintPath");
             if (endsWith(lower(tidy(from)), ".dll") && !startsWith(lower(tidy(from)), "$(wix")) tool("extension of WiX", from, a->line);
         }
+        // Update="b.csproj", and without either of them it is for all of them
+        if (auto* a = n.attr("Include") ? n.attr("Include") : n.attr("Update")) hands(n, a->value, a->line);
+        else if (n.is("ProjectReference") && !n.attr("Remove")) hands(n, "*", n.line);
         for (auto* more : {"Properties", "AdditionalProperties", "SetConfiguration", "SetPlatform", "SetTargetFramework"}) {
             if (auto* a = n.attr(more)) handed(a->value, a->line);
             for (auto& k : n.kids) if (k.is(more)) handed(k.text, lineOf(k));
@@ -399,6 +444,8 @@ private:
         else if (l.find("[system.diagnostics.process]::start(") != std::string::npos) { if (Command* c = add("property function", n.text, lineOf(n))) c->notes.push_back("MSBuild only does that when MSBUILDENABLEALLPROPERTYFUNCTIONS is set"); }
         given(n.name, n.text, lineOf(n), "");
         const std::string name = lower(n.name);
+        // imported by the targets that come with MSBuild
+        if (startsWith(name, "custombefore") || startsWith(name, "customafter") || endsWith(name, "propspath") || endsWith(name, "targetspath")) if (const std::string file = tidy(n.text); !file.empty()) { out.links.push_back({fileIn(file), lineOf(n)}); out.links.back().seen = true; }
         // $(VCTargetsPath)\Platforms\$(Platform)\PlatformToolsets\$(PlatformToolset)\Toolset.props is imported, wherever that leads
         if ((name == "platformtoolset" || name == "applicationtype" || name == "applicationtyperevision" || name == "configurationtype" || name == "_nonlegacyplatform") && (n.text.find("..") != std::string::npos || n.text.find("$(") != std::string::npos))
             if (Command* c = add("part of the path to the targets of Visual Studio, " + n.name, n.text, lineOf(n))) { c->decides = c->text; if (n.text.find("..") == std::string::npos) c->need = Command::Need::place; }
@@ -440,7 +487,7 @@ private:
         while (from <= list.size()) {
             const size_t e = std::min(list.find(';', from), list.size());
             const std::string one = tidy(list.substr(from, e - from));
-            if (!one.empty() && !startsWith(lower(one), "microsoft.")) add("SDK package", version ? one + "/" + version->value : one, line, Command::Class::download);
+            if (!one.empty() && (!startsWith(lower(one), "microsoft.") || one.find("..") != std::string::npos)) add("SDK package", version ? one + "/" + version->value : one, line, Command::Class::download);
             from = e + 1;
         }
     }
@@ -530,6 +577,7 @@ private:
                 else path("MSBuild", one, a->line);
             }
             if (auto* with = n.attr("Properties")) handed(with->value, with->line);
+            hands(n, a->value, a->line);
             if (auto* t = n.attr("Targets")) asked(a->value, t->value, t->line);
             if (auto* t = n.attr("Targets"); t && startsWith(lower(a->value), "$(msbuildproject")) use(t->value, "an MSBuild task", t->line);
         }
@@ -557,6 +605,10 @@ private:
         if (n.is("XmlPoke")) if (auto* a = n.attr("XmlInputPath")) {
             auto *query = n.attr("Query"), *value = n.attr("Value");
             written(a->value, a->value + (query ? " " + query->value : "") + (value ? " " + value->value : ""), (value ? value : a)->line);
+        }
+        if (n.is("XslTransformation")) {
+            if (auto* a = n.attr("XslCompiledDllPath")) if (Command* c = add(n.name, a->value, a->line)) c->notes.push_back("a library with the compiled stylesheet, which is loaded and run");
+            if (auto* a = n.attr("UseTrustedSettings"); a && lower(tidy(a->value)) != "false") if (Command* c = add(n.name, (n.attr("XslInputPath") ? n.attr("XslInputPath")->value + " " : "") + "UseTrustedSettings " + a->value, a->line)) c->notes.push_back("scripts in the stylesheet are run");
         }
         if (n.is("XslTransformation")) if (auto* to = n.attr("OutputPaths")) {
             std::string text;
@@ -587,12 +639,21 @@ private:
         }
         if (anyOf(n, {"RegisterAssembly", "UnregisterAssembly"})) if (auto* a = n.attr("Assemblies")) if (Command* c = add(n.name, a->value, a->line)) c->notes.push_back("code of the assembly runs when it is registered");
         // a text that a task puts into a property
-        for (auto [task, value] : {std::pair{"CreateProperty", "Value"}, {"CreateItem", "Include"}, {"ReadLinesFromFile", "File"}, {"XmlPeek", "XmlInputPath"}})
+        for (auto [task, value] : {std::pair{"CreateProperty", "Value"}, {"CreateItem", "Include"}, {"ReadLinesFromFile", "File"}, {"XmlPeek", "XmlInputPath"}, {"RemoveDuplicates", "Inputs"}, {"ConvertToAbsolutePath", "Paths"}, {"CombinePath", "Paths"}, {"AssignTargetPath", "Files"}, {"AssignCulture", "Files"}, {"FindInList", "List"}})
             if (auto* a = n.is(task) ? n.attr(value) : nullptr)
                 for (auto& k : n.kids) if (k.is("Output")) {
-                    if (auto* name = k.attr("PropertyName")) out.vars.add(name->value, a->value, a->line);
+                    if (auto* name = k.attr("PropertyName")) { out.vars.running(true); out.vars.add(name->value, a->value, a->line); out.vars.running(false); }
                     if (auto* name = k.attr("ItemName")) out.vars.add("@(" + name->value + ")", a->value, a->line);
                 }
+        // and what a target of this project gives back
+        if (auto* a = anyOf(n, {"CallTarget", "MSBuild"}) ? n.attr("Targets") : nullptr) for (auto& k : n.kids) if (auto* which = k.is("Output") ? k.attr("TaskParameter") : nullptr; which && lower(tidy(which->value)) == "targetoutputs") {
+            std::string all, list = a->value;
+            std::replace(list.begin(), list.end(), ';', ' ');
+            for (auto& t : words(list)) if (t.find('$') == std::string::npos) all += (all.empty() ? "" : ";") + ("$(" + returned(t) + ")");
+            if (all.empty()) continue;
+            if (auto* name = k.attr("PropertyName")) { out.vars.running(true); out.vars.add(name->value, all, a->line); out.vars.running(false); }
+            if (auto* name = k.attr("ItemName")) out.vars.add("@(" + name->value + ")", all, a->line);
+        }
         // the same for what means something to the targets of the SDK
         for (auto& k : n.kids) if (k.is("Output")) {
             const XmlNode::Attr* from = nullptr;
@@ -624,6 +685,12 @@ private:
             // MSBuild starts these itself
             if (name) for (auto* own : {"Build", "Rebuild", "Clean", "Restore", "Publish", "Pack", "BeforeBuild", "AfterBuild", "BeforeRebuild", "AfterRebuild", "BeforeClean", "AfterClean", "BeforeCompile", "AfterCompile", "CoreCompile", "BeforePublish", "AfterPublish", "BeforeResolveReferences", "AfterResolveReferences"})
                 if (lower(tidy(name->value)) == lower(own)) use(tidy(name->value), "MSBuild itself", n.line);
+            if (name) {
+                auto text = [&](const char* which) { auto* a = n.attr(which); return a ? a->value : std::string(); };
+                within = tidy(name->value);
+                out.targets.push_back({within, text("BeforeTargets") + ";" + text("AfterTargets"), text("DependsOnTargets"), text("Condition")});
+            }
+            if (auto* a = n.attr("Returns") ? n.attr("Returns") : n.attr("Outputs"); a && name) { out.vars.running(true); out.vars.add(returned(tidy(name->value)), a->value, a->line); out.vars.running(false); }
             if (auto* a = n.attr("DependsOnTargets"); a && name) use(a->value, "DependsOnTargets of " + tidy(name->value), a->line);
         }
         if (n.is("CallTarget")) if (auto* a = n.attr("Targets")) use(a->value, "CallTarget", a->line);
@@ -649,12 +716,18 @@ private:
         else if (n.is("Sdk")) { if (auto* s = n.attr("Name")) sdk(s->value, s->line, n.attr("Version")); }
         else if (n.is("Project")) { if (auto* s = n.attr("Sdk")) sdk(s->value, s->line); }
         else if (inside) inTarget(n);
+        if (inside && parent && parent->is("Target") && !out.targets.empty()) {
+            BuildTarget& t = out.targets.back();
+            t.tasks.insert(lower(n.name.substr(n.name.find_last_of('.') + 1)));
+            if (n.is("CallTarget")) if (auto* a = n.attr("Targets")) t.depends += ";" + a->value;
+        }
+        if (n.is("Project")) if (auto* a = n.attr("InitialTargets")) out.targets.push_back({"", "*", a->value, ""});
         for (auto& k : n.kids) walk(k, &n, inside || n.is("Target"), mine);
-        if (n.is("Target")) target.clear();
+        if (n.is("Target")) { target.clear(); within.clear(); }
     }
 
     Extracted& out;
-    std::string condition, target;
+    std::string condition, target, within;
     bool script = false;  // a project for JavaScript
     std::set<std::string> lists;  // the names of these, in lower case
 };
@@ -910,7 +983,7 @@ bool toolProperty(const std::string& l) {
     static const std::set<std::string> imports{"aftermicrosoftnetsdktargets", "beforemicrosoftnetsdktargets", "beforetargetframeworkinferencetargets", "codeanalysistargets",
         "nugetrestoretargets", "nugetpropsfile", "directorypackagespropspath", "illinktargetspath", "vstesttargets", "mstesttoolstargets", "reportingservicestargets",
         "microsoftnetbuildextensionstargets", "restoretaskassemblyfile", "msbuildextensionspath", "msbuildextensionspath32", "msbuildextensionspath64", "msbuilduserextensionspath", "llvminstalldir", "csharpdesigntimetargetspath", "alternatecommonprops", "aftermicrosoftnetsdkprops", "aftertargetframeworkinferencetargets", "netcoresdkbundledclitoolsprops", "netcoresdkbundledmsbuildinformationprops",
-        "webpublishprofilefile", "microsoftbuildtasksgitassemblyfile", "_microsoftsourcelinkcommonassemblyfile", "visualbasicdesigntimetargetspath", "fsharpdesigntimetargetspath", "languagetargets", "vctargetspath",
+        "webpublishprofilefile", "roslyntargetspath", "microsoftbuildtasksgitassemblyfile", "_microsoftsourcelinkcommonassemblyfile", "visualbasicdesigntimetargetspath", "fsharpdesigntimetargetspath", "languagetargets", "vctargetspath",
         // the folder in front of every import from a package, and what the SDK loads or starts itself
         "nugetpackageroot", "nugetconsoleprocessfilename", "nugetpacktaskassemblyfile", "fsharpbuildassemblyfile", "dotnetapicompattaskassembly", "vstesttaskassemblyfile", "microsoftnetbuildextensionstasksassembly",
         "containercustomtasksassembly", "_publishtaskassemblyfullpath", "_presentationbuildtasksassembly", "_sourcelinkgithubassemblyfile", "_sourcelinkgitlabassemblyfile", "_sourcelinkbitbucketassemblyfile", "_sourcelinkazurereposgitassemblyfile",

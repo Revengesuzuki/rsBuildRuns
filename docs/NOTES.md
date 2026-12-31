@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-0.25.3, 31 December 2026. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. What is next: versions go up in order. 1.0.0, 2.0.0 and 3.0.0 each bring one large thing that somebody who uses the program notices. Fixes, checks and texts get a small number.
+1.0.0. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. Versions go up in order. 1.0.0, 2.0.0 and 3.0.0 each bring one large thing that somebody who uses the program notices. Fixes, checks and texts get a small number.
 
 ## How it goes together
 
@@ -13,7 +13,30 @@ For whoever picks this up next. The README says what the program does, this says
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
 
+5. `folder.cpp` puts the files of a folder in the place of git, as if all of them were new. `when.cpp` says when each command runs.
+
+## Plan
+
+**1.0.0, `--folder`.** Campaigns that hide a command in the project files of a whole repository go on, and the program could not help there: with one commit there is nothing to compare. Other scanners that were found look for suspicious words in single files. None of them follows variables from file to file, reads CMake as well as MSBuild, or says when a command runs. It does not judge, for the same reason as before.
+
+**2.0.0, saying yes.** A pull request with a command that is fine stays red until it is merged. Somebody with the right to do so should be able to accept exactly the commands that were shown, without a token for the action, and another command after that has to turn it red again.
+
+**3.0.0, what a new version brings.** When a pull request moves a submodule or a `GIT_TAG`, only that is reported. What the build of that dependency runs now and did not before is the question behind it.
+
+**From 3.1 on.** What is known and does not hold up a large version:
+
+- Scripts made by `configure_file()` are not read, so a variable in the template is not followed.
+- Other tasks of MSBuild that work something out of what they are given, and projects that give something back to the `MSBuild` task of another one.
+- A folder that is reached over several steps when only one in the middle is new.
+- Whole rounds of checks, with new ways to hide a command.
+
 ## Decisions
+
+- `whenOpened` in `when.cpp` was made by hooking a target in front of each target of the .NET SDK and building what an editor asks for, with `DesignTimeBuild` set. When an SDK changes that, make it again. `CompileDependsOn` in a project of the new kind is overwritten by the SDK, so what it names is listed as opened and does not run. It does in one of the old kind.
+- A build file inside of `.git` is read with `--folder`, since `include(.git/x.cmake)` works. Branches called `x.cmake` have files of that name in `refs`, and those are left out by what is in them: one id and the end of the line, or two ids in a row. One id with a blank behind it is not enough, since CMake would call a function of that name.
+- Git takes a folder for a repository when it has `HEAD`, `objects` and `refs`. It needs no `config` to start a hook. With a file `commondir`, `HEAD` lies in one folder and the rest in another, so any two of these names next to `config` or `hooks` are enough here. A `commondir` that leads out of the folder counts as not read, because git would take its settings from there, also from a share in the network.
+- "Only when somebody asks" is said when nothing names the script, the function or the target. A `.cmake` file that no `include()` reaches gets the time of the first command that names it. When only a variable or a preset does, it can be a toolchain or what `project()` includes, and counts as configured. The same goes for a function with the name of a command of CMake, and for `include(x-${a}.cmake)` with an `a` that is not known.
+- With `--folder` an absolute link into the folder counts as one that stays in it, as junctions of Windows always are absolute.
 
 - A finding needs a new text or a new value. Whether a command looks harmful is never judged.
 - `add_test` is left out because it does not run in the build.
@@ -22,10 +45,11 @@ For whoever picks this up next. The README says what the program does, this says
 - A new NuGet package is listed but not counted. Most of them bring nothing, and the package itself is not read. `Update` and `PackageVersion` lines are left out, they add no package.
 - Any `.json` file with "preset" in its path is opened, because `CMakePresets.json` can include files of any name. Those that hold no CMake presets are ignored, even when they are broken.
 - Environment variables of test presets are left out, like `add_test`.
-- A cache variable from a preset is one more value of that variable in the CMake files, unless a plain `set()` hides it.
+- A cache variable from a preset is one more value of that variable in the CMake files, unless a plain `set()` outside of every condition hides it.
 - What decides whether an unchanged command runs is listed and not counted. The command was a finding when it came in. Counting it would also fail every pull request that changes the default of an option.
 - In such a condition a changed path, version or address is left out. With them, about twice as many lines were printed for 27 projects.
 - Targets and functions that somebody names are kept as variables called `target x` and `function x`, so that a first use is found by the code that compares variables.
+- `behind()` knows in which function a text stands. A parameter there only has the values that the function gives it, since each call is judged by itself. When the function sets a variable outside of every condition, the values from other functions of the file are dropped, unless it calls them.
 - `if(NOT X) return() endif()` is read as a condition for all that follows in the file or function.
 - Ten findings are the limit for the block of a new folder. Below that, the detail of each is worth its lines.
 - `global.json` is only read as such when it has `sdk` or `msbuild-sdks` in it. Web projects have files of that name with translations.
@@ -56,6 +80,12 @@ For whoever picks this up next. The README says what the program does, this says
 - A function that runs git in a folder it is given does not count for the folder.
 - Every option that loads a plugin into the compiler or picks another linker is a finding, wherever it is set.
 - Properties of targets, files and folders are variables called `PROPERTY/<target>/<name>`, and once more without the target for the case that a loop gives its name. Properties that most targets have, such as `COMPILE_DEFINITIONS`, are only kept with their target. `SOURCES/<program>` and `WRITTEN/<script>` are kept in the same way. `called()` in `report.cpp` turns these names into something to read.
+- A value of its own hides what other files say only when it stands outside of every condition (`Value::settled`). A default behind `if(NOT X)` or `Condition="'$(X)' == ''"` and an entry in the cache do not. What the file brings in after that line counts again: `include()`, `Import`, `Directory.Build.targets`, `Directory.Build.rsp`, and `set(X y PARENT_SCOPE)` in a folder below. `Project::lookup()` has all of it.
+- `Value::settled` only hides something when every use of the variable in the file lies behind that line and inside of the loop around it. `Project::uses()` knows where the uses are. A function runs where it is called, and at any time when another file calls it. `Value::late` marks what a function, a macro or a target sets: its line says nothing about the order.
+- `Project::sites()` has the places from where a file or its functions are started. Local values there are seen, since functions of CMake see the variables of their caller. `Project::fromCalls()` puts the arguments of each call into what a function sets. A function with a command in it is left out there, its calls are judged as wrappers. So is a local name that more than one function of a file uses, since values are kept by name and not by function.
+- When a folder can be filled in in more than 200 ways, the command is only reported if one of the values has `.git`, `/hooks` or a home folder in it. Otherwise lists of headers would be findings.
+- Not followed: `get_directory_property(x DIRECTORY y DEFINITION z)`, and variables that `configure_file` puts into a script for a shell.
+- An entry in the cache counts for all files when a `CMakeLists.txt` brings its file in. One in a toolchain that nothing includes does not, or each new toolchain would be news for all the others.
 - What `unset()` leaves is the value `(unset)`. In a file that only cleans up a variable, the values from other files still count.
 - When a variable has the same values in another order, that is listed only if they are all in one file, and only for the variable with the program. Which one wins depends on the conditions around them.
 - An option for the compiler is reported where it is written. Where it only shows up once the variables are filled in, `add_compile_options(-f${x}=y)`, it is reported there.
@@ -225,7 +255,7 @@ For whoever picks this up next. The README says what the program does, this says
 - What a file is replaced with, in `string(REPLACE)`, is kept by its place in `Got`, because the text of the file can have ` with ` and ` -> ` in it.
 - `csharp.cpp` turns the `#:` lines of a `.cs` file into a project with the same line numbers and hands it to `extractMsbuild()`. Which forms work was tried with the SDK 10.0.116: blanks behind `#:`, a line behind comments, in a `#region` or in an `#if` that does not hold, and a carriage return as the end of a line. `#:include` and `#:import` are errors there, and so is `#:Property`.
 - `fileType()` says msbuild for a `.cs` file, but `buildFile()` says no, because only `check.cpp` can tell which ones changed. It opens those with one `git cat-file`, and all others stay closed. In a partial clone without them the report says that they were not looked for.
-- Settings of extensions go by their name in `anyExtension()` in `presets.cpp`. The names came from the `package.json` of 26 extensions: each setting that can be a text, a list or an object was handed to the program with a value that should count. of 304 settings 0.20.0 saw 34 and this version 158. Another part counts with other values, such as options for Go. What is left are folders for output, lists for tests and names of files. The same was done with the fields of their debuggers.
+- Settings of extensions go by their name in `anyExtension()` in `presets.cpp`. The names came from the `package.json` of 26 extensions: each setting that can be a text, a list or an object was handed to the program with a value that should count. Of 304 settings 0.20.0 saw 34 and this version 158. Another part counts with other values, such as options for Go. What is left are folders for output, lists for tests and names of files. The same was done with the fields of their debuggers.
 - A bare `command` counts when it has no dot in it, because commands of the editor do, `workbench.action.reload`.
 - Names with `allowed`, `trusted` or `ignore` in them are lists of what may run, and nothing runs because of them.
 - `miDebuggerServerAddress`, `gdbTarget` and `target` end up in `target remote` of gdb, where `| x` starts a program. That was tried with gdb 15.
@@ -270,6 +300,9 @@ For whoever picks this up next. The README says what the program does, this says
 - `#:include` and `#:ref` need the SDK 10.0.300, and 10.0.116 was the one here, so both are from its documents. They are read like an `Import`: a file outside or with an unusual ending counts, and properties go from one file to the other. `.json`, `.resx`, `.razor` and `.cshtml` are data. Patterns are not followed.
 - `sorted()` in `compare.cpp`: a call of a function with the same words behind `DEPENDS`, `LIBRARIES` and the like in another order is listed and not counted. Formatters for CMake sort such lists. Options, paths and any other keyword still count.
 - `file(COPY a DESTINATION ${D})` counts when all of `D` comes out of a file that `file(READ)` or `file(STRINGS)` opens, since the folder can be any.
+- What reaches a shell unquoted from a CMake file was tried with CMake 3.28, Ninja and make: flags as they are, of a definition the part in front of `=`, every library that is no path, and an option only when it is `|`, `||` or `&&` by itself, because CMake takes those for operators. `;` and `&` as an option are put into quotes, and so are folders for headers. `inCommandLine()` has the four kinds. In `target_compile_definitions(a PRIVATE "A && x")` the second command does not run, since the compiler fails first, so `|` and `\;` are the ones to try.
+- When a value was filled in by `readAgain()`, a pattern such as `/W(3|4)` can stand in it. `shell()` leaves patterns out then, and only then.
+- ld takes a short form of a long option when no other option begins like it. gcc and clang do not.
 - Text from a pull request is printed between `::stop-commands::` lines, with control and invisible characters written out.
 
 ## Files that are made to hurt

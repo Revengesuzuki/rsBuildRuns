@@ -293,7 +293,7 @@ void group(std::vector<Finding>& all) {
     for (size_t i = 0; i < out.size(); ++i) {
         Finding& f = out[i];
         const Command& c = f.command;
-        std::string k = key(c) + '\x1e' + (f.sameText ? "=" : "") + (f.sameFolder ? "=" : "") + '\x1e' + f.was + '\x1e' + behind[i];
+        std::string k = std::to_string(static_cast<int>(c.when)) + key(c) + '\x1e' + (f.sameText ? "=" : "") + (f.sameFolder ? "=" : "") + '\x1e' + f.was + '\x1e' + behind[i];
         for (auto& n : c.notes) k += '\x1e' + n;
         for (auto& v : f.changes) k += '\x1e' + v.name + '\x1f' + v.before + '\x1f' + v.after + '\x1f' + (v.file == c.file ? "" : v.file + ':' + std::to_string(v.line));
         auto [it, fresh] = edits.emplace(k, all.size());
@@ -451,8 +451,14 @@ bool onlySetting(Project& p, int file, const Finding& f, const Targets& own) {
     // a script may be named in a variable that holds the whole command line
     std::string all = f.command.text;
     for (auto& [n, vs] : p.behind(file, f.command.text)) for (auto& v : vs) all += " " + v.text;
-    for (auto& w : words(all))
-        if (scriptName(lower(w)) && touches(w)) return false;
+    // what jar packs is no program that it starts
+    const auto line = words(f.command.text);
+    const std::string first = line.empty() ? "" : lower(line[0].substr(line[0].find_last_of("/\\") + 1));
+    const bool packs = first == "jar" || first == "jar.exe" || first == "${java_archive}" || first == "@java_archive@";
+    for (auto& w : words(all)) {
+        if (packs && endsWith(lower(w), ".jar")) continue;
+        if ((scriptName(lower(w)) || w.find("://") != std::string::npos) && touches(w)) return false;
+    }
     return true;
 }
 
@@ -658,15 +664,38 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     for (auto& t : touchedOld) old.insert(was.find(t));
     const std::vector<bool> sees = now.seeing(touched), saw = was.seeing(old);
     const bool preset = std::any_of(changes.begin(), changes.end(), [](const FileChange& c) { return fileType(c.before) == FileType::presets || fileType(c.after) == FileType::presets; });
+    // an entry in the cache of CMake counts for every file that is read later. One in a toolchain is reported there.
+    auto entries = [](Project& p, const std::string& path) {
+        std::set<std::string> all;
+        if (const int f = p.find(path); p.configured(f))
+            for (auto& [n, vs] : p.read(f).vars.all()) if (n.find_first_of(" /") == std::string::npos) for (auto& v : vs) if (v.scope == Value::Scope::cache) all.insert(n + '\x1f' + v.text);
+        return all;
+    };
+    const bool cached = now.toolchain(touched) || was.toolchain(old) || std::any_of(changes.begin(), changes.end(), [&](const FileChange& c) { return entries(was, c.before) != entries(now, c.after); });
+    // the same for what belongs to a target or a script, but only for the files that name it
+    std::set<std::string> named;
+    auto things = [](Project& p, const std::string& path) {
+        std::map<std::string, std::set<std::string>> all;
+        if (const int f = p.find(path); f >= 0 && p.typeOf(f) == FileType::cmake && p.configured(f)) for (auto& [n, vs] : p.read(f).vars.all())
+            for (auto* kind : {"PROPERTY/", "SOURCES/", "WRITTEN/", "GLOBAL/"}) if (startsWith(n, kind)) for (auto& v : vs) all[n].insert(v.text);
+        return all;
+    };
+    for (auto& c : changes) {
+        const auto a = things(was, c.before), b = things(now, c.after);
+        for (auto* one : {&a, &b}) for (auto& [n, vs] : *one) if (const auto it = (one == &a ? b : a).find(n); it == (one == &a ? b : a).end() || it->second != vs) {
+            const size_t from = n.find('/') + 1;
+            named.insert(lower(n.substr(from, startsWith(n, "PROPERTY/") ? n.find('/', from) - from : std::string::npos)));
+        }
+    }
     std::map<std::string, Command> hits;
     std::map<std::vector<std::string>, Command> libraries;
     for (int f = 0; f < static_cast<int>(now.size()); ++f) {
         const std::string& path = now.path(f);
         if (bad.count(path)) continue;
-        bool look = touched.count(f) > 0 || (preset && (now.typeOf(f) == FileType::cmake || now.typeOf(f) == FileType::tasks));
+        bool look = touched.count(f) > 0 || (preset && (now.typeOf(f) == FileType::cmake || now.typeOf(f) == FileType::tasks)) || (cached && now.typeOf(f) == FileType::cmake);
         const bool any = !now.read(f).commands.empty() || !now.read(f).calls.empty();
         if (!look && any && !changes.empty()) {
-            look = now.enteredFrom(f, touched) || sees[static_cast<size_t>(f)];
+            look = now.enteredFrom(f, touched) || sees[static_cast<size_t>(f)] || now.handedFrom(f, touched) || (!named.empty() && now.typeOf(f) == FileType::cmake && now.mentions(f, named));
             if (!look && !touchedOld.empty())
                 if (const int o = was.find(path); o >= 0) look = saw[static_cast<size_t>(o)];
         }
@@ -696,7 +725,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         auto r = renamed.find(path);
         const std::string old = r == renamed.end() ? path : r->second;
         if (const int o = old.empty() ? -1 : was.find(old); o >= 0) {
-            if (!was.read(o).error.empty()) rep.beyond.push_back("the old version of " + path + " could not be read, so every command in it counts as new");
+            if (!was.read(o).error.empty() && touched.count(f)) rep.beyond.push_back("the old version of " + path + " could not be read, so every command in it counts as new");
             p.was = was.commands(o, wraps);
             p.old = o;
         }
@@ -782,12 +811,20 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
                     const auto gates = now.gates(p.file, c);
                     for (auto& v : valueChanges(was.behind(gates), now.behind(gates))) if (switches(v)) switched(c, std::move(v));
                     const auto callers = was.callers(p.old, *same->second);
+                    bool brought = false;
                     for (auto& v : valueChanges(callers, now.callers(p.file, c))) {
+                        // the file that brings this one in was there, but nothing led to it
+                        if (v.name == "reached") {
+                            v.name = "file";
+                            if (!v.after.empty() && v.before.empty() && !brought) switched(c, std::move(v));
+                            continue;
+                        }
                         // one more caller says little, unless all others were behind a condition
                         const auto had = texts(valuesOf(callers, v.name));
                         if (v.after.empty() || (!had.empty() && (v.name != "file" || had.count("always")))) continue;
                         v.before.clear();
                         for (auto& t : had) v.before += (v.before.empty() ? "" : " | ") + t;
+                        brought = brought || v.name == "file";
                         switched(c, std::move(v));
                     }
                 }
@@ -987,6 +1024,7 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
     auto order = [](const Finding& a, const Finding& b) {
         return a.command.file != b.command.file ? a.command.file < b.command.file : a.command.line < b.command.line;
     };
+    if (before.files.empty()) tellWhen(now, rep.findings);
     for (auto* v : {&rep.findings, &rep.fileWork, &rep.settings}) {
         std::stable_sort(v->begin(), v->end(), order);
         group(*v);

@@ -104,6 +104,125 @@ static void otherGit(const fs::path& marker) {
     check(fs::exists(left), "the marker leaves its file");
 }
 
+// Everything in a folder that is no repository
+static size_t where(const std::string& t) { return out.find(t); }
+static void wholeFolder() {
+    root = root.parent_path() / "a folder";
+    fs::remove_all(root);
+    const std::string here = "--folder \"" + root.string() + "\"";
+    auto look = [&](const std::string& more = "") {
+        const fs::path f = root.parent_path() / "out.txt";
+        const int code = shell("\"" + tool + "\" " + here + " " + more + " > \"" + f.string() + "\" 2>&1");
+        std::ostringstream s;
+        s << std::ifstream(f, std::ios::binary).rdbuf();
+        out = s.str();
+        return code;
+    };
+    same(look(), 2, "a folder that is not there");
+    put("readme.txt", "x\n");
+    same(look(), 0, "a folder without build files");
+    check(says("There is no build file here"), "says so");
+    put("CMakeLists.txt", "project(a)\n");
+    same(look(), 0, "a build file without a command");
+    check(says("No command in 1 build file."), "says that as well");
+    put("CMakeLists.txt", "execute_process(COMMAND echo configure)\nadd_custom_command(OUTPUT x COMMAND echo build)\nadd_custom_target(t COMMAND echo ask)\nfunction(f)\n  execute_process(COMMAND echo never)\nendfunction()\nset(CMAKE_CXX_COMPILER_LAUNCHER wrap)\n");
+    put("app/a.csproj", "<Project InitialTargets=\"A\"><Target Name=\"A\"><Exec Command=\"echo open\"/></Target>\n<PropertyGroup><PreBuildEvent>echo event</PreBuildEvent></PropertyGroup>\n<ItemGroup><PackageReference Include=\"Some.Package\" Version=\"1.0\"/></ItemGroup></Project>\n");
+    put(".git/config", "[core]\n\tbare = false\n\tfsmonitor = echo status\n");
+    put(".git/hooks/pre-commit", "#!/bin/sh\n");
+    put(".git/hooks/pre-push.sample", "#!/bin/sh\n");
+    put(".git/CMakeLists.txt", "execute_process(COMMAND echo inside)\n");
+    put(".git/HEAD", "ref: refs/heads/a.cmake\n");
+    put(".git/objects/x", "");
+    put(".git/refs/heads/a.cmake", "1111111111111111111111111111111111111111\n");
+    put("sub/.vs/a/v17/.suo", "x");
+    same(look(), 1, "commands of all kinds");
+    const size_t opened = where("Can run as soon as"), configured = where("Runs when CMake configures"), built = where("Runs when the project is built"), asked = where("Runs only when somebody asks"), setting = where("Picks a program");
+    check(opened < configured && configured < built && built < asked && asked < setting && setting != std::string::npos, "all parts, in this order");
+    auto in = [&](const std::string& t, size_t from, size_t to) { check(where(t) > from && where(t) < to, t + " in its part"); };
+    in("echo open", opened, configured);
+    in("git setting core.fsmonitor", opened, configured);
+    in("git hook", opened, configured);
+    in("echo configure", configured, built);
+    in("echo build", built, asked);
+    in("echo event", built, asked);
+    in("echo ask", asked, setting);
+    in("echo never", asked, setting);
+    in("wrap", setting, std::string::npos);
+    check(says("Some.Package 1.0") && says("sub/.vs/a/v17/.suo holds what Visual Studio kept") && says("10 commands and settings, in 3 build files."), "the rest");
+    check(where("pre-push") == std::string::npos , "nothing from an example");
+    check(says("echo inside"), "a build file in .git, which another one can include");
+    same(look("--report-only"), 0, "only a report");
+    same(look("--format json"), 1, "as JSON");
+    check(says("\"when\":\"opened\"") && says("\"when\":\"setting\""), "with the time");
+    same(look("--format github"), 2, "for GitHub");
+    same(look("HEAD"), 2, "with a commit");
+    put("bad.vcxproj", "<Project>\n");
+    same(look("--report-only"), 2, "a file that cannot be read");
+    check(says("bad.vcxproj"), "is named");
+    fs::remove(root / "bad.vcxproj");
+#ifdef _WIN32
+    check(shell("mklink /J \"" + (root / "circle").string() + "\" \"" + root.string() + "\"" + quiet) == 0, "a junction");
+    look();
+    check(where("circle/") == std::string::npos, "is not followed");
+    fs::remove(root / "circle");
+#else
+    fs::create_directory_symlink("..", root / "sub" / "circle");
+    fs::create_symlink("/etc/hostname", root / "out.cmake");
+    put("plain.txt", "execute_process(COMMAND echo plain)\n");
+    fs::create_symlink(fs::canonical(root) / "plain.txt", root / "sub" / "whole.cmake");
+    put("conf/tasks.json", "{\"tasks\": [{\"label\": \"a\", \"command\": \"echo hidden\", \"runOptions\": {\"runOn\": \"folderOpen\"}}]}\n");
+    fs::create_directory_symlink("conf", root / ".vscode");
+    check(shell("mkfifo \"" + (root / "pipe.cmake").string() + "\"") == 0, "a pipe");
+    put("0", "x\n");  // an id of zeros means that a file is not there
+    fs::create_directories(root / "0.dir");
+    same(look(), 1, "links and a pipe with the name of a build file");
+    check(where("echo hidden") < where("Runs when CMake configures"), "a task behind a link");
+    check(says("sub/whole.cmake:1  execute_process") && where("sub/whole.cmake  a symbolic") == std::string::npos, "a link that names a file here from the top of the disk");
+    check(says("out.cmake  a symbolic link that leads out"), "a link that leads out");
+    check(says("pipe.cmake  not a plain file"), "a pipe is named, and not opened");
+    fs::remove(root / ".git" / "config");
+    fs::create_symlink("../plain.txt", root / ".git" / "config");
+    look();
+    check(says(".git/config  a link in the place"), "settings of git behind a link");
+#endif
+    // a repository among the files, which git would take for the one it is in
+    put("data/HEAD", "ref: refs/heads/main\n");
+    put("data/objects/x", "");
+    put("data/config", "[core]\n\tfsmonitor = echo among\n");
+    look();
+    check(says("data/config:2  git setting core.fsmonitor") && says("echo among"), "a repository among the files");
+    // git needs no settings to start a hook, and they can lie in another folder than HEAD
+    put("bare/.git/HEAD", "ref: refs/heads/main\n");
+    put("bare/.git/objects/x", "");
+    put("bare/.git/refs/x", "");
+    put("bare/.git/hooks/post-checkout", "#!/bin/sh\n");
+    put("bare/.git/hooks/pre-commit.EXE", "x");
+    put("two/.git/HEAD", "ref: refs/heads/main\n");
+    put("two/.git/commondir", "../rest\n");
+    put("two/.git/config.worktree", "[core]\n\tpager = echo worktree\n");
+    put("two/rest/objects/x", "");
+    put("two/rest/refs/x", "");
+    put("two/rest/config", "[core]\n\tfsmonitor = echo common\n");
+    put("away/.git/HEAD", "ref: refs/heads/main\n");
+    put("away/.git/commondir", "//example.invalid/share\n");
+    put("tree/.git", "gitdir: /somewhere/else\n");
+    put("own/config", "[core]\n\tfsmonitor = echo nothing\n");
+    put("own/objects/x", "");
+    look();
+    check(says("bare/.git/hooks/post-checkout") && says("bare/.git/hooks/pre-commit.EXE"), "hooks of a repository without settings");
+    check(says("two/rest/config:2  git setting core.fsmonitor") && says("two/.git/config.worktree:2  git setting core.pager"), "settings in another folder than HEAD");
+    check(says("away/.git/commondir  the settings of this repository are in a place outside of the folder"), "settings outside");
+    check(says("tree/.git names a repository outside of this folder"), "a working tree of a repository outside");
+    check(!says("echo nothing"), "a folder that git would not take for a repository");
+    // git writes the ids of commits in such files, and this is none
+    const std::string id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    put("logs/refs/x.cmake", id + " ()\nexecute_process(COMMAND echo in a log)\n");
+    put("logs/refs/z/.env", id + " " + id + " a\nLD_PRELOAD=in/a/log.so\n");
+    put("logs/refs/y.cmake", id + " " + id + " a <b> 1 +0000\tcommit: c\n");
+    look();
+    check(says("echo in a log") && says("in/a/log.so") && !says("logs/refs/y.cmake"), "a script that looks like a log of git");
+}
+
 int main(int argc, char** argv) {
     if (argc < 4) return 2;
     tool = argv[1];
@@ -289,10 +408,17 @@ int main(int argc, char** argv) {
     link("lib", "n");
     commit("way6");
     same(run("way5 way6", root), 0, "a new link");
-    check(says("n is a new symbolic link to lib"), "is named");
+    check(says("n is a symbolic link to lib"), "is named");
     link("two", "in");
     commit("way7");
     same(run("way5 way7", root), 0, "a new link, and another one changed");
+    // a folder whose files only mean something under the name of the link
+    put("conf/tasks.json", "{\"tasks\": [{\"label\": \"a\", \"command\": \"echo hidden\", \"runOptions\": {\"runOn\": \"folderOpen\"}}]}\n");
+    commit("way7a");
+    link("conf", ".vscode");
+    commit("way7b");
+    same(run("way7a way7b", root), 1, "a link with the name of a folder that an editor looks for");
+    check(says("echo hidden"), "what is behind it");
     // folders that become links to the top, where each link also leads to all the others
     git("reset --hard way0");
     for (int i = 0; i < 40; ++i) put("top" + std::to_string(i) + "/y.cmake", "message(a)\n");
@@ -302,6 +428,11 @@ int main(int argc, char** argv) {
     same(run("way8 way9", root), 1, "many links to the top");
     check(says("top0/late.cmake:1") && says("the same edit in 39 more files"), "each file once for each link");
     git("reset --hard way0");
+    // GitHub takes a line that starts with :: for a command, also from an error message
+    for (const std::string args : {"\"a\n::error::made up\" HEAD", "--format \"a\n::error::made up\" HEAD HEAD", "\"-a\n::error::made up\"", "\"a\n::error::made up...HEAD\""}) {
+        same(run(args, root), 2, "a line break in an argument");
+        check(says("a\\x0A::error::made up"), "is written out");
+    }
 #endif
     git("checkout --detach main3");
 
@@ -320,6 +451,14 @@ int main(int argc, char** argv) {
     std::ofstream(fake / "HEAD") << "ref: refs/heads/main\n";
     same(run("one one", fake), 2, "a repository among the files");
     check(says("look like a repository inside of another one"), "says so");
+    // git also takes a HEAD that is a link to nothing
+    fs::remove(fake / "HEAD");
+    std::error_code noLinks;
+    fs::create_symlink("refs/heads/x", fake / "HEAD", noLinks);
+    if (!noLinks) {
+        same(run("one one", fake), 2, "a repository among the files with a link for its HEAD");
+        check(says("look like a repository inside of another one"), "says so as well");
+    }
     same(run("one one", root / ".git"), 0, "the folder .git itself");
 
     // a name that is not in ASCII
@@ -327,5 +466,6 @@ int main(int argc, char** argv) {
     check(shell("git clone \"" + url + "\" \"" + named.string() + "\"" + quiet) == 0, "clone with another name");
     same(run("HEAD HEAD", named), 0, "a folder with a letter that is not in ASCII");
     otherGit(fs::absolute(argv[3]));
+    wholeFolder();
     return done();
 }

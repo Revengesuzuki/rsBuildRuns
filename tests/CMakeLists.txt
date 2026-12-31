@@ -25,7 +25,7 @@ target_link_libraries(limits PRIVATE buildruns)
 add_test(NAME limits-none COMMAND limits none)
 foreach(case time memory)
     add_test(NAME limits-${case} COMMAND limits ${case})
-    set_tests_properties(limits-${case} PROPERTIES TIMEOUT 50 PASS_REGULAR_EXPRESSION "so they were not checked")
+    set_tests_properties(limits-${case} PROPERTIES TIMEOUT 50 PASS_REGULAR_EXPRESSION "so nothing was checked")
 endforeach()
 
 foreach(case arguments at call chain changed comments condition conditions directives escapes faas fill flow files folders iar includes items join list long many more named nested number packages propagate replace returns slashes target tasks tools values versions wrappers xcconfig xcode)

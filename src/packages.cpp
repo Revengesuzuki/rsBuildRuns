@@ -148,7 +148,7 @@ Extracted extractVcpkg(const std::string& path, const std::string& text) {
         const size_t n = at.size() - k;
         const std::string& first = at[k];
         if ((first == "overlay-ports" || first == "overlay-triplets") && n == 2) {
-            add(first == "overlay-ports" ? "vcpkg overlay-ports" : "vcpkg overlay-triplets", v, line).notes.push_back(first == "overlay-ports"
+            add(first == "overlay-ports" ? "vcpkg overlay-ports" : "vcpkg overlay-triplets", v.empty() ? "\"\"" : v, line).notes.push_back(first == "overlay-ports"
                 ? "the build scripts of packages in this folder are used instead of the usual ones" : "vcpkg reads its settings and the toolchain from the files in this folder");
             return;
         }
@@ -159,7 +159,7 @@ Extracted extractVcpkg(const std::string& path, const std::string& text) {
         const std::string& what = at[k + (own ? 1 : 2)];
         if (!r.line) r.line = line;
         if (what == "kind") r.kind = v;
-        else if (what == "repository" || what == "path" || what == "location") { r.where = v; r.line = line; }
+        else if (what == "repository" || what == "path" || what == "location") { r.where = v.empty() && what == "path" ? "\"\"" : v; r.line = line; }
         else if (what == "baseline") r.baseline = v;
         else if (what == "reference") r.reference = v;
         else if (what == "packages") r.packages.emplace_back(v, line);

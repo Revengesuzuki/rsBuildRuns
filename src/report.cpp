@@ -17,6 +17,7 @@ static std::string called(const std::string& name) {
     if (startsWith(name, "GLOBAL/")) return printable("global property " + name.substr(s + 1));
     if (startsWith(name, "SOURCES/")) return printable("sources of " + name.substr(s + 1));
     if (startsWith(name, "WRITTEN/")) return printable("what is written to " + name.substr(s + 1));
+    if (startsWith(name, "what-comes-out-of-")) return printable("what target " + name.substr(18) + " gives back");
     if (startsWith(name, "target preset ")) return printable(name.substr(7));
     return printable(name);
 }
@@ -44,9 +45,9 @@ std::string versionLine(const NewVersion& v) {
 }
 const char* change(const Finding& f) { return !f.sameFolder ? "runs in another folder" : f.sameText ? "a variable in it changed" : f.was.empty() ? "new" : "changed"; }
 
-void one(std::string& o, const Finding& f) {
+void one(std::string& o, const Finding& f, bool whole = false) {
     const Command& c = f.command;
-    o += place(c.file, c.line) + "  " + printable(c.kind) + ", " + change(f) + "\n";
+    o += place(c.file, c.line) + "  " + printable(c.kind) + (whole ? "" : std::string(", ") + change(f)) + "\n";
     std::string text = printable(clip(c.text, 2000), true);
     for (size_t p = 0; (p = text.find('\n', p)) != std::string::npos; p += 5) text.replace(p, 1, "\n    ");
     o += "    " + text + "\n";
@@ -71,7 +72,7 @@ void one(std::string& o, const Finding& f) {
     for (size_t i = 0; i < f.also.size() && i < 4; ++i) o += std::string(i ? "" : "  also changes the command at ") + (i ? ", " : "") + at(f.also[i].file, f.also[i].line, c.file);
     if (f.also.size() > 4) o += " and " + std::to_string(f.also.size() - 4) + " more";
     if (!f.also.empty()) o += "\n";
-    if (!f.same.empty()) o += "  the same edit in " + count(f.same.size(), "more file", "more files") + ":\n";
+    if (!f.same.empty()) o += std::string("  the same ") + (whole ? "" : "edit ") + "in " + count(f.same.size(), "more file", "more files") + ":\n";
     for (size_t i = 0; i < f.same.size() && i < 50; ++i) o += "    " + place(f.same[i].file, f.same[i].line) + "\n";
     if (f.same.size() > 50) o += "    and " + std::to_string(f.same.size() - 50) + " more\n";
     for (auto& n : c.notes) o += "  " + std::string(c.unknown && &n == &c.notes.front() ? "cannot tell: " : "note: ") + printable(n) + "\n";
@@ -105,7 +106,13 @@ std::map<std::string, std::vector<const Finding*>> brought(const Report& r) {
 std::string summary(const Report& r) {
     const std::string files = count(static_cast<size_t>(r.buildFiles), "build file", "build files");
     std::string s;
-    if (!r.findings.empty()) {
+    if (r.whole) {
+        size_t down = 0;
+        for (auto& f : r.findings) down += f.command.cls == Command::Class::download;
+        if (!r.findings.empty()) s = count(r.findings.size(), "command or setting", "commands and settings") + (down ? ", " + count(down, "of them a download", "of them downloads") : "") + ", in " + files + ".";
+        else if (!r.buildFiles) s = "There is no build file here that rsBuildRuns reads.";
+        else s = "No command in " + files + ".";
+    } else if (!r.findings.empty()) {
         size_t down = 0, wide = 0;
         for (auto& f : r.findings) {
             down += f.command.cls == Command::Class::download;
@@ -171,7 +178,59 @@ std::string inLibraries(const Library& l) {
 }
 }  // namespace
 
+// All there is in a folder, by the time it runs
+static std::string wholeText(const Report& r) {
+    static constexpr std::pair<Command::When, const char*> parts[] = {
+        {Command::When::opened, "Can run as soon as an editor opens the project, or git looks at it, before any build:"},
+        {Command::When::configured, "Runs when CMake configures the project or its packages are fetched. Many editors do that by themselves once it is open:"},
+        {Command::When::built, "Runs when the project is built:"},
+        {Command::When::asked, "Runs only when somebody asks for it, such as a target, a function or a script that nothing else here names, a task, or an installation:"},
+        {Command::When::setting, "Picks a program, options or a folder for one of the above:"}};
+    std::string o;
+    for (auto& [when, title] : parts) {
+        bool first = true;
+        for (auto& f : r.findings) if (f.command.when == when) {
+            if (first) o += std::string(title) + "\n\n";
+            first = false;
+            one(o, f, true);
+            o += "\n";
+        }
+    }
+    if (!r.unread.empty()) {
+        o += "Could not be read, so nothing in it was checked:\n";
+        for (auto& u : r.unread) o += "  " + place(u.file, u.line) + "  " + printable(u.why) + "\n";
+        o += "\n";
+    }
+    for (auto* from : {"", "Swift", "vcpkg"}) {
+        // the names are enough, there can be hundreds
+        std::set<std::string> all;
+        for (auto& p : r.packages) if (p.package.from == from) all.insert(packageName(p.package));
+        if (all.empty()) continue;
+        o += std::string("Packages from ") + (*from ? from : "NuGet") + ", which can bring build commands of their own that are not listed here:\n ";
+        size_t width = 1;
+        for (auto& n : all) {
+            if (width + n.size() > 100) { o += "\n "; width = 1; }
+            o += " " + n + (n == *all.rbegin() ? "" : ",");
+            width += n.size() + 2;
+        }
+        o += "\n\n";
+    }
+    if (!r.tools.empty()) {
+        o += ".NET tools that no build file starts:\n";
+        for (auto& v : r.tools) o += "  " + place(v.file, v.package.line) + "  " + oneLine(v.package.name + " " + v.package.version, 200) + "\n";
+        o += "\n";
+    }
+    if (!r.beyond.empty()) {
+        o += "Not looked into:\n";
+        for (auto& b : r.beyond) o += "  " + printable(b) + "\n";
+        o += "\n";
+    }
+    if (!r.fileWork.empty()) o += count(r.fileWork.size(), "command that only copies, makes or deletes files is", "commands that only copy, make or delete files are") + " left out here. --format json has them.\n\n";
+    return o + summary(r) + "\n";
+}
+
 std::string asText(const Report& r) {
+    if (r.whole) return wholeText(r);
     std::string o;
     for (auto& f : r.findings) if (f.brought.empty()) { one(o, f); o += "\n"; }
     for (auto& [folder, all] : brought(r)) { many(o, all, 300); o += "\n"; }
@@ -268,7 +327,7 @@ std::string asText(const Report& r) {
 }
 
 std::string asJson(const Report& r) {
-    auto finding = [](const Finding& f) {
+    auto finding = [&](const Finding& f) {
         const Command& c = f.command;
         std::string o = "{\"file\":" + quote(c.file) + ",\"line\":" + std::to_string(c.line) + ",\"where\":" + quote(c.kind) +
             ",\"change\":\"" + (!f.sameFolder ? "folder" : f.sameText ? "variable" : f.was.empty() ? "new" : "changed") + "\",\"download\":" +
@@ -287,6 +346,10 @@ std::string asJson(const Report& r) {
         o += "],\"notes\":[";
         for (size_t i = 0; i < c.notes.size(); ++i) o += (i ? "," : "") + quote(c.notes[i]);
         o += "]";
+        if (r.whole) {
+            static constexpr const char* times[] = {"opened", "configured", "built", "asked", "setting"};
+            o += std::string(",\"when\":\"") + times[static_cast<int>(c.when)] + "\"";
+        }
         if (!f.brought.empty()) o += ",\"newFolder\":" + quote(f.brought);
         return o + "}";
     };

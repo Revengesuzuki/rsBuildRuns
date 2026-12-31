@@ -154,7 +154,8 @@ std::string printable(std::string_view s, bool keepNewlines) {
         if (!good) { std::snprintf(b, sizeof b, "\\x%02X", c); o += b; continue; }
         const bool hidden = (u >= 0x80 && u < 0xA0) || u == 0xAD || u == 0x61C || u == 0x115F || u == 0x1160 || u == 0x3164 ||
             u == 0xFFA0 || u == 0xFEFF || (u >= 0x2000 && u <= 0x200F) || (u >= 0x2028 && u <= 0x202F) || (u >= 0x205F && u <= 0x206F) ||
-            (u >= 0xFE00 && u <= 0xFE0F) || (u >= 0xE0000 && u <= 0xE0FFF) || u == 0xA0 || u == 0x3000;
+            (u >= 0xFE00 && u <= 0xFE0F) || (u >= 0xE0000 && u <= 0xE0FFF) || u == 0xA0 || u == 0x3000 ||
+            u == 0x34F || u == 0x1680 || u == 0x17B4 || u == 0x17B5 || u == 0x180E || u == 0x2800 || (u >= 0xFFF9 && u <= 0xFFFB);
         if (hidden) { std::snprintf(b, sizeof b, "\\u%04lX", u); o += b; }
         else o += s.substr(i, static_cast<size_t>(more) + 1);
         i += static_cast<size_t>(more);

@@ -65,9 +65,11 @@ static void ownRepository(const std::string& dir) {
     std::error_code ec;
     fs::path at = fs::canonical(fs::path(std::u8string(dir.begin(), dir.end())), ec), inside;
     if (ec) return;  // git says what is wrong with it
+    // git takes a HEAD that is a link to nothing, as long as it says refs/heads/x
+    auto lies = [&](const fs::path& p) { return fs::exists(fs::symlink_status(p, ec)); };
     for (;; at = at.parent_path()) {
-        if (fs::exists(at / ".git", ec)) break;
-        if (fs::exists(at / "HEAD", ec) && (fs::exists(at / "objects", ec) || fs::exists(at / "commondir", ec))) inside = at;
+        if (lies(at / ".git")) break;
+        if (lies(at / "HEAD") && (lies(at / "objects") || lies(at / "commondir"))) inside = at;
         if (at == at.parent_path()) return;
     }
     if (!inside.empty() && inside != at / ".git") throw GitError("the files in this folder look like a repository inside of another one, so git would read the wrong one. Start from the top folder");

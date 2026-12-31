@@ -15,7 +15,16 @@
 std::string Vars::key(std::string_view name) const { return style == Style::msbuild ? lower(name) : std::string(name); }
 
 void Vars::add(std::string_view name, std::string value, int line, Value::Scope scope, bool more, const std::string& target) {
-    values[key(name)].push_back({tidy(value), line, std::string(name), {}, scope, target, more, false, false});
+    values[key(name)].push_back({tidy(value), line, std::string(name), {}, scope, target, more, false, settles && scope == Value::Scope::file, false, runs, INT_MAX, first && marks.empty()});
+    if (!marks.empty() && settles && scope == Value::Scope::file) inside.emplace_back(key(name), values[key(name)].size() - 1);
+}
+
+void Vars::ends(int line) {
+    if (marks.empty()) return;
+    // what an inner one ends is gone from the list already
+    for (size_t i = marks.back(); i < inside.size(); ++i) values[inside[i].first][inside[i].second].until = line;
+    inside.resize(marks.back());
+    marks.pop_back();
 }
 
 void Vars::insert(const std::string& name, const Value& v) {
@@ -100,10 +109,24 @@ std::vector<std::string> Vars::names(std::string_view t) const {
         std::replace(n.begin(), n.end(), ':', '.');
         if (std::all_of(n.begin(), n.end(), nameChar)) out.push_back(std::move(n));
     }
+    // @X@ in a template for configure_file()
+    if (style == Style::cmake) for (size_t p = 0; (p = t.find('@', p)) != std::string_view::npos;) {
+        size_t e = ++p;
+        while (e < t.size() && nameChar(t[e])) ++e;
+        if (e >= t.size() || t[e] != '@' || e == p) continue;
+        if (const std::string_view n = t.substr(p, e - p); std::find(out.begin(), out.end(), n) == out.end()) out.emplace_back(n);
+        p = e + 1;
+    }
     // the program of a line can come from an item list
     if (style == Style::msbuild) for (size_t p = 0; p != std::string_view::npos && p < t.size();) {
         while (p < t.size() && t[p] == '"') ++p;
         const std::string item = itemName(t.substr(p));
+        // %(Tool), of whatever list the task goes through
+        if (item.empty() && t.substr(p, 2) == "%(") if (const size_t e = t.find(')', p); e != std::string_view::npos && e > p + 2 && std::all_of(t.begin() + static_cast<long>(p) + 2, t.begin() + static_cast<long>(e), nameChar)) out.push_back("%(*." + std::string(t.substr(p + 2, e - p - 2)) + ")");
+        // @(X->'%(Tool)')
+        if (!item.empty() && t[p] == '@') if (const size_t to = t.find("->", p), end = std::min(t.find('\n', p), t.size()); to < end) for (size_t m = to; (m = t.find("%(", m)) < end; ++m)
+            if (const size_t e = t.find(')', m); e < end && e > m + 2 && std::all_of(t.begin() + static_cast<long>(m) + 2, t.begin() + static_cast<long>(e), [](char c) { return nameChar(c) && c != '.'; }))
+                out.push_back("%(" + item.substr(2, item.size() - 3) + "." + std::string(t.substr(m + 2, e - m - 2)) + ")");
         if (!item.empty() && std::find(out.begin(), out.end(), item) == out.end()) {
             out.push_back(item);
             if (t[p] == '%') if (const size_t e = t.find(')', p); e != std::string_view::npos) out.emplace_back(t.substr(p, e + 1 - p));

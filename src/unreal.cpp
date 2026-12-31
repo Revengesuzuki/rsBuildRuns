@@ -186,12 +186,37 @@ Extracted extractUnrealXml(const std::string& path, const std::string& text) {
         for (auto& k : n.kids) s += "\n" + self(self, k);
         return s;
     };
+    // <setString result="x" value="build.gradle"/> gives $S(x) its value, and others of these make one out of two
+    std::map<std::string, std::string> given;
+    std::set<std::string> made;
+    auto names = [&](auto&& self, const XmlNode& n) -> void {
+        if (startsWith(lower(n.name), "setstring")) if (auto* to = n.attr("result")) {
+            auto* v = n.is("setString") ? n.attr("value") : nullptr;
+            // two values are more than can be followed
+            if (!v || v->value.find("$S(") != std::string::npos || !given.emplace(to->value, v->value).second) made.insert(to->value);
+        }
+        for (auto& k : n.kids) self(self, k);
+    };
+    names(names, *root);
+    // The path with these in their place. open: is one left in the name of the file?
+    auto filled = [&](std::string t, bool& open) {
+        for (size_t p = 0; (p = t.find("$S(", p)) != std::string::npos; ++p) {
+            const size_t e = t.find(')', p);
+            if (e == std::string::npos) break;
+            const std::string name = t.substr(p + 3, e - p - 3);
+            const auto v = given.find(name);
+            if (made.count(name)) open = open || t.find_first_of("/\\", e) == std::string::npos;
+            else if (v != given.end()) t.replace(p, e + 1 - p, v->second);
+        }
+        return t;
+    };
     auto walk = [&](auto&& self, const XmlNode& n) -> void {
         const std::string l = lower(n.name);
         if (endsWith(l, "gradleadditions") || l == "aarimports" || l == "gradleproperties" || l == "gradleparameters") { add("Gradle code in " + n.name, all(all, n), n.line, "Gradle runs it while the package for Android is made"); return; }
         if (l == "copyfile" || l == "copydir") if (auto *from = n.attr("src"), *to = n.attr("dst"); from && to) {
-            const std::string t = straight(lower(to->value)), f = lower(from->value);
-            if (t.find("gradlew") != std::string::npos || t.find("gradle-wrapper") != std::string::npos || endsWith(t, ".gradle") || endsWith(f, ".gradle") || endsWith(t, ".gradle.kts") ||
+            bool open = false, any = false;
+            const std::string t = straight(lower(filled(to->value, open))), f = lower(filled(from->value, any));
+            if (open || t.find("gradlew") != std::string::npos || t.find("gradle-wrapper") != std::string::npos || endsWith(t, ".gradle") || endsWith(f, ".gradle") || endsWith(t, ".gradle.kts") ||
                 endsWith(t, "gradle.properties") || endsWith(t, "local.properties") || t.find("/buildsrc") != std::string::npos || t.find("/init.d/") != std::string::npos || t.find(".git/hooks") != std::string::npos) add(n.name, from->value + " " + to->value, to->line, "Gradle runs it while the package for Android is made");
         }
         for (auto& k : n.kids) self(self, k);
