@@ -316,6 +316,13 @@ int main(int argc, char** argv) {
     r = change("FetchContent_Declare(lib URL https://github.com/o/lib/archive/refs/tags/v1.zip)\n", "FetchContent_Declare(lib URL https://github.com/o/lib/archive/refs/tags/v2.zip)\n");
     check(r.dependencies.size() == 1 && r.dependencies[0].report && r.dependencies[0].report->anything(), "an archive\n" + asText(r));
     check(change(declares("v1"), declares("v1") + "# x\n").dependencies.empty(), "the same version");
+    // CMake takes the one from git, wherever it stands
+    const std::string decoy = "FetchContent_Declare(lib URL https://github.com/o/none/archive/v1.zip GITHUB_REPOSITORY o/none GIT_REPOSITORY https://github.com/o/lib GIT_TAG ";
+    r = change(decoy + "v1)\n", decoy + "v2)\n");
+    check(r.dependencies.size() == 1 && r.dependencies[0].report && r.dependencies[0].report->anything(), "an address in front of the one that counts\n" + asText(r));
+    check(has(why(change(declares("v1"), declares("v1 GIT_TAG v2"))), "not the plain name"), "two versions");
+    check(has(why(change(declares("v1"), declares("v2 GIT_REPOSITORY https://github.com/o/none"))), "its address is not"), "two addresses");
+    check(has(why(change("FetchContent_Declare(lib URL https://github.com/o/lib/archive/v1.zip)\n", "FetchContent_Declare(lib URL https://github.com/o/lib/archive/v2.zip https://github.com/o/none/archive/v2.zip)\n")), "its address is not"), "an archive with a second place to get it from");
 
     // what cannot be compared says so
     check(has(why(change(declares("v1"), declares("both"))), "a tag and of a branch"), "a name that is two things");
@@ -343,6 +350,41 @@ int main(int argc, char** argv) {
         check(!has(asText(r) + asJson(r), "secret"), "a token in the report");
         check(all(p) == was, url + ": the repository is another one now" + other(was, p));
     }
+    // two addresses for one folder, and nobody can say from here which one git will take
+    const std::string head = "[submodule \"x\"]\n\tpath = libs/lib\n\turl = https://github.com/o/lib.git\n";
+    for (std::string more : {"\turl = https://github.com/o/none.git\n", "[submodule \"a\"]\n\tpath = libs/lib\n\turl = https://github.com/o/none.git\n", "\tpath = libs/other\n", ""}) for (bool changed : {false, true}) {
+        repository(p);
+        put(p / ".gitmodules", head + (changed ? "" : more));
+        git(p, "add .gitmodules");
+        git(p, "update-index --add --cacheinfo 160000," + one + ",libs/lib");
+        git(p, "commit -q -m a");
+        put(p / ".gitmodules", head + more + "# x\n");
+        git(p, "add .gitmodules");
+        git(p, "update-index --cacheinfo 160000," + two + ",libs/lib");
+        git(p, "commit -q -m b");
+        r = look("HEAD~1", "HEAD");
+        check(r.dependencies.size() == 1 && (more.empty() ? r.dependencies[0].report != nullptr : has(why(r), "more than one thing")), "a submodule with two addresses" + more + "\n" + asText(r));
+        // it was read, so nothing may say that it was not
+        check(!more.empty() || r.beyond.empty(), "the file with the addresses was read\n" + asText(r));
+    }
+    // another submodule that gets an address but no new commit was not looked at
+    put(p / ".gitmodules", head + "[submodule \"b\"]\n\tpath = b\n\turl = https://github.com/o/none.git\n");
+    git(p, "add .gitmodules");
+    git(p, "update-index --cacheinfo 160000," + one + ",libs/lib");
+    git(p, "commit -q -m c");
+    r = look("HEAD~1", "HEAD");
+    check(r.beyond.size() == 1 && has(r.beyond[0], ".gitmodules says where"), "the address of another submodule\n" + asText(r));
+    put(p / ".gitmodules", head);
+    git(p, "add .gitmodules");
+    git(p, "update-index --cacheinfo 160000," + two + ",libs/lib");
+    git(p, "commit -q -m d");
+    check(look("HEAD~1", "HEAD").beyond.empty(), "one that is gone");
+    put(p / ".gitmodules", head + "[oops\n");
+    git(p, "add .gitmodules");
+    git(p, "update-index --cacheinfo 160000," + one + ",libs/lib");
+    git(p, "commit -q -m e");
+    r = look("HEAD~1", "HEAD");
+    check(r.beyond.size() == 2 && has(asText(r), "does not say where it comes from"), "one that git cannot read\n" + asText(r));
 
     // one that is too large
     Way small = way();

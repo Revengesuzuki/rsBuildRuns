@@ -331,6 +331,13 @@ int main(int argc, char** argv) {
     check(says("sub.cmake is a submodule"), "and it is named");
     git("reset --hard thirteen");
 #ifndef _WIN32
+    // Started by somebody who wants to hear nothing of it, and with the first three files closed. A report that cannot be written is no clean one.
+    const std::string plain = "\"" + tool + "\" -C \"" + root.string() + "\" ", two = "4b825dc642cb6eb9a060e54bf8d69288fbee4904 main > /dev/null 2>&1";
+    const int usual = std::system((plain + two).c_str());
+    check(usual >= 0 && std::system(("trap '' CHLD; exec " + plain + two).c_str()) == usual, "the end of a child is ignored");
+    check(std::system((plain + "4b825dc642cb6eb9a060e54bf8d69288fbee4904 main < /dev/null 2>&- > /dev/null").c_str()) == usual && std::system((plain + two + " <&-").c_str()) == usual, "no file to read from or for errors");
+    check(std::system((plain + "main~1 main <&- >&- 2>&-").c_str()) == 2 * 256, "nowhere to write the report");
+    check(std::system(("GITHUB_STEP_SUMMARY=/nowhere/x " + plain + "--format github main~1 main 2>&1 > /dev/null | grep -q 'could not write the summary'").c_str()) == 0, "nowhere to write the summary");
     // symbolic links: to a folder, out of the repository, and with the file behind it changed
     auto link = [&](const char* to, const char* at) { fs::remove_all(root / at); fs::create_symlink(to, root / at); };
     put("c/CMakeLists.txt", "include(in/a.cmake)\nexecute_process(COMMAND python3 ${CMAKE_SOURCE_DIR}/c/in/run.py)\n");

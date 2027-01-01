@@ -230,6 +230,10 @@ static void output() {
     const std::string t = asText(r), g = asGithub(r, "T0K");
     check(t.find('\x1B') == std::string::npos && t.find("\\x1B[2J\\u202E") != std::string::npos, "control and bidi characters are spelled out");
     for (const std::string c : {"\u034F", "\u1680", "\u17B4", "\u180E", "\u2800", "\uFFF9"}) check(startsWith(printable("a" + c + "b"), "a\\u"), "a sign that nobody can see is spelled out");
+    for (const std::string c : {"\u180B", "\U0001D173", "\U0001BCA0"}) check(startsWith(printable("a" + c + "b"), "a\\u"), "and so are these");
+    // none of them is a character, and a browser or a reader of JSON would show something else or stop
+    for (auto& [bad, good] : std::map<std::string, std::string>{{"\xC0\x8A", "\\xC0\\x8A"}, {"\xE0\x80\x8A", "\\xE0\\x80\\x8A"}, {"\xF0\x80\x80\x8A", "\\xF0\\x80\\x80\\x8A"}, {"\xED\xA0\x80", "\\xED\\xA0\\x80"}, {"\xF4\x90\x80\x80", "\\xF4\\x90\\x80\\x80"}, {"\xF9\x80\x80\x80", "\\xF9\\x80\\x80\\x80"}}) same(printable(bad), good, "no character");
+    for (const std::string c : {"\u00E9", "\u0800", "\uD7FF", "\uE000", "\U00010000", "\U0010FFFF"}) same(printable(c), c, "a character at the edge");
     check(g.find("::stop-commands::T0K\n") == 0 && g.find("\n::T0K::\n") != std::string::npos, "report cannot give the runner commands");
     const std::string after = g.substr(g.find("::T0K::\n") + 8);
     check(after.find("::error file=a.cmake,line=1,") == 0 && after.find("\n::set-env") == std::string::npos, "annotation stays on one line");

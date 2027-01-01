@@ -161,6 +161,11 @@ int main(int argc, char** argv) {
     put(list, yes);
     commit();
     check(run("main yes") == 0 && out.find("This change accepts 1 command in advance") != std::string::npos && out.find("sh tools/gen.sh") != std::string::npos, "a change that only accepts:\n" + out);
+    // beside a file that has nothing to do with the build
+    git("checkout -q -b beside");
+    put("src/a.cpp", "int c;\n");
+    commit();
+    check(run("main beside") == 1 && out.find("1 new or changed command.") != std::string::npos && out.find("0 build files") == std::string::npos, "a yes beside a source file:\n" + out);
     check(run("--format github main yes") == 0 && out.find("::warning file=" + list) != std::string::npos, "and on GitHub");
     git("checkout -q main");
     git("merge yes");
