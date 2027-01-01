@@ -47,6 +47,8 @@ How it is kept from doing harm, and `tests/dependencies.cpp` tries each of these
 ## Decisions
 
 - Two values for one thing in `.gitmodules`: git 2.43 takes the last one, and of two sections for the same folder the last in the file. Others may not, so that submodule is not looked into. For CMake, `GIT_REPOSITORY` wins over `URL` wherever it stands, and a word given twice becomes a list (tried with 3.28), which is no address and no version here.
+- `Lexer::wordEnd()` follows the rules for `UNQUOTED` and `LEGACY` in `cmListFileLexer.in.l` of CMake. 2,500 random calls were given to both. What is left: CMake keeps `[a;b]` in one piece, and here it is two words, so more is shown and not less.
+- The readers of JSON and XML gave the same as those of Python for 6,000 random files each, and the reader of git settings the same as git for 6,000. The one for YAML refuses many files and agreed on the others, apart from blanks at the ends of a text. The one for Xcode projects was compared with `openstep-plist`; only numbers above 127 behind a backslash come out in another way.
 - `printable()` takes only whole characters of UTF-8. A longer way to write a line break would otherwise reach the log as it is.
 - `main()` fills in 0, 1 and 2 when they are closed. `/dev/null` is opened for reading, so that a report that goes nowhere is an error and not a clean result.
 - The action empties its folder in `RUNNER_TEMP` first. Another version of it in the same job leaves a program there, and CMake refuses a build folder that belongs to other sources.

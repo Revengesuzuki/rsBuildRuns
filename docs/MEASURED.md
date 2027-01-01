@@ -97,7 +97,7 @@ For 40 versions the result was compared with that of 2.0.0 in a full clone of th
 
 Hosts other than github.com were not tried with real projects, and neither was git in a version older than 2.43 on Linux.
 
-For 3.1.0 the same was done again with both versions: 258 commits of these projects, with 96 dependencies that were fetched and compared. Every one gave the same number of findings with 3.0.0 and 3.1.0. 135 commits without the option gave the same reports in all three formats, and 600 more broken pairs of files brought no crash and no folder that stayed.
+For 3.1.0 the same was done again with both versions: 258 commits of these projects, with 96 dependencies that were fetched and compared. Every one gave the same number of findings with 3.0.0 and 3.1.0. 135 commits without the option gave the same reports in all three formats. All build files of the 20 projects, as if they were new, gave the same number of findings, and in one project several calls with `-DX="a;b"` are written in another way. Beside that, 600 more broken pairs of files brought no crash and no folder that stayed.
 
 ## What it misses
 
