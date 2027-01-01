@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-2.0.0. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. Versions go up in order. 1.0.0, 2.0.0 and 3.0.0 each bring one large thing that somebody who uses the program notices. Fixes, checks and texts get a small number.
+3.0.0. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. Versions go up in order. 1.0.0, 2.0.0 and 3.0.0 each bring one large thing that somebody who uses the program notices. Fixes, checks and texts get a small number.
 
 ## How it goes together
 
@@ -15,7 +15,9 @@ For whoever picks this up next. The README says what the program does, this says
 
 5. `accept.cpp` writes the entry for a finding, and the second `check()` in `check.cpp` sorts out those that the target branch accepts.
 
-6. `folder.cpp` puts the files of a folder in the place of git, as if all of them were new. `when.cpp` says when each command runs.
+6. `dependencies.cpp` fetches two versions of a dependency and gives them to `check()` like any other repository. `Git::online()` is the only place that lets git use the network. `compare()` says which dependencies have another version, from `Extracted::pins`.
+
+7. `folder.cpp` puts the files of a folder in the place of git, as if all of them were new. `when.cpp` says when each command runs.
 
 ## Plan
 
@@ -23,7 +25,16 @@ For whoever picks this up next. The README says what the program does, this says
 
 **2.0.0, saying yes.** A pull request with a command that is fine stayed red until it was merged. Somebody with the right to do so can accept exactly the commands that were shown, without a token for the action, and another command after that turns it red again. Apps that ask for an approval of the whole pull request exist, and package managers for JavaScript keep a list of packages that may run scripts. Nothing was found that does it for single commands of CMake or MSBuild.
 
-**3.0.0, what a new version brings.** When a pull request moves a submodule or a `GIT_TAG`, only that is reported. What the build of that dependency runs now and did not before is the question behind it. It needs the network, which nothing here uses so far. So it has to be asked for, and the address comes from a pull request: only `https`, only known hosts, no password and no prompt, into a folder of its own that is removed, nothing checked out, with a limit for size and time. Sources are a submodule, `GIT_REPOSITORY` with `GIT_TAG`, `gh:` of CPM and the address of an archive on GitHub.
+**3.0.0, what a new version brings.** When a pull request moves a submodule or a `GIT_TAG`, only that was reported. What the build of that dependency runs now and did not before is the question behind it. Before it was written, somebody looked for a maintained tool that does this. The dependency review of GitHub compares versions with known vulnerabilities and licenses. Depdive, from a study of 2022, asks whether the changes in a package of Cargo, npm, PyPI or RubyGems were reviewed. Actions that raise a `GIT_TAG` do not look at what is in it. Nothing was found that lists new build commands of a dependency for CMake or submodules. That was a short search with two queries.
+
+How it is kept from doing harm, and `tests/dependencies.cpp` tries each of these:
+
+- `knownAddress()` takes an address apart and puts it together anew. Whatever is left cannot be an option, another protocol or another host. `plainVersion()` does the same for names.
+- A name is looked up with `ls-remote` first, and then only the id is fetched. When a tag and a branch have the same name and are not the same, CMake and this program could take different ones, so it is not looked into.
+- `Git::forget()` gives git an empty home folder. Otherwise it would read `.netrc`, which can hold a password, and settings that start programs. The settings of the system still count, because Git for Windows keeps its certificates there. What could hurt in them is set on the command line.
+- Commits and trees come first, without any file. Then the build files are fetched by their ids, a few hundred in most projects.
+- `deleteWhenStopped()` blocks the signals before there is another thread and waits for them in one of its own. On Windows a console handler does that. `limit()` calls `putAway()` before it ends the program. After `SIGKILL` the folder stays. In the action it lies in the folder that the runner empties.
+- `http.followRedirects` is off, so a renamed repository counts as gone.
 
 **From 3.1 on.** What is known and does not hold up a large version:
 
@@ -34,6 +45,9 @@ For whoever picks this up next. The README says what the program does, this says
 - Old entries in the list of accepted commands. Nothing says that they are no longer needed.
 - Many commands of a copied project need one entry each.
 - Whole rounds of checks, with new ways to hide a command.
+- `--dependencies`: a renamed repository on the same host could be followed. Short commit ids could be looked up. Repositories of Swift packages and registries of vcpkg have an address and a commit as well. A submodule that only gets another address is not compared.
+- `--dependencies` lists commands for tests and documentation of a dependency beside those that the project really starts. `when.cpp` could sort them.
+- The action has no way to hand over a token, so private dependencies are left out.
 
 ## Decisions
 
