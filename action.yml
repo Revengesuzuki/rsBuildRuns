@@ -19,6 +19,9 @@ inputs:
   report-only:
     description: Set to true to list new commands without failing the step
     default: "false"
+  dependencies:
+    description: Set to true to fetch a submodule or a project that CMake fetches, when the pull request takes another version of it, and to list what its build runs now and did not before
+    default: "false"
   working-directory:
     description: The folder of the repository
     default: "."
@@ -41,6 +44,7 @@ runs:
         RSB_BASE: ${{ inputs.base }}
         RSB_HEAD: ${{ inputs.head }}
         RSB_REPORT_ONLY: ${{ inputs.report-only }}
+        RSB_DEPENDENCIES: ${{ inputs.dependencies }}
       run: |
         # the working directory can hold files of the pull request that look like a repository with settings of its own
         git() { GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none command git -c safe.bareRepository=explicit "$@"; }
@@ -73,6 +77,11 @@ runs:
         fi
         options=(--format github)
         if [ "$RSB_REPORT_ONLY" = true ]; then options+=(--report-only); fi
+        if [ "$RSB_DEPENDENCIES" = true ]; then
+          options+=(--dependencies)
+          # what it fetches lies here for as long as it runs, and the runner empties this folder whatever happens
+          export TMPDIR="$RUNNER_TEMP" TMP="$RUNNER_TEMP" TEMP="$RUNNER_TEMP"
+        fi
         if [ -n "$accepted" ]; then options+=(--accepted "$accepted"); fi
         tool="$RUNNER_TEMP/rsbuildruns/rsbuildruns"
         if [ ! -x "$tool" ]; then tool="$RUNNER_TEMP/rsbuildruns/Release/rsbuildruns"; fi

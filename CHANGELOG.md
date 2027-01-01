@@ -2,6 +2,18 @@
 
 Older versions are described on the [release page](https://github.com/Revengesuzuki/rsBuildRuns/releases).
 
+## 3.0.0, 1 January 2027
+
+When a pull request moves a submodule or a `GIT_TAG`, rsBuildRuns can show what the build of that dependency runs now and did not before. Until now it only said that there is another version.
+
+- `--dependencies`, or `dependencies: true` in the action, fetches both versions and compares their build files. Without it the program uses no network, as before.
+- It reads submodules, `FetchContent`, `ExternalProject`, CPM, and archives that GitHub or GitLab makes of a tag or a commit.
+- New commands in there fail the check. They can be accepted in `.github/rsbuildruns-accepted.txt`, for that dependency, that address and that version.
+- It only goes to github.com, gitlab.com, bitbucket.org and codeberg.org over https, without a password and without your settings of git. Nothing is checked out or started, there is a limit for size and time, and the folder is deleted at the end.
+- What could not be looked into is listed with the reason. JSON has `dependencies`.
+
+Without the option, reports are the same as with 2.0.0.
+
 ## 2.0.0, 1 January 2027
 
 A command that is fine can be accepted. Until now the check stayed red until the pull request was merged.

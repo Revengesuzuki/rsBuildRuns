@@ -39,7 +39,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v2.0.0
+      - uses: Revengesuzuki/rsBuildRuns@v3.0.0
 ```
 
 New commands show up in the job summary and on the changed lines, and the step fails so that somebody looks. GitHub shows no more than ten errors for each step on the lines. With `report-only: true` it lists them and passes, unless a file could not be read. On events other than `pull_request`, set `base` and `head` yourself.
@@ -67,6 +67,36 @@ The yes is for that command in that file, with the same arguments, folder, condi
 Whoever can write to the target branch can accept. If that should take a second person, protect the branch or give the file an owner in `CODEOWNERS`. A file that could not be read still gives exit code 2, whatever is accepted.
 
 On your computer, `rsbuildruns --format accept main...their-branch` prints the entries.
+
+## When a dependency gets a new version
+
+A pull request that moves a submodule or a `GIT_TAG` is often one line long. What the build of that dependency runs is somewhere else. With `dependencies: true` in the action, or `--dependencies` on your computer, rsBuildRuns fetches the old and the new version and compares the two:
+
+```console
+$ rsbuildruns --dependencies main...update-ssl
+CMakeLists.txt:4  FetchContent_Declare, changed
+    GIT_REPOSITORY https://github.com/example/ssl.git GIT_TAG v3.4.1
+  before: GIT_REPOSITORY https://github.com/example/ssl.git GIT_TAG v3.4.0
+
+Inside of ssl  v3.4.0  ->  v3.4.1, from https://github.com/example/ssl:
+  cmake/tables.cmake:12  execute_process, new
+      python3 tools/tables.py --fetch
+
+  1 new or changed command, in 2 build files that changed.
+
+1 new or changed command, 1 of them a download, in 1 build file that changed. 1 new or changed command inside of 1 dependency in another version.
+```
+
+It knows submodules, `GIT_REPOSITORY` with `GIT_TAG` in `FetchContent` and `ExternalProject`, CPM, and archives that GitHub or GitLab makes of a tag or a commit. Commands in there turn the check red like those of the project, and can be accepted in the same way. An entry names the dependency and its address, and counts for the files of that version only.
+
+This is the only part of the program that uses the network, and it is off unless you ask for it. The address and the version come from the pull request, so they are not trusted:
+
+- It only goes to `github.com`, `gitlab.com`, `bitbucket.org` and `codeberg.org`, over `https`, and follows no redirection. So a repository that was renamed is not looked into.
+- Git gets no password, no settings of yours and no way to ask, so private repositories are not looked into either.
+- Nothing that was fetched is checked out or started. It lies in a folder of its own in the temporary folder, which is deleted at the end, also after Ctrl+C. Only when the program is killed the hard way can it stay there.
+- Each dependency may take 150 MB and one minute, all together four minutes, and no more than 20 are looked into.
+
+Your repository and your settings of git stay as they are. A dependency that could not be looked into is listed with the reason. It does not fail the check, so read that list. One that is new has nothing to be compared with. Unpack it and use `--folder`.
 
 ## Before the first build
 
@@ -118,7 +148,7 @@ build/rsbuildruns main...their-branch
 
 With Visual Studio the program is `build\Release\rsbuildruns.exe`, after `cmake --build build --config Release`. Git is only looked for in the folders of `PATH`.
 
-`main...their-branch` starts from the commit where the two went apart, as a pull request does. `rsbuildruns old new` compares two commits as they are. `-C` picks another folder, and `--format json` is for scripts. `--accepted` names a list of accepted commands to use instead of the one in the older commit. With `--folder` git is not needed.
+`main...their-branch` starts from the commit where the two went apart, as a pull request does. `rsbuildruns old new` compares two commits as they are. `-C` picks another folder, and `--format json` is for scripts. `--accepted` names a list of accepted commands to use instead of the one in the older commit. `--dependencies` looks into new versions of dependencies and needs git 2.29. With `--folder` git is not needed.
 
 | Exit code | Meaning |
 |---|---|
@@ -179,7 +209,7 @@ Some things are listed below the findings and do not fail the check:
 - a package source that fewer packages have to come from
 - a project that `FetchContent_Declare` names and that something fetches for the first time
 - file work such as `cmake -E copy` or unpacking an archive, and commands that only moved
-- what it saw but did not look into, such as an updated submodule
+- what it saw but did not look into, such as an updated submodule without `--dependencies`
 
 ## Where it does not
 
@@ -199,7 +229,7 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - An accepted command is tied to the files that the pull request changes. What it takes from the network, from a package or from the computer it runs on can change without a word. So can a script that did not change in the pull request and that the target branch changes later.
 - When the target branch of an open pull request is changed to another one, GitHub keeps the last result and does not run the check again. Add `edited` to the `types` of `pull_request` if that matters to you.
 - A changed script is only noticed when the command names it. What the script itself starts is not followed. Of a program that the build makes and runs, its own source files and those of the libraries in it are listed. What `file(GLOB)` puts into a library is not known here. For a C# project, the files in its folder are taken to be its sources.
-- Commands that come with a NuGet package, a fetched project or a submodule are not read. A `packages.lock.json` that is new is compared with nothing. Another version of the .NET SDK in `global.json` is not mentioned.
+- Commands that come with a NuGet package are not read, and those of a fetched project or a submodule only with `--dependencies`. That goes one level deep: a dependency of a dependency is named and not read. It lists everything that the build files there run, also for tests and documentation that your project may never build. Packages of vcpkg and Swift are not fetched. An archive is taken to hold what the tag has, although its author can leave files out of it. A `packages.lock.json` that is new is compared with nothing. Another version of the .NET SDK in `global.json` is not mentioned.
 - A .NET tool that only a script starts is listed, not counted, because the script is not read.
 - For a command that was there before, only on/off values, numbers and single words are looked at in its condition. If it waits for a file to exist or for a version such as `3.20`, nothing says that it can run now.
 - `find_package`, and `include` of a name that CMake looks up, can run code that is installed on your computer. Only a new folder to look in is reported, and not when it is below `/usr`, `/opt/homebrew` or `/opt/local`. A path that starts with a variable nothing here sets is not reported either.
