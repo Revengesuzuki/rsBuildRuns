@@ -49,7 +49,7 @@ static void put(const fs::path& p, const std::string& text) {
 }
 static std::string git(const fs::path& in, const std::string& args) {
     const fs::path said = top / "git.txt";
-    const std::string c = "git -C \"" + in.string() + "\" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false -c core.autocrlf=false -c protocol.file.allow=always -c advice.detachedHead=false " + args + " > \"" + said.string() + "\" 2>&1";
+    const std::string c = "git -C \"" + in.string() + "\" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false -c core.autocrlf=false -c protocol.file.allow=always -c gc.auto=0 -c maintenance.auto=false -c advice.detachedHead=false " + args + " > \"" + said.string() + "\" 2>&1";
     if (const int code = shell(c)) check(false, "git " + args + " gave " + std::to_string(code) + ": " + get(said));
     std::string o = get(said);
     while (!o.empty() && (o.back() == '\n' || o.back() == '\r')) o.pop_back();
