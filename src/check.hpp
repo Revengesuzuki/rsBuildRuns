@@ -22,5 +22,7 @@ Report check(Source& git, const std::string& from, const std::string& to, ReadCa
 Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::string& accepted, bool dependencies = false);
 // The same inside of a dependency with this name and address. An entry for one of its commands has them in it.
 Report checkWithin(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::string& accepted, const std::string& dependency);
+// What a report says about such a file as long as nobody has read it
+std::string modulesUnread(const std::string& path);
 // The file as it is in this tree, empty when there is none
 std::string acceptedIn(Source& git, const std::string& tree);

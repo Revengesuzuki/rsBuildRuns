@@ -271,7 +271,8 @@ std::vector<Command> gitSettings(const std::string& text) {
                     if (text[i + 1] == '\r' && i + 2 < text.size() && text[i + 2] == '\n') ++i;
                     if (text[++i] == '\n') ++line;
                     else value += text[i] == 'n' ? '\n' : text[i] == 't' ? '\t' : text[i];
-                } else if (text[i] == '"') quoted = !quoted;
+                } else if (text[i] == '\\') {}  // the last sign of the file
+                else if (text[i] == '"') quoted = !quoted;
                 else if (!quoted && (text[i] == '#' || text[i] == ';')) { rest(); break; }
                 else value += text[i];
                 if (quoted || text[i] == '"' || (text[i] != ' ' && text[i] != '\t' && text[i] != '\r')) kept = value.size();

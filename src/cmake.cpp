@@ -53,6 +53,31 @@ struct Lexer {
         while (at(q, '=')) ++q;
         return at(q, '[') ? q - p + 1 : 0;
     }
+    // Where a word without quotes around it ends, the way the lexer of CMake has it: a"b c"d is one, but a"#"d is three. Or p when none starts there.
+    size_t wordEnd(size_t p) const {
+        // $(MAKE), a letter, or a sign behind a backslash
+        auto piece = [&](size_t q) {
+            if (q >= s.size()) return q;
+            if (s[q] == '$' && at(q + 1, '(')) {
+                size_t e = q + 2;
+                while (e < s.size() && (std::isalnum(static_cast<unsigned char>(s[e])) || s[e] == '_')) ++e;
+                if (at(e, ')')) return e + 1;
+            }
+            if (s[q] == '\\') return q + 1 < s.size() && s[q + 1] != '\n' ? q + 2 : q;
+            return std::string_view(" \t\r\n()#\"[=").find(s[q]) == std::string_view::npos ? q + 1 : q;
+        };
+        for (size_t from = p;;) {
+            size_t q = piece(p);
+            if (q == p && p < s.size() && (s[p] == '[' || s[p] == '=')) q = p + 1;
+            else if (q == p && p > from && s[p] == '"') {
+                size_t e = p + 1;
+                for (size_t next; (next = piece(e)) != e || at(e, ' ') || at(e, '\t') || at(e, '[') || at(e, '=');) e = next != e ? next : e + 1;
+                if (at(e, '"')) q = e + 1;
+            }
+            if (q == p) return p;
+            p = q;
+        }
+    }
     std::optional<std::string> bracket(size_t open) {
         const std::string close = "]" + std::string(open - 2, '=') + "]";
         const size_t b = i + open, e = s.find(close, b);
@@ -90,25 +115,16 @@ struct Lexer {
             a.quoted = a.bracket = true;
             a.t = *t;
         } else {
-            bool q = false;
-            while (i < s.size()) {
-                const char ch = s[i];
-                if (!q) {
-                    // $(MAKE) is one word
-                    if (ch == '$' && at(i + 1, '(')) {
-                        size_t e = i + 2;
-                        while (e < s.size() && (std::isalnum(static_cast<unsigned char>(s[e])) || s[e] == '_')) ++e;
-                        if (at(e, ')')) { a.t += s.substr(i, e + 1 - i); i = e + 1; continue; }
-                    }
-                    if (std::isspace(static_cast<unsigned char>(ch)) || ch == '(' || ch == ')' || ch == '#' || ch == ';') break;
-                }
-                if (ch == '\n') ++line;
+            // It can hold several words with a ; between them. Quotes inside of a word do not keep a list together.
+            const size_t end = std::max(wordEnd(i), i + 1);
+            for (; i < end; ++i) {
+                if (s[i] == ';') { if (!a.t.empty()) { c.a.push_back(a); a.t.clear(); } continue; }
+                if (s[i] == '\n') ++line;
                 if (idle(i)) ++i;
-                else if (ch == '\\' && i + 1 < s.size()) a.t += s[i++];
-                else if (ch == '"') q = !q;
-                a.t += s[i++];
+                else if (s[i] == '\\' && i + 1 < end) a.t += s[i++];
+                a.t += s[i];
             }
-            if (q) return fail("a quote that is never closed");
+            if (a.t.empty()) return true;
         }
         c.a.push_back(std::move(a));
         return true;
@@ -141,7 +157,7 @@ struct Lexer {
                 if (i >= s.size()) return fail("a parenthesis that is never closed");
                 const char d = s[i];
                 if (d == '\n') { ++line; ++i; }
-                else if (std::isspace(static_cast<unsigned char>(d)) || d == ';') ++i;
+                else if (d == ' ' || d == '\t' || d == '\r') ++i;
                 else if (d == '#') { if (!comment()) return false; }
                 else if (d == '(') { ++depth; ++i; }
                 else if (d == ')') { --depth; ++i; }
@@ -927,8 +943,14 @@ private:
         if (a.empty()) return;
         Pin p{a[0].t, "", "", c.line + shift};
         const bool cpm = startsWith(c.name, "cpm");
-        std::string plain;  // the version without the v that CPM puts in front
-        auto after = [&](size_t i) { return i + 1 < a.size() && !projectWord(a[i + 1].t) ? a[i + 1].t : std::string(); };
+        std::string plain, archive;  // the version without the v that CPM puts in front, and the address of a URL
+        // A word given twice, or with more than one value behind it: CMake makes a list of them, and nobody takes that for an address or a version here
+        auto more = [](std::string& to, const std::string& one) { if (!one.empty() && one != to) to += (to.empty() ? "" : ";") + one; };
+        auto after = [&](size_t i) {
+            std::string all;
+            for (size_t k = i + 1; k < a.size() && !projectWord(a[k].t) && (k == i + 1 || a[k].t.size() < 4 || a[k].t.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != std::string::npos); ++k) all += (all.empty() ? "" : ";") + a[k].t;
+            return all;
+        };
         if (cpm && (a.size() == 1 || a[0].t == "URI")) {
             // gh:fmtlib/fmt#11.0.0 or gh:nlohmann/json@3.11.3
             std::string all = a.size() == 1 ? a[0].t : a[1].t;
@@ -939,15 +961,18 @@ private:
             p.name = all.substr(all.find_last_of("/:") + 1);
         } else for (size_t i = 0; i < a.size(); ++i) {
             const std::string& w = a[i].t;
-            if (w == "GIT_TAG") p.version = after(i);
+            auto from = [&](const char* host) { if (p.address.empty()) p.line = a[i].line + shift; more(p.address, host + after(i)); };
+            if (w == "GIT_TAG") more(p.version, after(i));
             else if (cpm && w == "VERSION") plain = after(i);
             else if (cpm && w == "NAME") p.name = after(i);
-            else if (!p.address.empty()) continue;
-            else if (w == "GIT_REPOSITORY" || w == "URL") { p.address = after(i); p.line = a[i].line + shift; }
-            else if (w == "GITHUB_REPOSITORY") p.address = "https://github.com/" + after(i);
-            else if (w == "GITLAB_REPOSITORY") p.address = "https://gitlab.com/" + after(i);
-            else if (w == "BITBUCKET_REPOSITORY") p.address = "https://bitbucket.org/" + after(i);
+            else if (w == "GIT_REPOSITORY") from("");
+            else if (w == "URL") { more(archive, after(i)); if (p.address.empty()) p.line = a[i].line + shift; }
+            else if (cpm && w == "GITHUB_REPOSITORY") from("https://github.com/");
+            else if (cpm && w == "GITLAB_REPOSITORY") from("https://gitlab.com/");
+            else if (cpm && w == "BITBUCKET_REPOSITORY") from("https://bitbucket.org/");
         }
+        // git goes first when both are there
+        if (p.address.empty()) p.address = archive;
         if (p.version.empty() && !plain.empty()) p.version = "v" + plain;
         if (!p.address.empty()) out.pins.push_back(std::move(p));
     }

@@ -34,6 +34,8 @@ runs:
       run: |
         # what lies in the workspace comes from the pull request, and CMake looks for itself in the folder it runs in
         cd "$RUNNER_TEMP"
+        # another version of this action in the same job leaves its own program there
+        rm -rf "$RUNNER_TEMP/rsbuildruns"
         if bash "$GITHUB_ACTION_PATH/tools/fetch.sh" "$RUNNER_TEMP/rsbuildruns"; then exit 0; fi
         cmake -S "$GITHUB_ACTION_PATH" -B "$RUNNER_TEMP/rsbuildruns" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
         cmake --build "$RUNNER_TEMP/rsbuildruns" --config Release -j2

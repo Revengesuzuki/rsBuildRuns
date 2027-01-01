@@ -75,7 +75,7 @@ struct Plist {
                 else if (c == 't') o += '\t';
                 else if (c == 'r') o += '\r';
                 else if (c == 'a' || c == 'b' || c == 'f' || c == 'v') o += ' ';
-                else if (c == 'U' || c == 'u') {
+                else if (c == 'U') {  // a small u is a plain letter
                     unsigned long u = 0;
                     int k = 0;
                     for (; k < 4 && i < s.size() && std::isxdigit(static_cast<unsigned char>(s[i])); ++k, ++i)
