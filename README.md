@@ -277,7 +277,7 @@ Those are plain changes. The same file has a list of 2,867 ways to hide a comman
 
 [docs/MEASURED.md](docs/MEASURED.md) has all groups, what was wrong in them, and which of the ways were tried with the real tools first.
 
-The tests pass on Linux, Windows and macOS. The measurements were made on Linux. In [rsBuildRuns-example](https://github.com/Revengesuzuki/rsBuildRuns-example) the action runs on all three systems. With 0.25.1 it compiled the program there, and with 0.25.2 it fetched the finished one from the release page. That is enough for Windows projects too, because the files are read and never built.
+The tests pass on Linux, Windows and macOS. The measurements were made on Linux. The action ran on all three systems in a separate repository. With 0.25.1 it compiled the program there, and with 0.25.2 it fetched the finished one from the release page. That is enough for Windows projects too, because the files are read and never built.
 
 ## Why build files
 
