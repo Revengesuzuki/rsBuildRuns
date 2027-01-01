@@ -17,6 +17,7 @@
 #else
 #include <csignal>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <cerrno>
@@ -109,8 +110,9 @@ static HANDLE together() {
 }
 
 struct Git::Child {
-    HANDLE process = nullptr, in = nullptr, out = nullptr;
-    Child(const std::filesystem::path& program, const std::vector<std::string>& args) {
+    HANDLE process = nullptr, in = nullptr, out = nullptr, own = nullptr;
+    // apart: what it says about errors goes nowhere, and stop() ends it with everything it started
+    Child(const std::filesystem::path& program, const std::vector<std::string>& args, bool apart = false) {
         std::wstring line;
         for (auto& a : args) line += (line.empty() ? L"" : L" ") + quoted(wide(a));
         SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
@@ -123,14 +125,17 @@ struct Git::Child {
         si.dwFlags = STARTF_USESTDHANDLES;
         si.hStdInput = inRead;
         si.hStdOutput = outWrite;
-        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        const HANDLE nowhere = apart ? CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr) : nullptr;
+        si.hStdError = apart ? nowhere : GetStdHandle(STD_ERROR_HANDLE);
         PROCESS_INFORMATION pi{};
         const BOOL ok = CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi);
         CloseHandle(inRead);
         CloseHandle(outWrite);
+        if (nowhere && nowhere != INVALID_HANDLE_VALUE) CloseHandle(nowhere);
         if (!ok) { CloseHandle(in); CloseHandle(out); throw GitError("cannot start git, is it installed?"); }
         // before it runs, since the git.exe in PATH starts another one
         if (together()) AssignProcessToJobObject(together(), pi.hProcess);
+        if (apart && (own = CreateJobObjectW(nullptr, nullptr)) != nullptr) AssignProcessToJobObject(own, pi.hProcess);
         ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
         process = pi.hProcess;
@@ -143,8 +148,18 @@ struct Git::Child {
         DWORD put = 0;
         return WriteFile(in, s.data(), static_cast<DWORD>(s.size()), &put, nullptr) && put == s.size();
     }
+    // Is there something to read, or the end of it, within this time?
+    bool ready(int ms) {
+        DWORD there = 0;
+        if (!PeekNamedPipe(out, nullptr, 0, nullptr, &there, nullptr) || there) return true;
+        Sleep(static_cast<DWORD>(ms));
+        return false;
+    }
+    void shut() { if (in) { CloseHandle(in); in = nullptr; } }
+    bool ended(int ms) { return !process || WaitForSingleObject(process, static_cast<DWORD>(ms)) == WAIT_OBJECT_0; }
+    void stop() { if (own) TerminateJobObject(own, 1); if (process) TerminateProcess(process, 1); }
     int finish() {
-        if (in) { CloseHandle(in); in = nullptr; }
+        shut();
         if (!process) return -1;
         WaitForSingleObject(process, INFINITE);
         DWORD code = 1;
@@ -152,6 +167,7 @@ struct Git::Child {
         CloseHandle(process);
         CloseHandle(out);
         process = nullptr;
+        if (own) { TerminateJobObject(own, 1); CloseHandle(own); own = nullptr; }
         return static_cast<int>(code);
     }
     ~Child() { finish(); }
@@ -160,7 +176,9 @@ struct Git::Child {
 struct Git::Child {
     pid_t pid = -1;
     int in = -1, out = -1;
-    Child(const std::filesystem::path& program, const std::vector<std::string>& args) {
+    bool apart;
+    // apart: what it says about errors goes nowhere, and stop() ends it with everything it started
+    Child(const std::filesystem::path& program, const std::vector<std::string>& args, bool apart = false) : apart(apart) {
         int a[2], b[2];
         if (pipe(a) != 0) throw GitError("cannot create a pipe");
         if (pipe(b) != 0) { close(a[0]); close(a[1]); throw GitError("cannot create a pipe"); }
@@ -177,12 +195,21 @@ struct Git::Child {
             prctl(PR_SET_PDEATHSIG, SIGKILL);
             if (getppid() != self) _exit(127);
 #endif
+            // this program may wait for them in a thread of its own
+            sigset_t none;
+            sigemptyset(&none);
+            sigprocmask(SIG_SETMASK, &none, nullptr);
+            if (apart) {
+                setpgid(0, 0);
+                if (const int nowhere = open("/dev/null", O_WRONLY); nowhere >= 0) { dup2(nowhere, 2); close(nowhere); }
+            }
             dup2(a[0], 0);
             dup2(b[1], 1);
             for (int fd : {a[0], a[1], b[0], b[1]}) close(fd);
             execv(program.c_str(), argv.data());
             _exit(127);
         }
+        if (apart && pid > 0) setpgid(pid, pid);  // whoever comes first
         close(a[0]);
         close(b[1]);
         in = a[1];
@@ -208,9 +235,25 @@ struct Git::Child {
         }
         return true;
     }
+    // Is there something to read, or the end of it, within this time?
+    bool ready(int ms) {
+        pollfd p{out, POLLIN, 0};
+        return poll(&p, 1, ms) > 0;
+    }
+    void shut() { if (in >= 0) { close(in); in = -1; } }
+    // It stays to be waited for, so its number cannot belong to another one yet
+    bool ended(int ms) {
+        siginfo_t s{};
+        if (pid < 0 || (waitid(P_PID, static_cast<id_t>(pid), &s, WEXITED | WNOHANG | WNOWAIT) == 0 && s.si_pid == pid)) return true;
+        poll(nullptr, 0, ms);
+        return false;
+    }
+    void stop() { if (pid > 0) kill(apart ? -pid : pid, SIGKILL); }
     int finish() {
-        if (in >= 0) { close(in); in = -1; }
+        shut();
         if (pid < 0) return -1;
+        // what it started and left behind goes as well
+        if (apart && ended(0)) stop();
         close(out);
         int st = 0;
         while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
@@ -227,6 +270,77 @@ static void setEnv(const char* name, const char* value) {
 #else
     setenv(name, value, 1);
 #endif
+}
+
+static void unsetEnv(const char* name) {
+#ifdef _WIN32
+    _putenv_s(name, "");
+#else
+    unsetenv(name);
+#endif
+}
+
+std::mutex Git::lock;
+Git::Child* Git::running = nullptr;
+
+void Git::forget(const std::string& home) {
+    // .gitconfig, .config/git, .netrc and the keys of ssh are looked for there
+    for (auto* n : {"HOME", "USERPROFILE", "XDG_CONFIG_HOME"}) setEnv(n, home.c_str());
+    // each of these changes where git reads and writes, or hands it settings
+    for (auto* n : {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_TEMPLATE_DIR",
+             "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_SSL_NO_VERIFY", "GIT_ASKPASS", "SSH_ASKPASS", "GIT_TRACE", "GIT_TRACE_CURL", "GIT_TRACE_PACKET", "GIT_TRACE_PACKFILE", "GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"}) unsetEnv(n);
+    setEnv("GIT_TERMINAL_PROMPT", "0");
+    setEnv("GCM_INTERACTIVE", "never");
+}
+
+std::unique_lock<std::mutex> Git::stopOnline() {
+    std::unique_lock<std::mutex> l(lock);
+    if (running) running->stop();
+#ifdef _WIN32
+    // the one that reads objects has files open, and those could not be deleted
+    if (together()) TerminateJobObject(together(), 1);
+#endif
+    return l;
+}
+
+Git::Said Git::online(const std::string& dir, const std::vector<std::string>& args, const std::string& input, const std::string& protocol, const std::function<bool()>& go) {
+    std::vector<std::string> all{"git", "--no-pager"};
+    for (auto* s : {"core.fsmonitor=false", "core.hooksPath=/dev/null", "core.askPass=", "credential.helper=", "credential.interactive=false", "gc.auto=0", "maintenance.auto=false", "init.defaultBranch=none",
+             "http.sslVerify=true", "http.followRedirects=false", "http.extraHeader=", "http.saveCookies=false", "http.lowSpeedLimit=1000", "http.lowSpeedTime=20", "transfer.bundleURI=false",
+             "fetch.recurseSubmodules=false", "fetch.writeCommitGraph=false", "fetch.negotiationAlgorithm=noop"}) { all.push_back("-c"); all.push_back(s); }
+    all.insert(all.end(), {"-C", dir});
+    all.insert(all.end(), args.begin(), args.end());
+    const std::filesystem::path program = findGit();
+    std::unique_ptr<Child> c;
+    {
+        const std::lock_guard<std::mutex> l(lock);
+        setEnv("GIT_ALLOW_PROTOCOL", protocol.c_str());
+        setEnv("GIT_OPTIONAL_LOCKS", "0");
+        setEnv("NoDefaultCurrentDirectoryInExePath", "1");
+        try { c = std::make_unique<Child>(program, all, true); } catch (...) { setEnv("GIT_ALLOW_PROTOCOL", "none"); throw; }
+        setEnv("GIT_ALLOW_PROTOCOL", "none");
+        running = c.get();
+    }
+    Said said;
+    bool stopped = false;
+    auto look = [&] { if (!stopped && (!go() || said.text.size() > (16u << 20))) { c->stop(); stopped = true; } };
+    if (!input.empty()) c->write(input);
+    c->shut();
+    char b[65536];
+    for (;;) {
+        look();
+        if (!c->ready(50)) continue;
+        const size_t n = c->read(b, sizeof b);
+        if (!n) break;
+        said.text.append(b, n);
+    }
+    while (!c->ended(50)) look();
+    look();
+    const std::lock_guard<std::mutex> l(lock);
+    running = nullptr;
+    said.code = c->finish();
+    if (stopped) said.code = -1;
+    return said;
 }
 
 Git::Git(std::string d) : dir(std::move(d)), program(findGit()) {
@@ -323,6 +437,26 @@ std::vector<Git::Entry> Git::list(const std::string& tree, const std::string& pa
         i = e + 1;
     }
     return out;
+}
+
+std::vector<std::pair<std::string, std::string>> Git::settings(const std::string& id) {
+    int code = 0;
+    const std::string o = run({"config", "--blob=" + id, "--no-includes", "-z", "--list"}, code);
+    if (code) throw GitError("git could not read " + id + " as settings");
+    std::vector<std::pair<std::string, std::string>> out;
+    for (size_t i = 0; i < o.size();) {
+        const size_t e = std::min(o.find('\0', i), o.size()), line = std::min(o.find('\n', i), e);
+        out.emplace_back(o.substr(i, line - i), line < e ? o.substr(line + 1, e - line - 1) : "");
+        i = e + 1;
+    }
+    return out;
+}
+
+std::string Git::origin() {
+    int code = 0;
+    std::string o = run({"config", "--get", "remote.origin.url"}, code);
+    while (!o.empty() && (o.back() == '\n' || o.back() == '\r')) o.pop_back();
+    return code ? "" : o;
 }
 
 // What git answers, more of it at once than was asked for. A header would need a call of the system for each letter.

@@ -15,6 +15,7 @@
 
 #include "accept.hpp"
 #include "check.hpp"
+#include "dependencies.hpp"
 #include "folder.hpp"
 #include "limits.hpp"
 #include "report.hpp"
@@ -44,6 +45,10 @@ static const char* const usage =
     "                    what to add to .github/rsbuildruns-accepted.txt on the\n"
     "                    branch of <old> when the commands are fine\n"
     "  --accepted <file> what is accepted, instead of that file in <old>\n"
+    "  --dependencies    fetch the old and the new version of a submodule or a project\n"
+    "                    that CMake fetches, when <new> takes another one, and list what\n"
+    "                    its build runs now and did not before. Only from github.com,\n"
+    "                    gitlab.com, bitbucket.org and codeberg.org\n"
     "  --report-only     exit with 0 when there are new commands\n"
     "  --version, --help\n"
     "\n"
@@ -80,7 +85,7 @@ static std::vector<std::string> arguments(int argc, char** argv) {
 }
 
 // What is accepted comes from the side that a change goes to: a file that was taken from there, or the first of the two commits
-static Report compared(const std::string& dir, const std::vector<std::string>& revs, bool fork, const std::string& accepted) {
+static Report compared(const std::string& dir, const std::vector<std::string>& revs, bool fork, const std::string& accepted, bool dependencies) {
     Git git(dir);
     std::string yes;
     if (accepted.empty()) yes = acceptedIn(git, git.tree(revs[0]));
@@ -94,7 +99,12 @@ static Report compared(const std::string& dir, const std::vector<std::string>& r
     const std::string to = git.tree(revs[1]);
     const std::string from = git.tree(fork ? git.mergeBase(revs[0], revs[1]) : revs[0]);
     ReadCache cache;
-    return check(git, from, to, cache, yes);
+    Report r = check(git, from, to, cache, yes, dependencies);
+    if (dependencies) {
+        findModules(git, from, to, r);
+        lookInto(r, yes);
+    }
+    return r;
 }
 
 int main(int argc, char** argv) {
@@ -103,7 +113,7 @@ int main(int argc, char** argv) {
 #endif
     const std::vector<std::string> given = arguments(argc, argv);
     std::string dir = ".", format = "text", folder, accepted;
-    bool reportOnly = false;
+    bool reportOnly = false, dependencies = false;
     std::vector<std::string> revs;
     auto wrong = [](const std::string& why) {
         std::cerr << "rsbuildruns: " << printable(why) << "\n\n" << usage;
@@ -117,6 +127,7 @@ int main(int argc, char** argv) {
             if (++i >= given.size() || given[i].empty()) return wrong(a + " needs a value");
             (a == "-C" ? dir : a == "--format" ? format : a == "--folder" ? folder : accepted) = given[i];
         } else if (a == "--report-only") reportOnly = true;
+        else if (a == "--dependencies") dependencies = true;
         else if (startsWith(a, "-") || a.empty()) return wrong("unknown option '" + a + "'");
         else revs.push_back(a);
     }
@@ -124,6 +135,7 @@ int main(int argc, char** argv) {
     if (!folder.empty() && !revs.empty()) return wrong("--folder looks at the files as they lie there, so it takes no commits");
     if (!folder.empty() && (format == "github" || format == "accept")) return wrong("--folder has the formats text and json");
     if (!folder.empty() && !accepted.empty()) return wrong("--accepted is for two commits");
+    if (!folder.empty() && dependencies) return wrong("--dependencies is for two commits");
     bool fork = false;
     if (revs.size() == 1)
         if (const size_t dots = revs[0].find("..."); dots != std::string::npos && dots && dots + 3 < revs[0].size()) {
@@ -133,9 +145,11 @@ int main(int argc, char** argv) {
     if (revs.size() != 2 && folder.empty()) return wrong("give two commits");
 
     try {
+        // before there is another thread
+        if (dependencies) deleteWhenStopped();
         // the largest projects that were measured take seconds
         limit(std::chrono::minutes(10), 4096);
-        const Report r = folder.empty() ? compared(dir, revs, fork, accepted) : checkFolder(folder);
+        const Report r = folder.empty() ? compared(dir, revs, fork, accepted, dependencies) : checkFolder(folder);
         const std::string said = format == "json" ? asJson(r) : format == "github" ? asGithub(r, token(), reportOnly) : format == "accept" ? asEntries(r) : asText(r);
         const std::string page = format == "github" ? asMarkdown(r) : "";
         unlimited();
@@ -144,7 +158,7 @@ int main(int argc, char** argv) {
             if (const char* f = std::getenv("GITHUB_STEP_SUMMARY"); f && *f) std::ofstream(f, std::ios::app | std::ios::binary) << page;
         if (!std::cout) { std::cerr << "rsbuildruns: could not write the report\n"; return 2; }
         const int code = r.exitCode();
-        if (code == 1 && reportOnly) return r.unread.empty() ? 0 : 2;
+        if (code == 1 && reportOnly) return r.incomplete() ? 2 : 0;
         return code;
     } catch (const std::exception& e) {
         std::cerr << "rsbuildruns: " << printable(e.what()) << "\n";

@@ -40,6 +40,9 @@ static size_t taken() {
 }
 
 static std::atomic<bool> finished{false};
+static std::atomic<void (*)()> last{nullptr};
+
+void beforeTheEnd(void (*what)()) { last = what; }
 
 void limit(std::chrono::seconds time, size_t megabytes) {
     std::thread([=] {
@@ -53,6 +56,7 @@ void limit(std::chrono::seconds time, size_t megabytes) {
             const std::string most = late ? std::to_string(time.count()) + " seconds" : std::to_string(megabytes) + " MB of memory";
             std::fprintf(stderr, "rsbuildruns: this takes more than %s, so nothing was checked\n", most.c_str());
             std::fflush(stderr);
+            if (const auto what = last.load()) what();
             std::_Exit(2);
         }
     }).detach();
