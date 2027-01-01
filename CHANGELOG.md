@@ -4,7 +4,12 @@ Older versions are described on the [release page](https://github.com/Revengesuz
 
 ## 3.1.0, 1 January 2027
 
-Only corrections. There is no new option.
+Only corrections. There is no new option. The first one matters most: a pull request could use it to hide a command.
+
+In CMake files:
+
+- After a semicolon in a plain word, `[[` was taken for the start of a text in brackets. CMake does not do that, so in `set(X a;[[)` everything up to the next `]]` ran and was not listed.
+- `COMMENT a"b;COMMAND;sh;x.sh"` and `COMMENT a"#"COMMAND sh x.sh` have a command in them for CMake, and were taken for a comment. Words are taken apart the way CMake does it now.
 
 With `--dependencies`:
 
@@ -17,11 +22,12 @@ Everywhere:
 
 - Bytes that are no character in UTF-8, such as a longer way to write a line break, went into the report as they were. They are spelled out like other hidden signs, and so are a few more signs that nobody can see.
 - Started with a closed standard input, the program could not read the files and ended with exit code 2. Started with `SIGCHLD` ignored, `--dependencies` would wait until its time was up.
+- In a project of Xcode, `\u0062` is no `b`, only `\U0062` is. A backslash at the very end of a settings file of git is no part of the value.
 - A failure to write the job summary is mentioned in the log.
 - A change that adds entries to the list of accepted commands beside a source file was reported "in 0 build files".
 - Two versions of the action in one job: when the second had to compile, CMake refused the folder of the first.
 
-Findings in other projects are the same as with 3.0.0.
+In 20 public projects, read from the first file to the last, the findings are the same as with 3.0.0. In one of them, `-DX="a;b"` is shown as `-DX="a b"` now, as CMake hands it on. An accepted command of that kind needs a new entry.
 
 ## 3.0.0, 1 January 2027
 
