@@ -2,6 +2,27 @@
 
 Older versions are described on the [release page](https://github.com/Revengesuzuki/rsBuildRuns/releases).
 
+## 3.1.0, 1 January 2027
+
+Only corrections. There is no new option.
+
+With `--dependencies`:
+
+- Of a `GIT_REPOSITORY` and a `URL` in the same call, the first was looked into. CMake takes the one from git, so a harmless address in front could hide the other.
+- When CMake or `.gitmodules` is told two addresses or versions, or two sections are for the same folder, one of them was picked. It is listed as not looked into now.
+- The report said that `.gitmodules` was not read when it was.
+- When the folder for it could not be set up, a part of it stayed behind.
+
+Everywhere:
+
+- Bytes that are no character in UTF-8, such as a longer way to write a line break, went into the report as they were. They are spelled out like other hidden signs, and so are a few more signs that nobody can see.
+- Started with a closed standard input, the program could not read the files and ended with exit code 2. Started with `SIGCHLD` ignored, `--dependencies` would wait until its time was up.
+- A failure to write the job summary is mentioned in the log.
+- A change that adds entries to the list of accepted commands beside a source file was reported "in 0 build files".
+- Two versions of the action in one job: when the second had to compile, CMake refused the folder of the first.
+
+Findings in other projects are the same as with 3.0.0.
+
 ## 3.0.0, 1 January 2027
 
 When a pull request moves a submodule or a `GIT_TAG`, rsBuildRuns can show what the build of that dependency runs now and did not before. Until now it only said that there is another version.

@@ -39,12 +39,12 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v3.0.0
+      - uses: Revengesuzuki/rsBuildRuns@v3.1.0
 ```
 
 New commands show up in the job summary and on the changed lines, and the step fails so that somebody looks. GitHub shows no more than ten errors for each step on the lines. With `report-only: true` it lists them and passes, unless a file could not be read. On events other than `pull_request`, set `base` and `head` yourself.
 
-The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it can download a finished program and check it against the SHA-256 in `downloads.txt`. When it cannot be fetched or is another file, the action compiles the program, which takes about half a minute on Ubuntu. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
+The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it can download a finished program and check it against the SHA-256 in `downloads.txt`. When it cannot be fetched or is another file, the action compiles the program, which takes up to a minute on Ubuntu. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
 
 ## When the command is fine
 
@@ -96,7 +96,7 @@ This is the only part of the program that uses the network, and it is off unless
 - Nothing that was fetched is checked out or started. It lies in a folder of its own in the temporary folder, which is deleted at the end, also after Ctrl+C. Only when the program is killed the hard way can it stay there.
 - Each dependency may take 150 MB and one minute, all together four minutes, and no more than 20 are looked into.
 
-Your repository and your settings of git stay as they are. A dependency that could not be looked into is listed with the reason. It does not fail the check, so read that list. One that is new has nothing to be compared with. Unpack it and use `--folder`.
+Your repository and your settings of git stay as they are. A dependency that could not be looked into is listed with the reason, also when `.gitmodules` or CMake is told two addresses or versions for it. It does not fail the check, so read that list. One that is new has nothing to be compared with. Unpack it and use `--folder`.
 
 ## Before the first build
 
@@ -225,6 +225,10 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - Values are followed through functions, loops, properties and item lists, but not through everything a task or a command can do with them. Where that ends, a new value in another file can go unseen.
 - When the word for an operation or a part of a name comes from a variable with more than seven different values, the first five and the last two are tried. A path or the name of a setting that is put together from variables is tried in up to 200 ways.
 - A second copy of a command that is already in the same file is not reported.
+- A script that `configure_file()` makes from a template is not read with its variables filled in.
+- Some tasks of MSBuild work out a new value from what they are given, and a project can hand values back to the `MSBuild` task of another one. Only the usual ones are followed.
+- `--dependencies` needs the whole commit id, the tag or the branch. The start of an id, and a submodule that only gets another address, are named and not looked into.
+- Each command needs an entry of its own in the list of accepted ones. Nothing says when an entry is no longer needed.
 - `--folder` says when something runs as far as the files tell. Whether a condition holds is not worked out, and a command under "only when somebody asks" can still run when something asks for it in a way that is not read here. A `.cmake` script that no `include` names is listed with the command that starts it, or with the configuration when only a variable or a preset names it. The `.suo` file in which Visual Studio keeps the state of a solution can start code when the solution is opened. It is named and not read. When `.git` is a file that names a repository outside of the folder, as in a working tree or a submodule, the settings and hooks there are not read, and the report says so.
 - An accepted command is tied to the files that the pull request changes. What it takes from the network, from a package or from the computer it runs on can change without a word. So can a script that did not change in the pull request and that the target branch changes later.
 - When the target branch of an open pull request is changed to another one, GitHub keeps the last result and does not run the check again. Add `edited` to the `types` of `pull_request` if that matters to you.
