@@ -53,6 +53,31 @@ struct Lexer {
         while (at(q, '=')) ++q;
         return at(q, '[') ? q - p + 1 : 0;
     }
+    // Where a word without quotes around it ends, the way the lexer of CMake has it: a"b c"d is one, but a"#"d is three. Or p when none starts there.
+    size_t wordEnd(size_t p) const {
+        // $(MAKE), a letter, or a sign behind a backslash
+        auto piece = [&](size_t q) {
+            if (q >= s.size()) return q;
+            if (s[q] == '$' && at(q + 1, '(')) {
+                size_t e = q + 2;
+                while (e < s.size() && (std::isalnum(static_cast<unsigned char>(s[e])) || s[e] == '_')) ++e;
+                if (at(e, ')')) return e + 1;
+            }
+            if (s[q] == '\\') return q + 1 < s.size() && s[q + 1] != '\n' ? q + 2 : q;
+            return std::string_view(" \t\r\n()#\"[=").find(s[q]) == std::string_view::npos ? q + 1 : q;
+        };
+        for (size_t from = p;;) {
+            size_t q = piece(p);
+            if (q == p && p < s.size() && (s[p] == '[' || s[p] == '=')) q = p + 1;
+            else if (q == p && p > from && s[p] == '"') {
+                size_t e = p + 1;
+                for (size_t next; (next = piece(e)) != e || at(e, ' ') || at(e, '\t') || at(e, '[') || at(e, '=');) e = next != e ? next : e + 1;
+                if (at(e, '"')) q = e + 1;
+            }
+            if (q == p) return p;
+            p = q;
+        }
+    }
     std::optional<std::string> bracket(size_t open) {
         const std::string close = "]" + std::string(open - 2, '=') + "]";
         const size_t b = i + open, e = s.find(close, b);
@@ -90,25 +115,16 @@ struct Lexer {
             a.quoted = a.bracket = true;
             a.t = *t;
         } else {
-            bool q = false;
-            while (i < s.size()) {
-                const char ch = s[i];
-                if (!q) {
-                    // $(MAKE) is one word
-                    if (ch == '$' && at(i + 1, '(')) {
-                        size_t e = i + 2;
-                        while (e < s.size() && (std::isalnum(static_cast<unsigned char>(s[e])) || s[e] == '_')) ++e;
-                        if (at(e, ')')) { a.t += s.substr(i, e + 1 - i); i = e + 1; continue; }
-                    }
-                    if (std::isspace(static_cast<unsigned char>(ch)) || ch == '(' || ch == ')' || ch == '#' || ch == ';') break;
-                }
-                if (ch == '\n') ++line;
+            // It can hold several words with a ; between them. Quotes inside of a word do not keep a list together.
+            const size_t end = std::max(wordEnd(i), i + 1);
+            for (; i < end; ++i) {
+                if (s[i] == ';') { if (!a.t.empty()) { c.a.push_back(a); a.t.clear(); } continue; }
+                if (s[i] == '\n') ++line;
                 if (idle(i)) ++i;
-                else if (ch == '\\' && i + 1 < s.size()) a.t += s[i++];
-                else if (ch == '"') q = !q;
-                a.t += s[i++];
+                else if (s[i] == '\\' && i + 1 < end) a.t += s[i++];
+                a.t += s[i];
             }
-            if (q) return fail("a quote that is never closed");
+            if (a.t.empty()) return true;
         }
         c.a.push_back(std::move(a));
         return true;
@@ -141,7 +157,7 @@ struct Lexer {
                 if (i >= s.size()) return fail("a parenthesis that is never closed");
                 const char d = s[i];
                 if (d == '\n') { ++line; ++i; }
-                else if (std::isspace(static_cast<unsigned char>(d)) || d == ';') ++i;
+                else if (d == ' ' || d == '\t' || d == '\r') ++i;
                 else if (d == '#') { if (!comment()) return false; }
                 else if (d == '(') { ++depth; ++i; }
                 else if (d == ')') { --depth; ++i; }
