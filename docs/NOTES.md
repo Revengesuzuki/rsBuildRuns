@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-3.0.0. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. Versions go up in order. 1.0.0, 2.0.0 and 3.0.0 each bring one large thing that somebody who uses the program notices. Fixes, checks and texts get a small number.
+3.1.0. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. Versions go up in order. 1.0.0, 2.0.0 and 3.0.0 each bring one large thing that somebody who uses the program notices. Fixes, checks and texts get a small number.
 
 ## How it goes together
 
@@ -36,21 +36,20 @@ How it is kept from doing harm, and `tests/dependencies.cpp` tries each of these
 - `deleteWhenStopped()` blocks the signals before there is another thread and waits for them in one of its own. On Windows a console handler does that. `limit()` calls `putAway()` before it ends the program. After `SIGKILL` the folder stays. In the action it lies in the folder that the runner empties.
 - `http.followRedirects` is off, so a renamed repository counts as gone.
 
-**From 3.1 on.** What is known and does not hold up a large version:
+**3.1.0, the last one with a list.** All source files were read once from the first line to the last, and every fault found got a test that fails with 3.0.0. No feature is planned after this. What is known and stays as it is:
 
 - Scripts made by `configure_file()` are not read, so a variable in the template is not followed.
 - Other tasks of MSBuild that work something out of what they are given, and projects that give something back to the `MSBuild` task of another one.
-- A folder that is reached over several steps when only one in the middle is new.
-- A new entry beside other changes is reported as a command "in 0 build files that changed".
-- Old entries in the list of accepted commands. Nothing says that they are no longer needed.
-- Many commands of a copied project need one entry each.
-- Whole rounds of checks, with new ways to hide a command.
-- `--dependencies`: a renamed repository on the same host could be followed. Short commit ids could be looked up. Repositories of Swift packages and registries of vcpkg have an address and a commit as well. A submodule that only gets another address is not compared.
-- `--dependencies` lists commands for tests and documentation of a dependency beside those that the project really starts. `when.cpp` could sort them.
-- The action has no way to hand over a token, so private dependencies are left out.
+- Nothing says that an old entry in the list of accepted commands is no longer needed, and many commands of a copied project need one entry each.
+- `--dependencies`: a renamed repository counts as gone, the start of a commit id is not looked up, and Swift packages, registries of vcpkg and a submodule that only gets another address are not compared. Commands for the tests and documentation of a dependency stand beside those that the project really starts. Private dependencies are left out, since the action has no way to hand over a token.
+- A command in a folder that was there but could not be reached, and now can, is listed and not counted, over any number of steps. `gates` and `callers()` see it.
 
 ## Decisions
 
+- Two values for one thing in `.gitmodules`: git 2.43 takes the last one, and of two sections for the same folder the last in the file. Others may not, so that submodule is not looked into. For CMake, `GIT_REPOSITORY` wins over `URL` wherever it stands, and a word given twice becomes a list (tried with 3.28), which is no address and no version here.
+- `printable()` takes only whole characters of UTF-8. A longer way to write a line break would otherwise reach the log as it is.
+- `main()` fills in 0, 1 and 2 when they are closed. `/dev/null` is opened for reading, so that a report that goes nowhere is an error and not a clean result.
+- The action empties its folder in `RUNNER_TEMP` first. Another version of it in the same job leaves a program there, and CMake refuses a build folder that belongs to other sources.
 - Accepted commands stand in a file of the target branch, because that is what somebody without the right to merge cannot change, and git shows it without a token. A comment or a label would need one to find out who wrote it. A variable of the repository may not reach a pull request from a fork, and nothing in git shows who set it.
 - An entry has all of the text and a digest. The digest alone would let somebody add a harmless description to it. The text alone is not enough, since `printable()` writes a hidden sign like the letters `\u202E`.
 - The digest covers every file of the change that is no source, picture or `.md`, and not only those that the command names. `npm ci` names nothing, and a script starts others. Sources are added when the command may start what the build makes.
