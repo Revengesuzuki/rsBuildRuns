@@ -23,13 +23,14 @@ For whoever picks this up next. The README says what the program does, this says
 
 **2.0.0, saying yes.** A pull request with a command that is fine stayed red until it was merged. Somebody with the right to do so can accept exactly the commands that were shown, without a token for the action, and another command after that turns it red again. Apps that ask for an approval of the whole pull request exist, and package managers for JavaScript keep a list of packages that may run scripts. Nothing was found that does it for single commands of CMake or MSBuild.
 
-**3.0.0, what a new version brings.** When a pull request moves a submodule or a `GIT_TAG`, only that is reported. What the build of that dependency runs now and did not before is the question behind it.
+**3.0.0, what a new version brings.** When a pull request moves a submodule or a `GIT_TAG`, only that is reported. What the build of that dependency runs now and did not before is the question behind it. It needs the network, which nothing here uses so far. So it has to be asked for, and the address comes from a pull request: only `https`, only known hosts, no password and no prompt, into a folder of its own that is removed, nothing checked out, with a limit for size and time. Sources are a submodule, `GIT_REPOSITORY` with `GIT_TAG`, `gh:` of CPM and the address of an archive on GitHub.
 
 **From 3.1 on.** What is known and does not hold up a large version:
 
 - Scripts made by `configure_file()` are not read, so a variable in the template is not followed.
 - Other tasks of MSBuild that work something out of what they are given, and projects that give something back to the `MSBuild` task of another one.
 - A folder that is reached over several steps when only one in the middle is new.
+- A new entry beside other changes is reported as a command "in 0 build files that changed".
 - Old entries in the list of accepted commands. Nothing says that they are no longer needed.
 - Many commands of a copied project need one entry each.
 - Whole rounds of checks, with new ways to hide a command.
