@@ -80,6 +80,13 @@ static std::map<std::string, std::string> all(const fs::path& p) {
     for (auto& e : fs::recursive_directory_iterator(p)) out[e.path().string()] = e.is_regular_file() ? get(e.path()) : "";
     return out;
 }
+// The first thing that differs, for the message
+static std::string other(const std::map<std::string, std::string>& was, const fs::path& p) {
+    const auto now = all(p);
+    for (auto& [n, text] : was) if (!now.count(n)) return " (gone: " + n + ")"; else if (now.at(n) != text) return " (changed: " + n + ")";
+    for (auto& [n, text] : now) if (!was.count(n)) return " (new: " + n + ")";
+    return "";
+}
 static bool nothingLeft() { return fs::is_empty(top / "tmp"); }
 
 static Way way() {
@@ -88,13 +95,19 @@ static Way way() {
     w.to = [](const std::string& known) { return "file://" + std::string(top.generic_string()[0] == '/' ? "" : "/") + (top / "hosts").generic_string() + known.substr(known.rfind('/')); };
     return w;
 }
+// The home folder that the program finds, with settings in it that would run something. The commands of this test get an empty one.
+static void home(const char* name) {
+    for (auto* n : {"HOME", "USERPROFILE"}) environment(n, (top / name).string());
+}
 static Report look(const std::string& from, const std::string& to, const Way& w = way(), const std::string& accepted = "") {
+    home("home");
     Git g((top / "project").string());
     ReadCache cache;
     const std::string a = g.tree(from), b = g.tree(to);
     Report r = check(g, a, b, cache, accepted, true);
     findModules(g, a, b, r);
     lookInto(r, accepted, w);
+    home("empty");
     check(nothingLeft(), "a folder was left behind");
     return r;
 }
@@ -150,11 +163,13 @@ static void refuses() {
         put(p / "CMakeLists.txt", declares("v2", "\"" + quoted + "\""));
         commit(p);
         const auto was = all(p);
+        home("home");
         const int code = shell("\"" + tool + "\" -C \"" + p.string() + "\" --dependencies HEAD~1 HEAD > \"" + (top / "out.txt").string() + "\" 2>&1");
+        home("empty");
         const std::string out = get(top / "out.txt");
         check(code == 1 && has(out, "not looked into"), address + " gave " + std::to_string(code) + "\n" + out);
         check(!fs::exists(mark), address + " ran something");
-        check(all(p) == was, address + ": the repository is another one now");
+        check(all(p) == was, address + ": the repository is another one now" + other(was, p));
         check(nothingLeft(), address + ": a folder was left behind");
     }
     // the same for submodules. The commits need not be there, git only keeps their ids.
@@ -167,10 +182,13 @@ static void refuses() {
         git(p, "update-index --cacheinfo 160000," + two + ",lib");
         git(p, "commit -q -m b");
         const auto was = all(p);
+        home("home");
         const int code = shell("\"" + tool + "\" -C \"" + p.string() + "\" --dependencies HEAD~1 HEAD > \"" + (top / "out.txt").string() + "\" 2>&1");
+        home("empty");
         const std::string out = get(top / "out.txt");
         check(code == 0 && has(out, "1 dependency was not looked into"), url + " gave " + std::to_string(code) + "\n" + out);
-        check(!fs::exists(mark) && nothingLeft() && all(p) == was, url + " did something");
+        check(!fs::exists(mark) && nothingLeft(), url + " did something");
+        check(all(p) == was, url + ": the repository is another one now" + other(was, p));
     }
 }
 
@@ -216,6 +234,15 @@ int main(int argc, char** argv) {
 #endif
     fresh(top);
     fs::create_directories(top / "tmp");
+    fs::create_directories(top / "empty");
+    home("empty");
+    for (auto* n : {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT", "XDG_CONFIG_HOME"}) {
+#ifdef _WIN32
+        _putenv_s(n, "");
+#else
+        unsetenv(n);
+#endif
+    }
     for (auto* n : {"TMPDIR", "TMP", "TEMP"}) environment(n, (top / "tmp").string());
     // settings of the user that would run something or send git elsewhere
     const std::string mark = (top / "mark").generic_string();
@@ -225,6 +252,14 @@ int main(int argc, char** argv) {
         put(top / hook, "#!/bin/sh\ntouch " + mark + "\n");
         fs::permissions(top / hook, fs::perms::owner_all);
     }
+
+    repository(top / "project");
+    commit(top / "project");
+    home("home");
+    shell("git -C \"" + (top / "project").string() + "\" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x > \"" + (top / "git.txt").string() + "\" 2>&1");
+    home("empty");
+    check(fs::exists(top / "mark"), "git itself runs what that home folder names, or this test says nothing");
+    fs::remove(top / "mark");
 
     names();
     refuses();
@@ -252,8 +287,6 @@ int main(int argc, char** argv) {
     const auto hosted = all(lib);
 
     repository(p);
-    environment("HOME", (top / "home").string());
-    environment("USERPROFILE", (top / "home").string());
     environment("GIT_SSL_NO_VERIFY", "1");
 
     Report r = change(declares("v1"), declares("v2"));
@@ -308,7 +341,7 @@ int main(int argc, char** argv) {
         r = look("HEAD~1", "HEAD");
         check(r.exitCode() == 1 && r.dependencies.size() == 1 && r.dependencies[0].report && r.beyond.empty(), "a submodule from " + url + "\n" + asText(r));
         check(!has(asText(r) + asJson(r), "secret"), "a token in the report");
-        check(all(p) == was, "the repository is another one now");
+        check(all(p) == was, url + ": the repository is another one now" + other(was, p));
     }
 
     // one that is too large
