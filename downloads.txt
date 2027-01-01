@@ -1,5 +1,5 @@
-source ae27cc6c03fc96e88eae8cb2e68d5cb812684a4ca8704a106cf0c7af82c51fe2
-version 1.0.0
-a8af713c24762389c7e2a689a80ecc0975788480755f1fad0ae7e1431133e7a7 rsbuildruns-1.0.0-macos.tar.gz
-bb5705513e03ba3c3b4e6c7d8f1ba413b9d8728dfb496f4f958447b8bf046e71 rsbuildruns-1.0.0-linux-x64.tar.gz
-cc9ef1b08639da31fb1a9a760de8eab2a424cbcf7be4c5a6b205ca45953904d0 rsbuildruns-1.0.0-windows-x64.tar.gz
+source 1e919d260bc3176fd4d05d9ca67ec17b38245208b61f495ca67fd86824264d4e
+version 2.0.0
+6b4f3db4458cb8a436e01368cf3c8a0a2a8f3a22b20612badc380c5fa7b00633 rsbuildruns-2.0.0-macos.tar.gz
+4f7641581369327c8da7bf73af13e9c4b7aacfe1298294ed8c4cfbc6f4e524c7 rsbuildruns-2.0.0-linux-x64.tar.gz
+02af8c36b2e58cb986051f14b585917e44d6c6fa96732016ac549279a5605021 rsbuildruns-2.0.0-windows-x64.tar.gz
