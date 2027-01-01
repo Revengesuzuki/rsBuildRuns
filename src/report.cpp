@@ -8,10 +8,11 @@
 #include <map>
 #include <set>
 
+#include "accept.hpp"
 #include "text.hpp"
 
 // Properties and the like are kept as variables with a name of their own
-static std::string called(const std::string& name) {
+std::string readable(const std::string& name) {
     const size_t s = name.find('/'), e = name.rfind('/');
     if (startsWith(name, "PROPERTY/")) return printable(e == s ? "property " + name.substr(s + 1) : name.substr(e + 1) + " of " + name.substr(s + 1, e - s - 1));
     if (startsWith(name, "GLOBAL/")) return printable("global property " + name.substr(s + 1));
@@ -54,7 +55,7 @@ void one(std::string& o, const Finding& f, bool whole = false) {
     if (!f.sameText && !c.folder.empty()) o += "  runs in " + oneLine(c.folder, 300) + "\n";
     if (!f.was.empty()) o += "  before: " + oneLine(f.was, 500) + "\n";
     for (auto& v : f.changes) {
-        o += "  " + called(v.name);
+        o += "  " + readable(v.name);
         if (v.line) o += ", " + at(v.file, v.line, c.file);
         if (v.before.empty()) o += ", is now " + oneLine(v.after, 300);
         else if (v.after.empty()) o += ", was " + oneLine(v.before, 300) + ", now nothing here sets it";
@@ -65,7 +66,7 @@ void one(std::string& o, const Finding& f, bool whole = false) {
         int shown = 0;
         for (auto& [n, vs] : c.values) for (auto& v : vs) {
             if (v.text.empty() || ++shown > 6) continue;
-            o += "  with " + called(v.name) + ", " + at(v.file, v.line, c.file) + ": " + oneLine(v.text, 200) + "\n";
+            o += "  with " + readable(v.name) + ", " + at(v.file, v.line, c.file) + ": " + oneLine(v.text, 200) + "\n";
         }
         if (shown > 6) o += "  and " + std::to_string(shown - 6) + " more values\n";
     }
@@ -124,7 +125,9 @@ std::string summary(const Report& r) {
         s += ", in " + files + " that changed.";
         for (auto& [folder, all] : brought(r)) s += " " + std::to_string(all.size()) + " of them came with " + printable(folder) + "/.";
     } else if (r.buildFiles == 0) s = "This change touches no build file that rsBuildRuns reads.";
-    else if (r.unread.empty()) s = "No new commands in the " + files + " that changed.";
+    else if (r.unread.empty()) s = std::string("No ") + (r.accepted.empty() ? "" : "other ") + "new commands in the " + files + " that changed.";
+    if (!r.accepted.empty()) s += (s.empty() ? "" : " ") + count(r.accepted.size(), "command is", "commands are") + " accepted on the target branch.";
+    if (!r.ahead.empty()) s = "This change accepts " + count(r.ahead.size(), "command", "commands") + " in advance. Whoever merges it says yes to " + (r.ahead.size() == 1 ? "it." : "them.") + (r.unread.empty() ? "" : " " + s);
     if (!r.unread.empty()) s += (s.empty() ? "" : " ") + ("Not checked: " + count(r.unread.size(), "file", "files") + " that could not be read.");
     return s;
 }
@@ -168,7 +171,7 @@ size_t sameStart(const std::string& a, const std::string& b) {
 }
 std::string what(const Switched& s) {
     const ValueChange& v = s.change;
-    const std::string name = called(v.name), was = oneLine(v.before, 200), now = oneLine(v.after, 200);
+    const std::string name = readable(v.name), was = oneLine(v.before, 200), now = oneLine(v.after, 200);
     if (v.name == "file") return "brings in " + printable(s.command.file) + ", when: " + now + (was.empty() ? ". Nothing did before" : "\n    before when: " + was);
     if (v.name.find(' ') != std::string::npos) return name + " was not used before, now by " + now;
     return name + (!v.line ? " was " + was + ", now nothing here sets it" : was.empty() ? " is now " + now : ": " + was + "  ->  " + now);
@@ -232,11 +235,18 @@ static std::string wholeText(const Report& r) {
 std::string asText(const Report& r) {
     if (r.whole) return wholeText(r);
     std::string o;
+    if (!r.ahead.empty()) o += "Once this is merged, a change that brings one of these is no longer stopped:\n\n";
+    for (auto& e : r.ahead) o += e + "\n";
     for (auto& f : r.findings) if (f.brought.empty()) { one(o, f); o += "\n"; }
     for (auto& [folder, all] : brought(r)) { many(o, all, 300); o += "\n"; }
     if (!r.unread.empty()) {
         o += "Could not be read, so nothing in it was checked:\n";
         for (auto& u : r.unread) o += "  " + place(u.file, u.line) + "  " + printable(u.why) + "\n";
+        o += "\n";
+    }
+    if (!r.accepted.empty()) {
+        o += "Accepted in " + std::string(acceptedPath) + " of the target branch, not counted:\n";
+        for (auto& f : r.accepted) o += "  " + place(f.command.file, f.command.line) + "  " + oneLine(f.command.text, 160) + (f.same.empty() ? "" : ", " + moreFiles(f.same)) + "\n";
         o += "\n";
     }
     if (!r.scripts.empty()) {
@@ -277,7 +287,7 @@ std::string asText(const Report& r) {
             if (f.fewer != fewer) continue;
             o += "  " + place(f.command.file, f.command.line) + "  " + oneLine(f.command.text, 120) + "\n";
             if (!f.was.empty()) o += "    before: " + oneLine(f.was, 120) + "\n";
-            for (auto& v : f.changes) o += "    " + called(v.name) + ": " + oneLine(v.before, 80) + "  ->  " + oneLine(v.after, 80) + "\n";
+            for (auto& v : f.changes) o += "    " + readable(v.name) + ": " + oneLine(v.before, 80) + "  ->  " + oneLine(v.after, 80) + "\n";
             if (!f.same.empty()) o += "    " + moreFiles(f.same) + "\n";
         }
         o += "\n";
@@ -351,6 +361,7 @@ std::string asJson(const Report& r) {
             o += std::string(",\"when\":\"") + times[static_cast<int>(c.when)] + "\"";
         }
         if (!f.brought.empty()) o += ",\"newFolder\":" + quote(f.brought);
+        if (!f.entry.empty()) o += ",\"entry\":" + quote(f.entry);
         return o + "}";
     };
     auto list = [](const auto& v, auto each) {
@@ -365,6 +376,7 @@ std::string asJson(const Report& r) {
     };
     std::string o = "{\"buildFiles\":" + std::to_string(r.buildFiles);
     o += ",\n \"findings\":" + list(r.findings, finding);
+    if (!r.whole) o += ",\n \"accepted\":" + list(r.accepted, finding) + ",\n \"acceptsInAdvance\":" + list(r.ahead, [](const std::string& s) { return quote(s); });
     o += ",\n \"scripts\":" + list(r.scripts, [](const Script& s) {
         return "{\"script\":" + quote(s.file) + ",\"file\":" + quote(s.command.file) + ",\"line\":" + std::to_string(s.command.line) + ",\"command\":" + quote(s.command.text) + "}";
     });
@@ -424,6 +436,7 @@ std::string asGithub(const Report& r, const std::string& token, bool reportOnly)
         o += std::string(reportOnly ? "::warning" : "::error") + " file=" + escapeProperty(printable(c.file)) + ",line=" + std::to_string(c.line) + ",title=" +
             escapeProperty("Many new commands in " + printable(folder)) + "::" + escapeData(clip(msg, 1500)) + "\n";
     }
+    if (!r.ahead.empty()) o += "::warning file=" + std::string(acceptedPath) + ",line=1,title=Accepts commands in advance::" + escapeData(summary(r)) + "\n";
     for (auto& s : r.scripts)
         o += "::notice file=" + escapeProperty(printable(s.file)) + ",line=1,title=Part of the build::" + escapeData("Named by the command at " + place(s.command.file, s.command.line) + "\n" + oneLine(s.command.text, 300)) + "\n";
     for (auto& l : r.libraries)
@@ -437,13 +450,38 @@ std::string asGithub(const Report& r, const std::string& token, bool reportOnly)
     return o;
 }
 
-std::string asMarkdown(const Report& r) {
-    const std::string t = clip(asText(r), 60000);
+std::string asEntries(const Report& r) {
+    std::string o;
+    for (auto& f : r.findings) if (!f.entry.empty()) o += f.entry + "\n";
+    return o;
+}
+
+// As it stands, whatever is in it
+static std::string fenced(const std::string& t) {
     size_t run = 0, most = 2;
     for (char c : t) { run = c == '`' ? run + 1 : 0; most = std::max(most, run); }
     const std::string fence(most + 1, '`');
+    return fence + "text\n" + t + "\n" + fence + "\n";
+}
+
+// What to do when the commands are fine. An entry is never cut, because half of one accepts nothing.
+static std::string accepting(const Report& r) {
+    std::string all;
+    size_t in = 0, out = 0;
+    for (auto& f : r.findings) if (!f.entry.empty()) {
+        if (out || all.size() + f.entry.size() > 200000) { ++out; continue; }
+        all += f.entry + "\n";
+        ++in;
+    }
+    if (!in && !out) return "";
+    return "\n<details><summary>These commands are fine, and the check should pass</summary>\n\nRead them first. Then add this to `" + std::string(acceptedPath) +
+        "` on the branch that the pull request goes to, and not in the pull request itself. Then run the failed job again. In a private repository, close the pull request and open it again instead. When one of the commands changes after that, or a script in the pull request, the check fails again.\n\n" +
+        (in ? fenced(all.substr(0, all.size() - 2)) : "") + (out ? "\n" + count(out, "entry is", "entries are") + " too long to be shown here. `rsbuildruns --format accept` prints all of them.\n" : "") + "\n</details>\n";
+}
+
+std::string asMarkdown(const Report& r) {
     // the name of a folder is in it, and that can look like a link or a picture
     std::string said;
     for (char c : summary(r)) said += std::string(std::string_view("\\`*_[]<>#|~!&@").find(c) != std::string_view::npos ? "\\" : "") + c;
-    return "### rsBuildRuns\n\n" + said + "\n\n" + fence + "text\n" + t + "\n" + fence + "\n";
+    return "### rsBuildRuns\n\n" + said + "\n\n" + fenced(clip(asText(r), 60000)) + accepting(r);
 }

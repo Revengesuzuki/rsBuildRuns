@@ -12,6 +12,7 @@
 #include <string_view>
 #include <type_traits>
 
+#include "accept.hpp"
 #include "text.hpp"
 
 static std::shared_ptr<const Extracted> readFile(Source& git, const std::string& id, const std::string& path, ReadCache& cache) {
@@ -293,7 +294,7 @@ static void follow(Source& git, const std::string& from, const std::string& to, 
     if (!all) beyond.push_back("symbolic links, this partial clone does not have all of them. A changed file behind one was not looked for");
 }
 
-Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache) {
+static Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::vector<ChangedFile>& changed) {
     std::vector<FileChange> changes;
     std::vector<Unread> links;
     std::vector<const ChangedFile*> linked;
@@ -302,7 +303,6 @@ Report check(Source& git, const std::string& from, const std::string& to, ReadCa
     bool any = false;
     InCode inCode[2];
     bool allCode = true;
-    const std::vector<ChangedFile> changed = git.changed(from, to);
     for (auto& c : changed) {
         if (endsWith(lower(c.newPath), ".cs") || endsWith(lower(c.oldPath), ".cs")) {
             bool has = false;
@@ -361,5 +361,44 @@ Report check(Source& git, const std::string& from, const std::string& to, ReadCa
     r.buildFiles += static_cast<int>(links.size());
     r.unread.insert(r.unread.end(), links.begin(), links.end());
     r.beyond.insert(r.beyond.end(), beyond.begin(), beyond.end());
+    return r;
+}
+
+Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache) { return check(git, from, to, cache, git.changed(from, to)); }
+
+std::string acceptedIn(Source& git, const std::string& tree) {
+    // not through a link, which could lead to a file that nobody takes for this one
+    for (auto& e : git.list(tree, acceptedPath)) if (e.path == acceptedPath && startsWith(e.mode, "100")) return git.blob(e.id);
+    return {};
+}
+
+Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::string& accepted) {
+    const std::vector<ChangedFile> changed = git.changed(from, to);
+    Report r = check(git, from, to, cache, changed);
+    std::set<std::string> yes;
+    for (auto& e : entries(accepted)) yes.insert(e.text);
+    const Touched touched(changed);
+    std::vector<Finding> open;
+    for (auto& f : r.findings) {
+        f.entry = entry(f, touched);
+        (!f.entry.empty() && yes.count(f.entry) ? r.accepted : open).push_back(std::move(f));
+    }
+    r.findings = std::move(open);
+
+    // An entry in the change itself counts for nothing now, and for everything once it is merged. In a change that does
+    // something else as well it would be overlooked, so there it is a finding, and one that cannot be accepted.
+    if (std::none_of(changed.begin(), changed.end(), [](const ChangedFile& c) { return c.newPath == acceptedPath && !c.deleted(); })) return r;
+    for (auto& e : entries(acceptedIn(git, from))) yes.insert(e.text);
+    for (auto& e : entries(acceptedIn(git, to))) {
+        if (!yes.insert(e.text).second) continue;
+        if (changed.size() == 1) { r.ahead.push_back(e.text); continue; }
+        Finding f;
+        f.command.file = acceptedPath;
+        f.command.line = e.line;
+        f.command.kind = "accepts a command in advance";
+        f.command.text = e.text.substr(0, e.text.size() - 1);
+        f.command.notes.push_back("nothing accepts this one. Put it into a change of its own");
+        r.findings.push_back(std::move(f));
+    }
     return r;
 }

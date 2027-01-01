@@ -33,6 +33,7 @@ struct Finding {
     std::vector<Place> also;  // other commands changed by the same variable
     std::vector<Place> same = {};  // the same edit in other files
     std::string brought = {};  // a folder that had no build files before and brings many commands at once
+    std::string entry = {};  // what accepts it, see accept.hpp. Empty when nothing can.
 };
 struct Moved {
     Command command;
@@ -81,6 +82,8 @@ struct Report {
     int buildFiles = 0;  // changed files of a kind we read
     std::vector<Finding> findings;
     // seen, but not counted
+    std::vector<Finding> accepted;       // on the branch that the change goes to
+    std::vector<std::string> ahead = {};  // entries that the change adds to the file of accepted commands, when it does nothing else
     std::vector<Script> scripts;
     std::vector<Library> libraries;
     std::vector<Conditional> conditions;
