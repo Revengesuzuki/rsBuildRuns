@@ -244,7 +244,8 @@ struct Git::Child {
     // It stays to be waited for, so its number cannot belong to another one yet
     bool ended(int ms) {
         siginfo_t s{};
-        if (pid < 0 || (waitid(P_PID, static_cast<id_t>(pid), &s, WEXITED | WNOHANG | WNOWAIT) == 0 && s.si_pid == pid)) return true;
+        if (pid < 0) return true;
+        if (const int said = waitid(P_PID, static_cast<id_t>(pid), &s, WEXITED | WNOHANG | WNOWAIT); said == 0 ? s.si_pid == pid : errno != EINTR) return true;
         poll(nullptr, 0, ms);
         return false;
     }
@@ -256,8 +257,10 @@ struct Git::Child {
         if (apart && ended(0)) stop();
         close(out);
         int st = 0;
-        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        pid_t known = 0;
+        while ((known = waitpid(pid, &st, 0)) < 0 && errno == EINTR) {}
         pid = -1;
+        if (known < 0) return -1;
         return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
     }
     ~Child() { finish(); }
@@ -346,6 +349,8 @@ Git::Said Git::online(const std::string& dir, const std::vector<std::string>& ar
 Git::Git(std::string d) : dir(std::move(d)), program(findGit()) {
 #ifndef _WIN32
     std::signal(SIGPIPE, SIG_IGN);
+    // whoever started this program can have it ignored, and then nobody would hear how git ended
+    std::signal(SIGCHLD, SIG_DFL);
 #endif
     // Do not go online for objects a partial clone left out, say they are missing
     setEnv("GIT_NO_LAZY_FETCH", "1");

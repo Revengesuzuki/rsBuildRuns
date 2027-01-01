@@ -107,20 +107,29 @@ static std::string overHttps(std::string a) {
     return a;
 }
 
+static const std::string twice = "\n";  // no address has a line break
+
 void findModules(Git& git, const std::string& from, const std::string& to, Report& r) {
     if (std::none_of(r.bumps.begin(), r.bumps.end(), [](const Bump& b) { return !b.said.empty(); })) return;
     std::string own = overHttps(git.origin());
     // actions can leave a token in it
     if (const size_t at = own.find('@'), slash = own.find('/', 8); startsWith(own, "https://") && at < slash) own.erase(8, at - 7);
+    bool all = true;  // whether git could read it
     auto addresses = [&](const std::string& tree) {
         std::map<std::string, std::string> path, url, out;
+        // git takes one of two values or sections for the same folder, and not every git the same one
+        auto one = [](std::map<std::string, std::string>& all, const std::string& key, const std::string& value) {
+            if (const auto [it, first] = all.emplace(key, value); !first && it->second != value) it->second = twice;
+        };
         for (auto& e : git.list(tree, ".gitmodules")) if (e.path == ".gitmodules" && startsWith(e.mode, "100")) try {
             for (auto& [key, value] : git.settings(e.id)) {
                 if (!startsWith(key, "submodule.")) continue;
-                if (endsWith(key, ".path")) path[key.substr(0, key.size() - 5)] = value;
-                if (endsWith(key, ".url")) url[key.substr(0, key.size() - 4)] = value;
+                if (endsWith(key, ".path")) one(path, key.substr(0, key.size() - 5), value);
+                if (endsWith(key, ".url")) one(url, key.substr(0, key.size() - 4), value);
             }
-        } catch (const GitError&) {}
+        } catch (const GitError&) { all = false; }
+        // a folder that is named twice in one section can be either of them
+        if (std::any_of(path.begin(), path.end(), [](auto& p) { return p.second == twice; })) for (auto& [name, a] : url) a = twice;
         for (auto& [name, p] : path) {
             std::string a = url[name];
             if (startsWith(a, "./") || startsWith(a, "../")) {
@@ -132,18 +141,24 @@ void findModules(Git& git, const std::string& from, const std::string& to, Repor
                 }
                 a = base + "/" + a;
             }
-            out[p] = overHttps(a);
+            one(out, p, a == twice ? a : overHttps(a));
         }
         return out;
     };
     auto old = addresses(from), now = addresses(to);
+    std::set<std::string> moved;
     for (auto& b : r.bumps) if (!b.said.empty()) {
-        b.to = now[b.name];
-        b.from = old[b.name];
+        moved.insert(b.name);
+        b.to = now.count(twice) ? twice : now[b.name];
+        b.from = old.count(twice) ? twice : old[b.name];
         if (b.before.empty()) b.why = "it is new, so there is nothing to compare it with. --folder lists all that it runs";
         else if (b.to.empty()) b.why = ".gitmodules does not say where it comes from";
+        else if (b.to == twice || b.from == twice) b.why = ".gitmodules says more than one thing about where it comes from";
         else if (b.from.empty()) b.from = b.to;
+        for (auto* a : {&b.to, &b.from}) if (*a == twice) a->clear();
     }
+    // it was read by now, and what it says about the others is the same as before
+    if (all && std::all_of(now.begin(), now.end(), [&](auto& n) { return moved.count(n.first) || (old[n.first] == n.second && n.second != twice); })) std::erase(r.beyond, modulesUnread(".gitmodules"));
 }
 
 // ---- the folder ----
@@ -199,7 +214,11 @@ public:
         at = name;
 #endif
         apart = at;
-        fs::create_directory(at / "home");
+        std::error_code ec;
+        if (fs::create_directory(at / "home", ec)) return;
+        wipe(at);
+        apart.clear();
+        throw GitError("cannot make a folder in " + utf8(in));
     }
     ~Folder() {
         const std::lock_guard<std::mutex> l(around);

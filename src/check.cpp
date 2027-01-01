@@ -333,7 +333,7 @@ static Report check(Source& git, const std::string& from, const std::string& to,
         if (c.deleted() || c.newMode == "120000") continue;
         const std::string l = lower(c.newPath);
         if (endsWith(l, ".build.cs") || endsWith(l, ".target.cs")) beyond.push_back(c.newPath + " is C# that Unreal compiles and runs, it was not analysed");
-        else if (l == ".gitmodules" || endsWith(l, "/.gitmodules")) beyond.push_back(c.newPath + " says where submodules come from, and it was not read");
+        else if (l == ".gitmodules" || endsWith(l, "/.gitmodules")) beyond.push_back(modulesUnread(c.newPath));
         else if (endsWith(l, ".suo")) beyond.push_back(c.newPath + " holds what Visual Studio kept about a solution. It loads the file as soon as that is opened, and it was not read");
         else if (!c.added()) others.push_back(c.newPath);
     }
@@ -370,6 +370,8 @@ static Report check(Source& git, const std::string& from, const std::string& to,
     r.beyond.insert(r.beyond.end(), beyond.begin(), beyond.end());
     return r;
 }
+
+std::string modulesUnread(const std::string& path) { return path + " says where submodules come from, and it was not read"; }
 
 Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache) { return check(git, from, to, cache, git.changed(from, to)); }
 

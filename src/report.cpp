@@ -123,7 +123,8 @@ std::string summary(const Report& r) {
         s = count(r.findings.size(), "new or changed command", "new or changed commands");
         if (down) s += ", " + count(down, "of them a download", "of them downloads");
         if (wide) s += ", " + std::to_string(wide) + " of them in more than one file";
-        s += ", in " + files + " that changed.";
+        // in none of them when it is the list of accepted commands that asks for the look
+        s += r.buildFiles ? ", in " + files + " that changed." : ".";
         for (auto& [folder, all] : brought(r)) s += " " + std::to_string(all.size()) + " of them came with " + printable(folder) + "/.";
     } else if (r.buildFiles == 0) s = "This change touches no build file that rsBuildRuns reads.";
     else if (r.unread.empty()) s = std::string("No ") + (r.accepted.empty() ? "" : "other ") + "new commands in the " + files + " that changed.";

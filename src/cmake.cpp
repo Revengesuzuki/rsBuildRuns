@@ -927,8 +927,14 @@ private:
         if (a.empty()) return;
         Pin p{a[0].t, "", "", c.line + shift};
         const bool cpm = startsWith(c.name, "cpm");
-        std::string plain;  // the version without the v that CPM puts in front
-        auto after = [&](size_t i) { return i + 1 < a.size() && !projectWord(a[i + 1].t) ? a[i + 1].t : std::string(); };
+        std::string plain, archive;  // the version without the v that CPM puts in front, and the address of a URL
+        // A word given twice, or with more than one value behind it: CMake makes a list of them, and nobody takes that for an address or a version here
+        auto more = [](std::string& to, const std::string& one) { if (!one.empty() && one != to) to += (to.empty() ? "" : ";") + one; };
+        auto after = [&](size_t i) {
+            std::string all;
+            for (size_t k = i + 1; k < a.size() && !projectWord(a[k].t) && (k == i + 1 || a[k].t.size() < 4 || a[k].t.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ_") != std::string::npos); ++k) all += (all.empty() ? "" : ";") + a[k].t;
+            return all;
+        };
         if (cpm && (a.size() == 1 || a[0].t == "URI")) {
             // gh:fmtlib/fmt#11.0.0 or gh:nlohmann/json@3.11.3
             std::string all = a.size() == 1 ? a[0].t : a[1].t;
@@ -939,15 +945,18 @@ private:
             p.name = all.substr(all.find_last_of("/:") + 1);
         } else for (size_t i = 0; i < a.size(); ++i) {
             const std::string& w = a[i].t;
-            if (w == "GIT_TAG") p.version = after(i);
+            auto from = [&](const char* host) { if (p.address.empty()) p.line = a[i].line + shift; more(p.address, host + after(i)); };
+            if (w == "GIT_TAG") more(p.version, after(i));
             else if (cpm && w == "VERSION") plain = after(i);
             else if (cpm && w == "NAME") p.name = after(i);
-            else if (!p.address.empty()) continue;
-            else if (w == "GIT_REPOSITORY" || w == "URL") { p.address = after(i); p.line = a[i].line + shift; }
-            else if (w == "GITHUB_REPOSITORY") p.address = "https://github.com/" + after(i);
-            else if (w == "GITLAB_REPOSITORY") p.address = "https://gitlab.com/" + after(i);
-            else if (w == "BITBUCKET_REPOSITORY") p.address = "https://bitbucket.org/" + after(i);
+            else if (w == "GIT_REPOSITORY") from("");
+            else if (w == "URL") { more(archive, after(i)); if (p.address.empty()) p.line = a[i].line + shift; }
+            else if (cpm && w == "GITHUB_REPOSITORY") from("https://github.com/");
+            else if (cpm && w == "GITLAB_REPOSITORY") from("https://gitlab.com/");
+            else if (cpm && w == "BITBUCKET_REPOSITORY") from("https://bitbucket.org/");
         }
+        // git goes first when both are there
+        if (p.address.empty()) p.address = archive;
         if (p.version.empty() && !plain.empty()) p.version = "v" + plain;
         if (!p.address.empty()) out.pins.push_back(std::move(p));
     }

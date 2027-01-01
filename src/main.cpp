@@ -27,6 +27,9 @@
 #include <fcntl.h>
 #include <io.h>
 #include <shellapi.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 static const char* const usage =
@@ -110,6 +113,9 @@ static Report compared(const std::string& dir, const std::vector<std::string>& r
 int main(int argc, char** argv) {
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
+#else
+    // One of these three can be closed, and then the next pipe to git would get its number. Writing to this stand-in fails, so a lost report is noticed.
+    for (int fd = open("/dev/null", O_RDONLY); fd >= 0; fd = open("/dev/null", O_RDONLY)) if (fd > 2) { close(fd); break; }
 #endif
     const std::vector<std::string> given = arguments(argc, argv);
     std::string dir = ".", format = "text", folder, accepted;
@@ -155,7 +161,11 @@ int main(int argc, char** argv) {
         unlimited();
         std::cout << said << std::flush;
         if (format == "github")
-            if (const char* f = std::getenv("GITHUB_STEP_SUMMARY"); f && *f) std::ofstream(f, std::ios::app | std::ios::binary) << page;
+            if (const char* f = std::getenv("GITHUB_STEP_SUMMARY"); f && *f) {
+                std::ofstream summary(f, std::ios::app | std::ios::binary);
+                summary << page << std::flush;
+                if (!summary) std::cerr << "rsbuildruns: could not write the summary of the step, the log has all of it\n";
+            }
         if (!std::cout) { std::cerr << "rsbuildruns: could not write the report\n"; return 2; }
         const int code = r.exitCode();
         if (code == 1 && reportOnly) return r.incomplete() ? 2 : 0;
