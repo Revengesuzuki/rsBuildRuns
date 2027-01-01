@@ -8,9 +8,12 @@
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "accept.hpp"
 #include "check.hpp"
 #include "folder.hpp"
 #include "limits.hpp"
@@ -37,7 +40,10 @@ static const char* const usage =
     "a project that you want to build for the first time. That needs no git.\n"
     "\n"
     "  -C <folder>       the repository, instead of the current folder\n"
-    "  --format <kind>   text, json or github (default: text)\n"
+    "  --format <kind>   text, json, github or accept (default: text). accept prints\n"
+    "                    what to add to .github/rsbuildruns-accepted.txt on the\n"
+    "                    branch of <old> when the commands are fine\n"
+    "  --accepted <file> what is accepted, instead of that file in <old>\n"
     "  --report-only     exit with 0 when there are new commands\n"
     "  --version, --help\n"
     "\n"
@@ -73,12 +79,22 @@ static std::vector<std::string> arguments(int argc, char** argv) {
     return {argv + std::min(argc, 1), argv + argc};
 }
 
-static Report compared(const std::string& dir, const std::vector<std::string>& revs, bool fork) {
+// What is accepted comes from the side that a change goes to: a file that was taken from there, or the first of the two commits
+static Report compared(const std::string& dir, const std::vector<std::string>& revs, bool fork, const std::string& accepted) {
     Git git(dir);
+    std::string yes;
+    if (accepted.empty()) yes = acceptedIn(git, git.tree(revs[0]));
+    else {
+        std::ifstream in(std::filesystem::path(std::u8string(accepted.begin(), accepted.end())), std::ios::binary);
+        std::ostringstream all;
+        if (in) all << in.rdbuf();
+        if (!in) throw std::runtime_error("cannot read " + accepted);
+        yes = all.str();
+    }
     const std::string to = git.tree(revs[1]);
     const std::string from = git.tree(fork ? git.mergeBase(revs[0], revs[1]) : revs[0]);
     ReadCache cache;
-    return check(git, from, to, cache);
+    return check(git, from, to, cache, yes);
 }
 
 int main(int argc, char** argv) {
@@ -86,7 +102,7 @@ int main(int argc, char** argv) {
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     const std::vector<std::string> given = arguments(argc, argv);
-    std::string dir = ".", format = "text", folder;
+    std::string dir = ".", format = "text", folder, accepted;
     bool reportOnly = false;
     std::vector<std::string> revs;
     auto wrong = [](const std::string& why) {
@@ -97,16 +113,17 @@ int main(int argc, char** argv) {
         const std::string& a = given[i];
         if (a == "--help" || a == "-h") { std::cout << usage; return 0; }
         if (a == "--version") { std::cout << "rsbuildruns " RSBUILDRUNS_VERSION "\n"; return 0; }
-        if (a == "-C" || a == "--format" || a == "--folder") {
+        if (a == "-C" || a == "--format" || a == "--folder" || a == "--accepted") {
             if (++i >= given.size() || given[i].empty()) return wrong(a + " needs a value");
-            (a == "-C" ? dir : a == "--format" ? format : folder) = given[i];
+            (a == "-C" ? dir : a == "--format" ? format : a == "--folder" ? folder : accepted) = given[i];
         } else if (a == "--report-only") reportOnly = true;
         else if (startsWith(a, "-") || a.empty()) return wrong("unknown option '" + a + "'");
         else revs.push_back(a);
     }
-    if (format != "text" && format != "json" && format != "github") return wrong("unknown format '" + format + "'");
+    if (format != "text" && format != "json" && format != "github" && format != "accept") return wrong("unknown format '" + format + "'");
     if (!folder.empty() && !revs.empty()) return wrong("--folder looks at the files as they lie there, so it takes no commits");
-    if (!folder.empty() && format == "github") return wrong("--folder has the formats text and json");
+    if (!folder.empty() && (format == "github" || format == "accept")) return wrong("--folder has the formats text and json");
+    if (!folder.empty() && !accepted.empty()) return wrong("--accepted is for two commits");
     bool fork = false;
     if (revs.size() == 1)
         if (const size_t dots = revs[0].find("..."); dots != std::string::npos && dots && dots + 3 < revs[0].size()) {
@@ -118,8 +135,8 @@ int main(int argc, char** argv) {
     try {
         // the largest projects that were measured take seconds
         limit(std::chrono::minutes(10), 4096);
-        const Report r = folder.empty() ? compared(dir, revs, fork) : checkFolder(folder);
-        const std::string said = format == "json" ? asJson(r) : format == "github" ? asGithub(r, token(), reportOnly) : asText(r);
+        const Report r = folder.empty() ? compared(dir, revs, fork, accepted) : checkFolder(folder);
+        const std::string said = format == "json" ? asJson(r) : format == "github" ? asGithub(r, token(), reportOnly) : format == "accept" ? asEntries(r) : asText(r);
         const std::string page = format == "github" ? asMarkdown(r) : "";
         unlimited();
         std::cout << said << std::flush;

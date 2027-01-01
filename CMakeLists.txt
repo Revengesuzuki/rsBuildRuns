@@ -3,13 +3,14 @@
 # Additional terms: see NOTICE
 
 cmake_minimum_required(VERSION 3.20)
-project(rsBuildRuns VERSION 1.0.0 LANGUAGES CXX)
+project(rsBuildRuns VERSION 2.0.0 LANGUAGES CXX)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
 add_library(buildruns STATIC
+    src/accept.cpp
     src/check.cpp
     src/cmake.cpp
     src/compare.cpp

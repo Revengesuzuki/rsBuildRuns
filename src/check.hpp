@@ -15,3 +15,9 @@ using ReadCache = std::unordered_map<std::string, std::shared_ptr<const Extracte
 
 // Compares two trees of a repository. With everything that a folder holds as new, it lists all there is.
 Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache);
+
+// The same for a change that goes to a branch. What is accepted there, in the file of accept.hpp, does not count.
+// The text of that file has to come from the branch and never from the change.
+Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::string& accepted);
+// The file as it is in this tree, empty when there is none
+std::string acceptedIn(Source& git, const std::string& tree);

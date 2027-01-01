@@ -44,7 +44,13 @@ runs:
       run: |
         # the working directory can hold files of the pull request that look like a repository with settings of its own
         git() { GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none command git -c safe.bareRepository=explicit "$@"; }
-        base=$RSB_BASE head=$RSB_HEAD
+        # the newest commit of the target branch, and no file of it
+        target() {
+          export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true
+          rm -rf "$1" && command git init --quiet --bare "$1" && command git -C "$1" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" &&
+            command git -C "$1" -c credential.helper= -c gc.auto=0 -c maintenance.auto=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch --quiet --depth 1 --no-tags --filter=blob:none origin "refs/heads/$GITHUB_BASE_REF" 2> /dev/null
+        }
+        base=$RSB_BASE head=$RSB_HEAD accepted=
         if [ -z "$base$head" ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
           # actions/checkout leaves the merge of the pull request here. Its first parent is the target branch.
           if [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ] || ! git rev-parse --verify --quiet HEAD^2 > /dev/null; then
@@ -52,6 +58,14 @@ runs:
             exit 2
           fi
           base=HEAD^1 head=HEAD
+          # What is accepted on the target branch right now, so that running this again is enough. It is looked up without a
+          # token and in a folder of its own. In a private repository that fails, and the first parent is asked instead.
+          tip="$RUNNER_TEMP/rsbuildruns-target" list=.github/rsbuildruns-accepted.txt
+          trap 'rm -rf "$tip" "$tip.txt"' EXIT
+          if target "$tip" && files=$(command git -C "$tip" ls-tree FETCH_HEAD -- "$list"); then
+            : > "$tip.txt"
+            if [ "${files:0:3}" != 100 ] || command git -C "$tip" show "FETCH_HEAD:$list" > "$tip.txt"; then accepted=$tip.txt; fi
+          fi
         fi
         if [ -z "$base" ] || [ -z "$head" ]; then
           echo "::error::Set base and head. They can only be left out on the pull_request event."
@@ -59,6 +73,7 @@ runs:
         fi
         options=(--format github)
         if [ "$RSB_REPORT_ONLY" = true ]; then options+=(--report-only); fi
+        if [ -n "$accepted" ]; then options+=(--accepted "$accepted"); fi
         tool="$RUNNER_TEMP/rsbuildruns/rsbuildruns"
         if [ ! -x "$tool" ]; then tool="$RUNNER_TEMP/rsbuildruns/Release/rsbuildruns"; fi
         "$tool" "${options[@]}" "$base" "$head"

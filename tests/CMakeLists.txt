@@ -11,6 +11,10 @@ target_link_libraries(repository PRIVATE buildruns)
 add_executable(marker marker.cpp)
 add_test(NAME repository COMMAND repository $<TARGET_FILE:rsbuildruns> ${CMAKE_CURRENT_BINARY_DIR}/scratch $<TARGET_FILE:marker>)
 
+add_executable(accept accept.cpp)
+target_link_libraries(accept PRIVATE buildruns)
+add_test(NAME accept COMMAND accept $<TARGET_FILE:rsbuildruns> ${CMAKE_CURRENT_BINARY_DIR}/accepting)
+
 add_executable(history EXCLUDE_FROM_ALL history.cpp)
 target_link_libraries(history PRIVATE buildruns)
 
