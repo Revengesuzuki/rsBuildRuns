@@ -39,12 +39,34 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Revengesuzuki/rsBuildRuns@v1.0.0
+      - uses: Revengesuzuki/rsBuildRuns@v2.0.0
 ```
 
 New commands show up in the job summary and on the changed lines, and the step fails so that somebody looks. GitHub shows no more than ten errors for each step on the lines. With `report-only: true` it lists them and passes, unless a file could not be read. On events other than `pull_request`, set `base` and `head` yourself.
 
 The step reads git objects. It does not check out, configure or build the pull request, and it needs no token. On x64 Linux, x64 Windows and macOS it can download a finished program and check it against the SHA-256 in `downloads.txt`. When it cannot be fetched or is another file, the action compiles the program, which takes about half a minute on Ubuntu. Another job that builds the same pull request will not wait for it, so give that job `needs: look` if it should.
+
+## When the command is fine
+
+A command that you have read and want to keep does not have to leave the check red until the merge. Every entry below the report, under "These commands are fine, and the check should pass", is one command:
+
+```text
+accept 0be677a3068a3543c0dc5b6410c2aefeee5be648a59022fab32670d0327162fc
+  CMakeLists.txt  execute_process
+  | sh tools/gen.sh ${ARGS}
+  with ARGS: --fast
+  together with tools/gen.sh as in 587be6b4c3f9
+```
+
+Put it into `.github/rsbuildruns-accepted.txt` on the branch that the pull request goes to, and run the failed job again. In a private repository, close the pull request and open it again instead. The action still needs no token.
+
+The list is only read from the target branch. What a pull request writes into that file counts for nothing until it is merged, so its author cannot accept the commands in it. If the file changes together with anything else, the new entries are findings that nothing can accept. A pull request that changes only this file passes with a warning and shows what merging it would accept.
+
+The yes is for that command in that file, with the same arguments, folder, condition and variables. The check is red again when one of these changes, when another command comes in, or when the pull request changes a script or any other file that the command may use. Sources count if the command names them or starts a program that the build makes. Pictures and `.md` files count only when it names them. The text of an entry has to be the one the program wrote, so nobody can describe a command as something else.
+
+Whoever can write to the target branch can accept. If that should take a second person, protect the branch or give the file an owner in `CODEOWNERS`. A file that could not be read still gives exit code 2, whatever is accepted.
+
+On your computer, `rsbuildruns --format accept main...their-branch` prints the entries.
 
 ## Before the first build
 
@@ -96,11 +118,11 @@ build/rsbuildruns main...their-branch
 
 With Visual Studio the program is `build\Release\rsbuildruns.exe`, after `cmake --build build --config Release`. Git is only looked for in the folders of `PATH`.
 
-`main...their-branch` starts from the commit where the two went apart, as a pull request does. `rsbuildruns old new` compares two commits as they are. `-C` picks another folder, and `--format json` is for scripts. With `--folder` git is not needed.
+`main...their-branch` starts from the commit where the two went apart, as a pull request does. `rsbuildruns old new` compares two commits as they are. `-C` picks another folder, and `--format json` is for scripts. `--accepted` names a list of accepted commands to use instead of the one in the older commit. With `--folder` git is not needed.
 
 | Exit code | Meaning |
 |---|---|
-| 0 | No new command in the build files that changed, or none at all with `--folder` |
+| 0 | No new command in the build files that changed, or only accepted ones, or none at all with `--folder` |
 | 1 | There are new or changed commands, or any with `--folder`, also when a file could not be read as well |
 | 2 | Something could not be checked: a file that does not parse, a commit this clone does not have |
 
@@ -174,6 +196,8 @@ CMake is a whole programming language, and MSBuild is close to one. rsBuildRuns 
 - When the word for an operation or a part of a name comes from a variable with more than seven different values, the first five and the last two are tried. A path or the name of a setting that is put together from variables is tried in up to 200 ways.
 - A second copy of a command that is already in the same file is not reported.
 - `--folder` says when something runs as far as the files tell. Whether a condition holds is not worked out, and a command under "only when somebody asks" can still run when something asks for it in a way that is not read here. A `.cmake` script that no `include` names is listed with the command that starts it, or with the configuration when only a variable or a preset names it. The `.suo` file in which Visual Studio keeps the state of a solution can start code when the solution is opened. It is named and not read. When `.git` is a file that names a repository outside of the folder, as in a working tree or a submodule, the settings and hooks there are not read, and the report says so.
+- An accepted command is tied to the files that the pull request changes. What it takes from the network, from a package or from the computer it runs on can change without a word. So can a script that did not change in the pull request and that the target branch changes later.
+- When the target branch of an open pull request is changed to another one, GitHub keeps the last result and does not run the check again. Add `edited` to the `types` of `pull_request` if that matters to you.
 - A changed script is only noticed when the command names it. What the script itself starts is not followed. Of a program that the build makes and runs, its own source files and those of the libraries in it are listed. What `file(GLOB)` puts into a library is not known here. For a C# project, the files in its folder are taken to be its sources.
 - Commands that come with a NuGet package, a fetched project or a submodule are not read. A `packages.lock.json` that is new is compared with nothing. Another version of the .NET SDK in `global.json` is not mentioned.
 - A .NET tool that only a script starts is listed, not counted, because the script is not read.

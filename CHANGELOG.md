@@ -2,6 +2,18 @@
 
 Older versions are described on the [release page](https://github.com/Revengesuzuki/rsBuildRuns/releases).
 
+## 2.0.0, 1 January 2027
+
+A command that is fine can be accepted. Until now the check stayed red until the pull request was merged.
+
+- The job summary has an entry for each command. In `.github/rsbuildruns-accepted.txt` on the target branch, it accepts exactly that command. `--format accept` prints the same entries.
+- The list is never taken from the pull request. New entries in one are findings themselves, unless it changes nothing else.
+- Another argument, variable, folder or condition turns the check red again. So does a changed script or other file in the pull request that the command may use.
+- The action asks the target branch without a token each time it runs. Where that is not possible, as in a private repository, it reads the list from the commit that the pull request was merged with for the check.
+- `--accepted <file>` takes the list from somewhere else. JSON has `entry` for each finding, `accepted` and `acceptsInAdvance`.
+
+Nothing else is different. A repository without that file gets the same findings as with 1.0.0.
+
 ## 1.0.0, 1 January 2027
 
 `rsbuildruns --folder <folder>` lists everything that the build files of a project run or download, for a project that you want to build for the first time. Until now the program could only say what is new between two commits.
