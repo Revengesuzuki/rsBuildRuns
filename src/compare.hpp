@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #pragma once
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -76,6 +77,20 @@ struct Unread {
     int line = 0;
     std::string why;
 };
+// A dependency that is taken in another version. Addresses and versions as they are written, a submodule has the ids of its commits.
+struct Bump {
+    std::string name, file;
+    int line = 0;
+    std::string from, before, to, after;
+    std::string why = {};   // set when it cannot be looked into
+    std::string said = {};  // what Report::beyond says about it otherwise
+};
+struct Report;
+// What that changes in the build of the dependency itself
+struct Dependency {
+    Bump bump;
+    std::shared_ptr<const Report> report;  // none when bump.why says what was in the way
+};
 
 struct Report {
     bool whole = false;  // everything in a folder, not what is new in a change
@@ -96,10 +111,21 @@ struct Report {
     std::vector<NewVersion> tools;    // .NET tools that no build file starts
     std::vector<Unread> unread;       // should have been read, so the result is not complete
     std::vector<std::string> beyond;  // things that can change a build and are not looked into
-    int exitCode() const { return !findings.empty() ? 1 : !unread.empty() ? 2 : 0; }
+    std::vector<Bump> bumps = {};               // only when somebody asks for them
+    bool lookedInto = false;                    // those were fetched and compared, as far as that worked
+    std::vector<Dependency> dependencies = {};  // in the place of bumps then
+    bool incomplete() const {
+        for (auto& d : dependencies) if (d.report && d.report->incomplete()) return true;
+        return !unread.empty();
+    }
+    bool anything() const {
+        for (auto& d : dependencies) if (d.report && d.report->anything()) return true;
+        return !findings.empty();
+    }
+    int exitCode() const { return anything() ? 1 : incomplete() ? 2 : 0; }
 };
 
 // When does each of these run, once somebody opens the project, configures it and builds it?
 void tellWhen(Project& p, std::vector<Finding>& all);
 // changes: the build files that differ. others: every other file that differs, as it is called now.
-Report compare(const Snapshot& before, const Snapshot& after, const std::vector<FileChange>& changes, const std::vector<std::string>& others);
+Report compare(const Snapshot& before, const Snapshot& after, const std::vector<FileChange>& changes, const std::vector<std::string>& others, bool bumps = false);

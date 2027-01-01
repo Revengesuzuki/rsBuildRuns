@@ -114,6 +114,11 @@ struct Locked {
     std::string content;
     bool named = false;  // by a project
 };
+// Where a build gets a project from and which version of it, both as they are written
+struct Pin {
+    std::string name, address, version;
+    int line = 0;
+};
 struct Link {
     std::string target;     // what include() or Import names, variables and all
     int line = 0;
@@ -150,6 +155,7 @@ struct Extracted {
     std::vector<Call> calls = {};
     std::vector<Open> open = {};
     std::vector<Package> packages = {}, tools = {};
+    std::vector<Pin> pins = {};
     std::vector<BuildTarget> targets = {};
     std::vector<Locked> locked = {};
     // files that a function makes from others, and out of what

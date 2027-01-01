@@ -99,7 +99,7 @@ Touched::Touched(const std::vector<ChangedFile>& files) : changed(files) {
     for (int made : {0, 1}) all[made].digest = sha256(text[made]);
 }
 
-std::string entry(const Finding& f, const Touched& t) {
+std::string entry(const Finding& f, const Touched& t, const std::string& dependency) {
     const Command& c = f.command;
     std::string all, shown;
     auto part = [&](std::string_view s) { ::part(all, s); };
@@ -111,6 +111,11 @@ std::string entry(const Finding& f, const Touched& t) {
     };
     std::string said = c.text + "\n" + c.folder;
     part("1");
+    if (!dependency.empty()) {
+        part("in a dependency");
+        part(dependency);
+        show("in ", dependency);
+    }
     part(c.file);
     part(c.kind);
     show("", c.file + "  " + c.kind);

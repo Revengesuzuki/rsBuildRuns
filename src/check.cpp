@@ -294,8 +294,9 @@ static void follow(Source& git, const std::string& from, const std::string& to, 
     if (!all) beyond.push_back("symbolic links, this partial clone does not have all of them. A changed file behind one was not looked for");
 }
 
-static Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::vector<ChangedFile>& changed) {
+static Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::vector<ChangedFile>& changed, bool dependencies = false) {
     std::vector<FileChange> changes;
+    std::vector<Bump> modules;
     std::vector<Unread> links;
     std::vector<const ChangedFile*> linked;
     std::vector<std::string> beyond, others;
@@ -321,6 +322,11 @@ static Report check(Source& git, const std::string& from, const std::string& to,
         if (c.newMode == "120000" || c.oldMode == "120000") linked.push_back(&c);
         if (c.newMode == "160000") {
             beyond.push_back(c.newPath + " is a submodule and now points at " + c.newId.substr(0, 12) + ", its files were not read");
+            if (dependencies) {
+                Bump b{c.newPath, c.newPath, 1, "", c.oldMode == "160000" ? c.oldId : "", "", c.newId};
+                b.said = beyond.back();
+                modules.push_back(std::move(b));
+            }
             continue;
         }
         if (buildFile(c.newPath)) { any = true; continue; }
@@ -357,7 +363,8 @@ static Report check(Source& git, const std::string& from, const std::string& to,
         }
     }
     if (!allCode) beyond.push_back("changed C# files, this partial clone does not have all of them. One that is built without a project was not looked for");
-    Report r = compare(was, now, changes, others);
+    Report r = compare(was, now, changes, others, dependencies);
+    r.bumps.insert(r.bumps.begin(), std::make_move_iterator(modules.begin()), std::make_move_iterator(modules.end()));
     r.buildFiles += static_cast<int>(links.size());
     r.unread.insert(r.unread.end(), links.begin(), links.end());
     r.beyond.insert(r.beyond.end(), beyond.begin(), beyond.end());
@@ -372,18 +379,31 @@ std::string acceptedIn(Source& git, const std::string& tree) {
     return {};
 }
 
-Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::string& accepted) {
-    const std::vector<ChangedFile> changed = git.changed(from, to);
-    Report r = check(git, from, to, cache, changed);
+// Puts aside what is accepted, and gives back all entries of that list
+static std::set<std::string> sorted(Report& r, const std::vector<ChangedFile>& changed, const std::string& accepted, const std::string& dependency) {
     std::set<std::string> yes;
     for (auto& e : entries(accepted)) yes.insert(e.text);
     const Touched touched(changed);
     std::vector<Finding> open;
     for (auto& f : r.findings) {
-        f.entry = entry(f, touched);
+        f.entry = entry(f, touched, dependency);
         (!f.entry.empty() && yes.count(f.entry) ? r.accepted : open).push_back(std::move(f));
     }
     r.findings = std::move(open);
+    return yes;
+}
+
+Report checkWithin(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::string& accepted, const std::string& dependency) {
+    const std::vector<ChangedFile> changed = git.changed(from, to);
+    Report r = check(git, from, to, cache, changed);
+    sorted(r, changed, accepted, dependency);
+    return r;
+}
+
+Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::string& accepted, bool dependencies) {
+    const std::vector<ChangedFile> changed = git.changed(from, to);
+    Report r = check(git, from, to, cache, changed, dependencies);
+    std::set<std::string> yes = sorted(r, changed, accepted, "");
 
     // An entry in the change itself counts for nothing now, and for everything once it is merged. In a change that does
     // something else as well it would be overlooked, so there it is a finding, and one that cannot be accepted.

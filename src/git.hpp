@@ -4,9 +4,12 @@
 
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct GitError : std::runtime_error {
@@ -50,9 +53,26 @@ public:
     std::vector<ChangedFile> changed(const std::string& oldTree, const std::string& newTree, const std::vector<std::string>& patterns = {}) override;
     std::vector<Entry> list(const std::string& tree, const std::string& path = {}) override;
     std::string blob(const std::string& id) override;
+    // The keys and values of a file in the form of git's own settings. Nothing in it is used as a setting.
+    std::vector<std::pair<std::string, std::string>> settings(const std::string& id);
+    std::string origin();  // the address that this clone came from, empty when it has none
+
+    // From here on git knows nothing about the person who runs it: no settings, no stored password, no way to ask for one.
+    // home is an empty folder. The repositories that are open already stay as they are.
+    static void forget(const std::string& home);
+    struct Said {
+        int code = -1;
+        std::string text;
+    };
+    // The one place that lets git use the network, and only with this protocol. It stops when go says so, with all it started.
+    static Said online(const std::string& dir, const std::vector<std::string>& args, const std::string& input, const std::string& protocol, const std::function<bool()>& go);
+    // For another thread: ends what online() does, and lets it start nothing any more until the lock is gone
+    static std::unique_lock<std::mutex> stopOnline();
 
 private:
     struct Child;
+    static std::mutex lock;
+    static Child* running;
     std::vector<std::string> command(std::vector<std::string> args) const;
     std::string run(std::vector<std::string> args, int& code) const;
     std::string dir;

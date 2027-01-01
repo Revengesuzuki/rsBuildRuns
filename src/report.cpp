@@ -104,6 +104,7 @@ std::map<std::string, std::vector<const Finding*>> brought(const Report& r) {
     return out;
 }
 
+std::string aboutDependencies(const Report& r);
 std::string summary(const Report& r) {
     const std::string files = count(static_cast<size_t>(r.buildFiles), "build file", "build files");
     std::string s;
@@ -129,6 +130,59 @@ std::string summary(const Report& r) {
     if (!r.accepted.empty()) s += (s.empty() ? "" : " ") + count(r.accepted.size(), "command is", "commands are") + " accepted on the target branch.";
     if (!r.ahead.empty()) s = "This change accepts " + count(r.ahead.size(), "command", "commands") + " in advance. Whoever merges it says yes to " + (r.ahead.size() == 1 ? "it." : "them.") + (r.unread.empty() ? "" : " " + s);
     if (!r.unread.empty()) s += (s.empty() ? "" : " ") + ("Not checked: " + count(r.unread.size(), "file", "files") + " that could not be read.");
+    return s + aboutDependencies(r);
+}
+
+// What is accepted or not in this report and in those of the dependencies
+std::vector<const Finding*> every(const Report& r) {
+    std::vector<const Finding*> out;
+    for (auto& f : r.findings) out.push_back(&f);
+    for (auto& d : r.dependencies) if (d.report) for (auto& f : d.report->findings) out.push_back(&f);
+    return out;
+}
+// A commit by the start of its id, anything else as it is written
+std::string version(const std::string& v) {
+    return v.size() >= 40 && v.find_first_not_of("0123456789abcdef") == std::string::npos ? v.substr(0, 12) : v.empty() ? "no version" : oneLine(v, 100);
+}
+std::string bumped(const Bump& b) {
+    return printable(b.name) + "  " + (b.before.empty() && b.from.empty() ? "" : version(b.before) + "  ->  ") + version(b.after);
+}
+// One block for each dependency, with the report about it moved to the right
+std::string inDependencies(const Report& r) {
+    std::string o;
+    for (auto& d : r.dependencies) if (d.report) {
+        o += "Inside of " + bumped(d.bump) + ", from " + printable(d.bump.to) + (d.bump.from == d.bump.to ? "" : " and before from " + printable(d.bump.from)) + ":\n";
+        const std::string text = asText(*d.report);
+        for (size_t i = 0; i < text.size();) {
+            const size_t e = std::min(text.find('\n', i), text.size());
+            o += (e > i ? "  " : "") + text.substr(i, e - i) + "\n";
+            i = e + 1;
+        }
+        o += "\n";
+    }
+    bool any = false;
+    for (auto& d : r.dependencies) if (!d.report) {
+        if (!any) o += "Dependencies in another version that were not looked into:\n";
+        any = true;
+        o += "  " + place(d.bump.file, d.bump.line) + "  " + bumped(d.bump) + "\n    " + printable(d.bump.why) + "\n";
+    }
+    return o + (any ? "\n" : "");
+}
+std::string aboutDependencies(const Report& r) {
+    if (!r.lookedInto) return "";
+    if (r.dependencies.empty()) return " No dependency has another version.";
+    size_t in = 0, found = 0, accepted = 0, unread = 0;
+    for (auto& d : r.dependencies) if (d.report) {
+        ++in;
+        found += d.report->findings.size();
+        accepted += d.report->accepted.size();
+        unread += d.report->unread.size();
+    }
+    std::string s;
+    if (in) s += " " + (found ? count(found, "new or changed command", "new or changed commands") : accepted ? "No other new command" : "No new command") + " inside of " + count(in, "dependency", "dependencies") + " in another version.";
+    if (accepted) s += " " + count(accepted, "command there is", "commands there are") + " accepted.";
+    if (unread) s += " Not checked: " + count(unread, "file", "files") + " there that could not be read.";
+    if (const size_t out = r.dependencies.size() - in) s += " " + count(out, "dependency was", "dependencies were") + " not looked into.";
     return s;
 }
 
@@ -333,7 +387,7 @@ std::string asText(const Report& r) {
         for (auto& b : r.beyond) o += "  " + printable(b) + "\n";
         o += "\n";
     }
-    return o + summary(r) + "\n";
+    return o + inDependencies(r) + summary(r) + "\n";
 }
 
 std::string asJson(const Report& r) {
@@ -410,6 +464,11 @@ std::string asJson(const Report& r) {
         return "{\"file\":" + quote(u.file) + ",\"line\":" + std::to_string(u.line) + ",\"why\":" + quote(u.why) + "}";
     });
     o += ",\n \"notLookedInto\":" + list(r.beyond, [](const std::string& s) { return quote(s); });
+    if (r.lookedInto) o += ",\n \"dependencies\":" + list(r.dependencies, [](const Dependency& d) {
+        const Bump& b = d.bump;
+        return "{\"name\":" + quote(b.name) + ",\"file\":" + quote(b.file) + ",\"line\":" + std::to_string(b.line) + ",\"from\":" + quote(b.from) + ",\"before\":" + quote(b.before) + ",\"to\":" + quote(b.to) + ",\"after\":" + quote(b.after) +
+            (d.report ? ",\"report\":" + asJson(*d.report) : ",\"notLookedInto\":" + quote(b.why)) + "}";
+    });
     return o + ",\n \"summary\":" + quote(summary(r)) + "}\n";
 }
 
@@ -445,6 +504,13 @@ std::string asGithub(const Report& r, const std::string& token, bool reportOnly)
         o += "::notice file=" + escapeProperty(printable(s.change.file)) + ",line=" + std::to_string(s.change.line) + ",title=Decides whether a command runs::" + escapeData(what(s) + "\nfor " + place(s.command.file, s.command.line) + "  " + oneLine(s.command.text, 300)) + "\n";
     for (auto& p : r.packages)
         o += "::notice file=" + escapeProperty(printable(p.file)) + ",line=" + std::to_string(p.package.line) + ",title=New " + (p.package.from.empty() ? "NuGet" : p.package.from) + " package::" + escapeData(packageName(p.package) + " can bring build commands of its own") + "\n";
+    for (auto& d : r.dependencies) {
+        const bool found = d.report && d.report->anything();
+        if (d.report && !found && !d.report->incomplete()) continue;
+        o += std::string(!d.report || (reportOnly && found) ? "::warning" : "::error") + " file=" + escapeProperty(printable(d.bump.file)) + ",line=" + std::to_string(d.bump.line) + ",title=" +
+            escapeProperty(!d.report ? "A new version, not looked into" : found ? "A new version, and its build runs something new" : "A new version, not all of it could be read") + "::" +
+            escapeData(bumped(d.bump) + "\n" + (d.report ? clip(asText(*d.report), 1500) : printable(d.bump.why))) + "\n";
+    }
     for (auto& u : r.unread)
         o += "::error file=" + escapeProperty(printable(u.file)) + (u.line ? ",line=" + std::to_string(u.line) : "") + ",title=Not checked::" + escapeData(printable(u.why)) + "\n";
     return o;
@@ -452,7 +518,7 @@ std::string asGithub(const Report& r, const std::string& token, bool reportOnly)
 
 std::string asEntries(const Report& r) {
     std::string o;
-    for (auto& f : r.findings) if (!f.entry.empty()) o += f.entry + "\n";
+    for (auto* f : every(r)) if (!f->entry.empty()) o += f->entry + "\n";
     return o;
 }
 
@@ -468,9 +534,9 @@ static std::string fenced(const std::string& t) {
 static std::string accepting(const Report& r) {
     std::string all;
     size_t in = 0, out = 0;
-    for (auto& f : r.findings) if (!f.entry.empty()) {
-        if (out || all.size() + f.entry.size() > 200000) { ++out; continue; }
-        all += f.entry + "\n";
+    for (auto* f : every(r)) if (!f->entry.empty()) {
+        if (out || all.size() + f->entry.size() > 200000) { ++out; continue; }
+        all += f->entry + "\n";
         ++in;
     }
     if (!in && !out) return "";

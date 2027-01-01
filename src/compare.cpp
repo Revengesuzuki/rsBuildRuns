@@ -601,9 +601,63 @@ std::set<std::string> madeFrom(Project& p, int file, const Command& c) {
     }
     return out;
 }
+
+// The projects that a build fetches in another version than before
+std::vector<Bump> bumped(Project& was, Project& now, const std::map<std::string, std::string>& renamed) {
+    struct Takes {
+        std::set<std::string> all;  // address and version, with a line break between them
+        int line = 0;
+    };
+    using ByPlace = std::map<std::pair<std::string, std::string>, Takes>;  // file and name
+    auto takes = [](Project& p) {
+        ByPlace out;
+        for (int f = 0; f < static_cast<int>(p.size()); ++f) for (auto& x : p.read(f).pins) {
+            Takes& t = out[{p.path(f), lower(x.name)}];
+            if (!t.line) t.line = x.line;
+            t.all.merge(p.filled(f, x.address + "\n" + x.version));
+        }
+        return out;
+    };
+    const ByPlace old = takes(was);
+    std::vector<Bump> out;
+    for (auto& [at, t] : takes(now)) {
+        auto& [file, name] = at;
+        const auto r = renamed.find(file);
+        auto o = old.find({r == renamed.end() ? file : r->second, name});
+        // it can have moved to another file
+        if (o == old.end()) o = std::find_if(old.begin(), old.end(), [&](auto& x) { return x.first.second == name; });
+        if (o != old.end() && o->second.all == t.all) continue;
+        auto without = [](const std::set<std::string>& a, const std::set<std::string>& b) {
+            std::vector<std::string> left;
+            std::set_difference(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(left));
+            return left;
+        };
+        const auto fresh = o == old.end() ? std::vector<std::string>(t.all.begin(), t.all.end()) : without(t.all, o->second.all);
+        if (fresh.empty()) continue;
+        Bump b;
+        b.name = name;
+        b.file = file;
+        b.line = t.line;
+        auto split = [](const std::string& s, std::string& address, std::string& version) {
+            const size_t e = s.find('\n');
+            address = s.substr(0, e);
+            version = s.substr(e + 1);
+        };
+        split(fresh[0], b.to, b.after);
+        if (o == old.end()) b.why = "it is new, so there is nothing to compare it with. --folder lists all that it runs";
+        else {
+            auto gone = without(o->second.all, t.all);
+            if (gone.empty() && o->second.all.size() == 1) gone.assign(o->second.all.begin(), o->second.all.end());
+            if (fresh.size() > 1 || gone.size() != 1) b.why = "its address or version can be more than one here";
+            if (!gone.empty()) split(gone[0], b.from, b.before);
+        }
+        out.push_back(std::move(b));
+    }
+    return out;
+}
 }  // namespace
 
-Report compare(const Snapshot& before, const Snapshot& after, const std::vector<FileChange>& changes, const std::vector<std::string>& others) {
+Report compare(const Snapshot& before, const Snapshot& after, const std::vector<FileChange>& changes, const std::vector<std::string>& others, bool bumps) {
     Report rep;
     Snapshot good = after;
     std::set<std::string> bad;
@@ -1030,5 +1084,6 @@ Report compare(const Snapshot& before, const Snapshot& after, const std::vector<
         group(*v);
     }
     bundle(rep.findings, before);
+    if (bumps) rep.bumps = bumped(was, now, renamed);
     return rep;
 }

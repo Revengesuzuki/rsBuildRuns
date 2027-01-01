@@ -38,11 +38,12 @@ private:
     std::vector<std::string> names;  // without the folder, in lower case
     std::set<std::string> paths;
     All all[2];                      // for a command that starts what the build makes, and for one that does not
-    friend std::string entry(const Finding& f, const Touched& t);
+    friend std::string entry(const Finding& f, const Touched& t, const std::string& dependency);
 };
 
 // What has to stand in the file so that this finding counts as accepted. It has all that decides what runs, for people to
 // read, and a digest of it. When any of that or one of the files changes that the command may use, the text is another one.
-std::string entry(const Finding& f, const Touched& t);
+// dependency: the one whose build has this command, by its name and address
+std::string entry(const Finding& f, const Touched& t, const std::string& dependency = {});
 
 std::string sha256(std::string_view s);

@@ -18,6 +18,9 @@ Report check(Source& git, const std::string& from, const std::string& to, ReadCa
 
 // The same for a change that goes to a branch. What is accepted there, in the file of accept.hpp, does not count.
 // The text of that file has to come from the branch and never from the change.
-Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::string& accepted);
+// dependencies: also say which ones are taken in another version, see dependencies.hpp.
+Report check(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::string& accepted, bool dependencies = false);
+// The same inside of a dependency with this name and address. An entry for one of its commands has them in it.
+Report checkWithin(Source& git, const std::string& from, const std::string& to, ReadCache& cache, const std::string& accepted, const std::string& dependency);
 // The file as it is in this tree, empty when there is none
 std::string acceptedIn(Source& git, const std::string& tree);

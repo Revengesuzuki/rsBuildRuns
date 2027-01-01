@@ -921,8 +921,40 @@ private:
         }
     }
 
+    // Which version of a project this takes, for those who want to look into it
+    void pin(const Statement& c) {
+        auto& a = c.a;
+        if (a.empty()) return;
+        Pin p{a[0].t, "", "", c.line + shift};
+        const bool cpm = startsWith(c.name, "cpm");
+        std::string plain;  // the version without the v that CPM puts in front
+        auto after = [&](size_t i) { return i + 1 < a.size() && !projectWord(a[i + 1].t) ? a[i + 1].t : std::string(); };
+        if (cpm && (a.size() == 1 || a[0].t == "URI")) {
+            // gh:fmtlib/fmt#11.0.0 or gh:nlohmann/json@3.11.3
+            std::string all = a.size() == 1 ? a[0].t : a[1].t;
+            if (const size_t at = all.find('#'); at != std::string::npos) { p.version = all.substr(at + 1); all.resize(at); }
+            if (const size_t at = all.rfind('@'); at != std::string::npos && at > all.find(':')) { plain = all.substr(at + 1); all.resize(at); }
+            for (auto& [head, host] : {std::pair{"gh:", "https://github.com/"}, {"gl:", "https://gitlab.com/"}, {"bb:", "https://bitbucket.org/"}}) if (startsWith(all, head)) p.address = host + all.substr(3);
+            if (p.address.empty() && startsWith(all, "https://")) p.address = all;
+            p.name = all.substr(all.find_last_of("/:") + 1);
+        } else for (size_t i = 0; i < a.size(); ++i) {
+            const std::string& w = a[i].t;
+            if (w == "GIT_TAG") p.version = after(i);
+            else if (cpm && w == "VERSION") plain = after(i);
+            else if (cpm && w == "NAME") p.name = after(i);
+            else if (!p.address.empty()) continue;
+            else if (w == "GIT_REPOSITORY" || w == "URL") { p.address = after(i); p.line = a[i].line + shift; }
+            else if (w == "GITHUB_REPOSITORY") p.address = "https://github.com/" + after(i);
+            else if (w == "GITLAB_REPOSITORY") p.address = "https://gitlab.com/" + after(i);
+            else if (w == "BITBUCKET_REPOSITORY") p.address = "https://bitbucket.org/" + after(i);
+        }
+        if (p.version.empty() && !plain.empty()) p.version = "v" + plain;
+        if (!p.address.empty()) out.pins.push_back(std::move(p));
+    }
+
     // FetchContent_Declare, ExternalProject_Add, CPMAddPackage
     void project(const Statement& c, const std::string& kind) {
+        pin(c);
         auto& a = c.a;
         std::string text, url, tag;
         int line = c.line;
