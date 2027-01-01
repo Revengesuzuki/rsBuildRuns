@@ -48,7 +48,7 @@ runs:
         target() {
           export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true
           rm -rf "$1" && command git init --quiet --bare "$1" && command git -C "$1" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" &&
-            command git -C "$1" -c credential.helper= -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch --quiet --depth 1 --no-tags --filter=blob:none origin "refs/heads/$GITHUB_BASE_REF" 2> /dev/null
+            command git -C "$1" -c credential.helper= -c gc.auto=0 -c maintenance.auto=false -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch --quiet --depth 1 --no-tags --filter=blob:none origin "refs/heads/$GITHUB_BASE_REF" 2> /dev/null
         }
         base=$RSB_BASE head=$RSB_HEAD accepted=
         if [ -z "$base$head" ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
@@ -61,6 +61,7 @@ runs:
           # What is accepted on the target branch right now, so that running this again is enough. It is looked up without a
           # token and in a folder of its own. In a private repository that fails, and the first parent is asked instead.
           tip="$RUNNER_TEMP/rsbuildruns-target" list=.github/rsbuildruns-accepted.txt
+          trap 'rm -rf "$tip" "$tip.txt"' EXIT
           if target "$tip" && files=$(command git -C "$tip" ls-tree FETCH_HEAD -- "$list"); then
             : > "$tip.txt"
             if [ "${files:0:3}" != 100 ] || command git -C "$tip" show "FETCH_HEAD:$list" > "$tip.txt"; then accepted=$tip.txt; fi
