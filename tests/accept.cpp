@@ -50,7 +50,7 @@ static int run(const std::string& args) {
 static int look(const std::string& options = "") {
     git("checkout -q --detach main");
     git("merge --no-ff -m merge change");
-    const int code = run(options + " HEAD^1 HEAD");
+    const int code = run(options + " HEAD~1 HEAD");  // cmd takes a ^ away
     git("checkout -q change");
     return code;
 }
