@@ -4,7 +4,7 @@ For whoever picks this up next. The README says what the program does, this says
 
 ## State
 
-1.0.0. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. Versions go up in order. 1.0.0, 2.0.0 and 3.0.0 each bring one large thing that somebody who uses the program notices. Fixes, checks and texts get a small number.
+2.0.0. Its tests pass on Linux, Windows and macOS. The finished programs come from a run of CI with `all` switched on. Their lines go into `downloads.txt` before the tag is set, and the workflow "Attach packages" adds the same files to the release. The repository is public since 31 December 2026. Versions go up in order. 1.0.0, 2.0.0 and 3.0.0 each bring one large thing that somebody who uses the program notices. Fixes, checks and texts get a small number.
 
 ## How it goes together
 
@@ -13,13 +13,15 @@ For whoever picks this up next. The README says what the program does, this says
 3. `project.cpp` holds all build files of one version. It follows variables across files and finds the CMake functions that hand their arguments to a command.
 4. `compare.cpp` compares two such versions, `report.cpp` prints the result, `check.cpp` ties it to git.
 
-5. `folder.cpp` puts the files of a folder in the place of git, as if all of them were new. `when.cpp` says when each command runs.
+5. `accept.cpp` writes the entry for a finding, and the second `check()` in `check.cpp` sorts out those that the target branch accepts.
+
+6. `folder.cpp` puts the files of a folder in the place of git, as if all of them were new. `when.cpp` says when each command runs.
 
 ## Plan
 
 **1.0.0, `--folder`.** Campaigns that hide a command in the project files of a whole repository go on, and the program could not help there: with one commit there is nothing to compare. Other scanners that were found look for suspicious words in single files. None of them follows variables from file to file, reads CMake as well as MSBuild, or says when a command runs. It does not judge, for the same reason as before.
 
-**2.0.0, saying yes.** A pull request with a command that is fine stays red until it is merged. Somebody with the right to do so should be able to accept exactly the commands that were shown, without a token for the action, and another command after that has to turn it red again.
+**2.0.0, saying yes.** A pull request with a command that is fine stayed red until it was merged. Somebody with the right to do so can accept exactly the commands that were shown, without a token for the action, and another command after that turns it red again. Apps that ask for an approval of the whole pull request exist, and package managers for JavaScript keep a list of packages that may run scripts. Nothing was found that does it for single commands of CMake or MSBuild.
 
 **3.0.0, what a new version brings.** When a pull request moves a submodule or a `GIT_TAG`, only that is reported. What the build of that dependency runs now and did not before is the question behind it.
 
@@ -28,9 +30,18 @@ For whoever picks this up next. The README says what the program does, this says
 - Scripts made by `configure_file()` are not read, so a variable in the template is not followed.
 - Other tasks of MSBuild that work something out of what they are given, and projects that give something back to the `MSBuild` task of another one.
 - A folder that is reached over several steps when only one in the middle is new.
+- Old entries in the list of accepted commands. Nothing says that they are no longer needed.
+- Many commands of a copied project need one entry each.
 - Whole rounds of checks, with new ways to hide a command.
 
 ## Decisions
+
+- Accepted commands stand in a file of the target branch, because that is what somebody without the right to merge cannot change, and git shows it without a token. A comment or a label would need one to find out who wrote it. A variable of the repository may not reach a pull request from a fork, and nothing in git shows who set it.
+- An entry has all of the text and a digest. The digest alone would let somebody add a harmless description to it. The text alone is not enough, since `printable()` writes a hidden sign like the letters `\u202E`.
+- The digest covers every file of the change that is no source, picture or `.md`, and not only those that the command names. `npm ci` names nothing, and a script starts others. Sources are added when the command may start what the build makes.
+- Numbers of lines and the text before are not in an entry, because they change with other commits of the target branch.
+- The action fetches the target branch into a folder of its own. In the checkout, `--depth 1` would cut off the history for the steps after it.
+- An entry shows all values from files that the change touches and ten of the others. In a large project one name can have thousands.
 
 - `whenOpened` in `when.cpp` was made by hooking a target in front of each target of the .NET SDK and building what an editor asks for, with `DesignTimeBuild` set. When an SDK changes that, make it again. `CompileDependsOn` in a project of the new kind is overwritten by the SDK, so what it names is listed as opened and does not run. It does in one of the old kind.
 - A build file inside of `.git` is read with `--folder`, since `include(.git/x.cmake)` works. Branches called `x.cmake` have files of that name in `refs`, and those are left out by what is in them: one id and the end of the line, or two ids in a row. One id with a blank behind it is not enough, since CMake would call a function of that name.
