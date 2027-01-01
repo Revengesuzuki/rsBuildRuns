@@ -151,6 +151,7 @@ static void xcode() {
     const std::string app = "T = {isa = PBXNativeTarget; name = App; buildPhases = (P /* a */, Q); buildConfigurationList = L; };\nL = {isa = XCConfigurationList; buildConfigurations = (D, ); };\n";
     same(pbx(app + "P /* a */ = {\nisa = PBXShellScriptBuildPhase;\nfiles = (\n);\nname = \"a b\";\nshellPath = /bin/sh;\nshellScript = \"set -e\\n\\\"$X\\\" a\\n\";\n};"), "13 PBXShellScriptBuildPhase | set -e\n\"$X\" a\n", "script phase");
     same(pbx(app + "P = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = \"# Type a script or drag a script file from your workspace to insert its path.\\n\\n\"; };"), "", "script phase as Xcode makes it");
+    check(pbx(app + "P = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = \"a\\U0062 \\u0062\"; };").find("| ab u0062\n") != std::string::npos, "only a large U starts a number");
     same(pbx(app + "P = {isa = PBXShellScriptBuildPhase; shellPath = \"/usr/bin/env ruby\"; shellScript = \"# a\\n\"; };"), "7 PBXShellScriptBuildPhase | /usr/bin/env ruby\n# a\n", "another program that reads the script");
     const std::string p = "P = {isa = PBXShellScriptBuildPhase; shellScript = \"$A x\"; };\nU = {isa = PBXAggregateTarget; name = B; buildConfigurationList = M; };\nM = {isa = XCConfigurationList; buildConfigurations = (E, ); };\n";
     same(pbx(app + p + "E = {isa = XCBuildConfiguration; buildSettings = {A = b; }; };", app + p + "E = {isa = XCBuildConfiguration; buildSettings = {A = a; }; };"), "", "setting of another target");
@@ -223,6 +224,17 @@ static void moves() {
     check(r.findings.empty() && r.exitCode() == 0, "file deleted");
     r = diff("a.cmake", "execute_process(COMMAND python gen.py --fast)\n", "execute_process(COMMAND python gen.py --slow)\n");
     check(r.findings.size() == 1 && r.findings[0].was == "python gen.py --fast", "says what it was before");
+}
+
+// Words that CMake 3.28 takes apart in another way than one would think
+static void wordsOfCmake() {
+    for (std::string text : {"set(X a;[[)\nexecute_process(COMMAND evil)\n#]])\n", "set(X \"a\";[=[)\nexecute_process(COMMAND evil)\n#]=])\n", "add_custom_command(TARGET t POST_BUILD COMMENT a\"b;COMMAND;evil;c\")\n",
+             "add_custom_command(TARGET t POST_BUILD COMMENT a\";COMMAND;evil\")\n",
+             "add_custom_command(TARGET t POST_BUILD COMMENT a\"#\"COMMAND evil)\n", "add_custom_command(TARGET t POST_BUILD COMMENT a\"\\\n\"COMMAND evil)\n", "add_custom_command(TARGET t POST_BUILD COMMENT a\"(\"COMMAND evil)\n"}) {
+        const Report r = diff("a.cmake", "", text);
+        check(r.findings.size() == 1 && r.findings[0].command.text.find("evil") == 0, "a command behind a semicolon: " + text + asText(r));
+    }
+    check(diff("a.cmake", "", "set(X [[)\nexecute_process(COMMAND evil)\n]])\n").findings.empty(), "a text in brackets is a text");
 }
 
 static void output() {
@@ -1460,6 +1472,7 @@ static void whenItRuns() {
     same(git("[sendemail]\nsmtpserver=mail.example.invalid\n[protocol \"ext\"]\nallow=never\n[tar \"x\"]\nremote=true\n"), "", "and others with such names");
     same(git("[gc]\nrecentObjectsHook=a\n[lfs \"extension.x\"]\nclean=b\nsmudge=c\npriority=0\n[instaweb]\nhttpd=d\n[pager]\nlog=0\ndiff=off\nshow=e\n"),
         "2 gc.recentObjectsHook | a\n4 lfs.extension.x.clean | b\n5 lfs.extension.x.smudge | c\n8 instaweb.httpd | d\n12 pager.show | e\n", "settings that were missed, and a pager that is only on or off");
+    same(git("[core]\npager = a\\"), "2 core.pager | a\n", "a backslash as the last sign");
     for (const std::string t : {"[", "[a", "[a \"", "[core]\nfsmonitor=\\", "[core]\nfsmonitor=\"", "a=b", "[]\n=", "[core]fsmonitor"}) git(t);
 }
 
@@ -1567,6 +1580,7 @@ int main() {
     codeWithoutProject();
     whenItRuns();
     lastOnes();
+    wordsOfCmake();
     output();
     return done();
 }
