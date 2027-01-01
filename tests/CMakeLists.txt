@@ -15,6 +15,11 @@ add_executable(accept accept.cpp)
 target_link_libraries(accept PRIVATE buildruns)
 add_test(NAME accept COMMAND accept $<TARGET_FILE:rsbuildruns> ${CMAKE_CURRENT_BINARY_DIR}/accepting)
 
+add_executable(dependencies dependencies.cpp)
+target_link_libraries(dependencies PRIVATE buildruns)
+add_test(NAME dependencies COMMAND dependencies $<TARGET_FILE:rsbuildruns> ${CMAKE_CURRENT_BINARY_DIR}/fetching)
+set_tests_properties(dependencies PROPERTIES TIMEOUT 600)
+
 add_executable(history EXCLUDE_FROM_ALL history.cpp)
 target_link_libraries(history PRIVATE buildruns)
 
